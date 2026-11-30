@@ -465,6 +465,9 @@ impl Default for Store {
 pub struct IniFolder {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// lower-case file name -> path of each picture in the folder, as a scan names it. All of
+    /// them, also those a scan left out at its limit: the notes are brought in only once.
+    pub files: HashMap<String, String>,
     /// lower-case file name -> notes for that picture
     pub photos: HashMap<String, Meta>,
     /// album token -> album name
@@ -613,12 +616,13 @@ pub fn read_picasa_ini(dir: &Path) -> Option<IniFolder> {
             out.photos.entry(file).or_default().edits.push(EditOp::Rotate(n));
         }
     }
+    // the files as they are named on disk (the ini lower-cases them)
+    out.files = folder_pictures(dir);
     if !out.faces.is_empty() {
-        // the files as they are named on disk (the ini lower-cases them); only their headers are read
-        let on_disk: HashMap<String, PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path())).collect();
+        // only the pictures' headers are read
         let mut turn: HashMap<&str, u8> = HashMap::new();
         for (file, rect, id) in &out.faces {
-            let o = *turn.entry(file.as_str()).or_insert_with(|| on_disk.get(file).and_then(|p| imaging::jpeg_head(p.to_str()?)).map_or(1, |h| h.orientation));
+            let o = *turn.entry(file.as_str()).or_insert_with(|| out.files.get(file).and_then(|p| imaging::jpeg_head(p)).map_or(1, |h| h.orientation));
             out.upright_faces.push((file.clone(), upright_box(*rect, o), *id));
         }
     }
@@ -1117,6 +1121,34 @@ pub fn scan_roots_except(roots: &[String], excluded: &[String], limit: usize) ->
     (out, count >= limit)
 }
 
+/// Names a scan passes over: hidden files and folders, and system ones (`$RECYCLE.BIN`).
+fn is_skipped_name(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('$')
+}
+
+/// A file a scan takes in: a picture or video that is not empty.
+fn is_picture_file(path: &Path, md: &std::fs::Metadata) -> bool {
+    !md.is_dir() && md.len() > 0 && path.extension().and_then(|e| e.to_str()).is_some_and(|e| is_picture_extension(&e.to_ascii_lowercase()))
+}
+
+/// lower-case file name -> path of every picture in the folder. Of two names that differ only
+/// in case, the path that sorts last.
+fn folder_pictures(dir: &Path) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        if is_skipped_name(&name) || !entry.metadata().is_ok_and(|md| is_picture_file(&path, &md)) {
+            continue;
+        }
+        let key = path.to_string_lossy().into_owned();
+        let kept = out.entry(name.to_lowercase()).or_default();
+        if key > *kept {
+            *kept = key;
+        }
+    }
+    out
+}
+
 fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut usize, limit: usize, excluded: &[String]) {
     if depth > 12 || *count >= limit || is_excluded(dir, excluded) {
         return;
@@ -1129,30 +1161,29 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut 
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name.starts_with('$') {
+        if is_skipped_name(&name) {
             continue;
         }
         let Ok(md) = entry.metadata() else { continue };
         if md.is_dir() {
             subdirs.push(path);
-        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && is_picture_extension(&ext.to_ascii_lowercase()) && md.len() > 0 {
-                let modified = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let key = path.to_string_lossy().into_owned();
-                let file = (key.to_lowercase(), (key, modified, md.len()));
-                if files.len() < remaining {
-                    files.push(file);
-                } else if let Some(mut last) = files.peek_mut()
-                    && file < *last
-                {
-                    *last = file;
-                }
+        } else if is_picture_file(&path, &md) {
+            let modified = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let key = path.to_string_lossy().into_owned();
+            let file = (key.to_lowercase(), (key, modified, md.len()));
+            if files.len() < remaining {
+                files.push(file);
+            } else if let Some(mut last) = files.peek_mut()
+                && file < *last
+            {
+                *last = file;
             }
+        }
     }
     if !files.is_empty() {
         *count += files.len();
@@ -1619,6 +1650,31 @@ mod ini_tests {
         assert!(matches!(m.edits[3], EditOp::Rotate(1)));
         assert_eq!(ini.albums, vec![("abc123".to_string(), "Best".to_string())]);
         assert_eq!(ini.memberships, vec![("img_1.jpg".to_string(), "abc123".to_string())]);
+    }
+
+    /// A folder the scan only took part of: the notes still find every picture, because the
+    /// folder's `.picasa.ini` is not read again.
+    #[test]
+    fn lists_the_pictures_a_scan_left_out() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-ini-limit-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub.jpg")).unwrap();
+        for n in ["A.JPG", "b.jpg", "notes.txt", ".hidden.jpg"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        std::fs::write(dir.join("empty.jpg"), b"").unwrap();
+        std::fs::write(dir.join(".picasa.ini"), "[B.jpg]\r\nstar=yes\r\n").unwrap();
+        let root = [dir.to_string_lossy().into_owned()];
+        let (all, _) = scan_roots(&root, 10);
+        let (part, _) = scan_roots(&root, 1);
+        let ini = read_picasa_ini(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(part[0].1.len(), 1);
+        assert!(ini.photos.contains_key("b.jpg"));
+        assert_eq!(ini.files.get("b.jpg"), Some(&all[0].1[1].0));
+        // the same files, named the same way, as a scan with room for all
+        let mut listed: Vec<&String> = ini.files.values().collect();
+        listed.sort_by_key(|k| k.to_lowercase());
+        assert_eq!(listed, all[0].1.iter().map(|f| &f.0).collect::<Vec<_>>());
     }
 
     #[test]

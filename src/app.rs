@@ -1191,24 +1191,22 @@ impl App {
     fn import_picasa_ini(&mut self, inis: Vec<(String, IniFolder)>) {
         let mut imported = 0;
         let done: HashSet<String> = self.store.imported_ini.iter().cloned().collect();
-        let folder_at: HashMap<&str, usize> = self.folders.iter().enumerate().map(|(fi, f)| (f.path.as_str(), fi)).collect();
-        let found: Vec<(usize, String, IniFolder)> =
-            inis.into_iter().filter(|(path, _)| !done.contains(path)).filter_map(|(path, ini)| Some((*folder_at.get(path.as_str())?, path, ini))).collect();
-        for (fi, path, ini) in found {
+        let shown: HashSet<&str> = self.folders.iter().map(|f| f.path.as_str()).collect();
+        let found: Vec<(String, IniFolder)> = inis.into_iter().filter(|(path, _)| !done.contains(path) && shown.contains(path.as_str())).collect();
+        for (path, ini) in found {
             self.store.imported_ini.push(path.clone());
             self.dirty = true;
             imported += 1;
             if let Some(d) = ini.description.clone().or(ini.name.clone()) {
                 self.store.folder_notes.entry(path.clone()).or_insert(d);
             }
-            let by_name: HashMap<String, usize> =
-                self.folders[fi].photos.iter().map(|&id| (self.photos[id].name.to_lowercase(), id)).collect();
+            // every picture of the folder (`ini.files`), not only those the library took in
             for (file, m) in &ini.photos {
-                if let Some(&id) = by_name.get(file) {
-                    let key = self.photos[id].key.clone();
-                    if !self.store.meta.contains_key(&key) && !m.is_empty() {
-                        self.store.meta.insert(key, m.clone());
-                    }
+                if let Some(key) = ini.files.get(file)
+                    && !self.store.meta.contains_key(key)
+                    && !m.is_empty()
+                {
+                    self.store.meta.insert(key.clone(), m.clone());
                 }
             }
             // faces marked there: named people with a box on the picture (the boxes are in the
@@ -1218,9 +1216,8 @@ impl App {
             let empty = crate::faces::FaceIndex::default();
             let index = known.as_deref().unwrap_or(&empty);
             for (file, [l, t, r, b], contact) in &ini.upright_faces {
-                let (Some(&id), Some(name)) = (by_name.get(file), ini.contacts.get(contact)) else { continue };
-                let key = self.photos[id].key.clone();
-                if crate::faces::import_face(&mut self.store, index, &key, [*l, *t, r - l, b - t], name) {
+                let (Some(key), Some(name)) = (ini.files.get(file), ini.contacts.get(contact)) else { continue };
+                if crate::faces::import_face(&mut self.store, index, key, [*l, *t, r - l, b - t], name) {
                     faces_added += 1;
                 }
             }
@@ -1228,9 +1225,8 @@ impl App {
                 self.people_changed();
             }
             for (file, token) in &ini.memberships {
-                let Some(&id) = by_name.get(file) else { continue };
+                let Some(key) = ini.files.get(file) else { continue };
                 let name = ini.albums.iter().find(|(t, _)| t == token).map(|(_, n)| n.clone()).unwrap_or_else(|| token.clone());
-                let key = self.photos[id].key.clone();
                 let idx = match self.store.albums.iter().position(|a| a.name == name) {
                     Some(i) => i,
                     None => {
@@ -1238,8 +1234,8 @@ impl App {
                         self.store.albums.len() - 1
                     }
                 };
-                if !self.store.albums[idx].keys.contains(&key) {
-                    self.store.albums[idx].keys.push(key);
+                if !self.store.albums[idx].keys.contains(key) {
+                    self.store.albums[idx].keys.push(key.clone());
                 }
             }
         }
