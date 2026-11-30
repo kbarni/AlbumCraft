@@ -3,19 +3,20 @@
 #
 #   $DIST/albumcraft-<version>-linux-<arch>.tar.gz          unpack and run ./albumcraft
 #   $DIST/albumcraft-<version>-linux-<arch>.deb             Debian, Ubuntu, Mint, Pop!_OS, ...
+#   $DIST/albumcraft-<version>-linux-<arch>.rpm             Fedora
 #   $DIST/albumcraft-<version>-linux-<arch>.AppImage        any distribution with glibc >= $GLIBC
 #   $DIST/albumcraft-<version>-linux-<arch>.AppImage.zsync  delta updates (needs zsyncmake)
 #
 # The Flatpak bundle is made from the .deb afterwards by flatpak-bundle.sh.
 #
-# Usage: packaging/linux/package.sh [--skip-build] [--formats "tar deb appimage"]
+# Usage: packaging/linux/package.sh [--skip-build] [--formats "tar deb rpm appimage"]
 #
 # Needs cargo with cargo-zigbuild and zig (`cargo install --locked cargo-zigbuild`, zig from
 # https://ziglang.org/download/): the program is linked against glibc $GLIBC whatever the build
 # machine has, so the packages run on Ubuntu 22.04, Debian 12 and newer. ONNX Runtime (the AI
 # features) is not linked in (Cargo feature `onnx-dynamic`): Microsoft's build of
 # libonnxruntime.so, which needs only glibc 2.28, is downloaded (checksum-pinned, kept in
-# $CARGO_TARGET_DIR) and packaged beside the program. Also needs nfpm for the .deb
+# $CARGO_TARGET_DIR) and packaged beside the program. Also needs nfpm for .deb and .rpm
 # (https://nfpm.goreleaser.com); appimagetool for the AppImage (downloaded into
 # $CARGO_TARGET_DIR, checksum-pinned, when it isn't on the PATH), and for the AppImage dpkg-deb
 # (unpacks Ubuntu 22.04's libxkbcommon-x11, which it carries) and patchelf (likewise downloaded
@@ -32,7 +33,7 @@ set -euo pipefail
 HERE="$ROOT/packaging/linux"
 
 SKIP_BUILD=0
-FORMATS="tar deb appimage"
+FORMATS="tar deb rpm appimage"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
@@ -67,15 +68,14 @@ BASENAME="albumcraft-$VERSION-linux-$ARCH"
 echo "==> AlbumCraft $VERSION for Linux $ARCH ($FORMATS)"
 
 FFMPEG="${ALBUMCRAFT_FFMPEG:-$ROOT/.tools/ffmpeg/linux-$ARCH}"
-[[ -f "$FFMPEG/lib/pkgconfig/libavcodec.pc" && -f "$FFMPEG/share/licenses/FFmpeg-COPYING.LGPLv2.1" ]] || {
+[[ -f "$FFMPEG/share/licenses/FFmpeg-COPYING.LGPLv2.1" ]] || {
   echo "error: no FFmpeg build in $FFMPEG: run packaging/ffmpeg/build.sh (on glibc $GLIBC or older)" >&2; exit 1
 }
 FFMPEG="$(cd "$FFMPEG" && pwd)"
-# cargo finds them with pkg-config (and build.rs gives the program an rpath to them, besides the
-# package folders)
-export "PKG_CONFIG_PATH_$(echo "$TARGET" | tr '-' '_')=$FFMPEG/lib/pkgconfig"
-
 if [[ "$SKIP_BUILD" = 0 ]]; then
+  [[ -f "$FFMPEG/lib/pkgconfig/libavcodec.pc" ]] || { echo "error: missing FFmpeg pkg-config files in $FFMPEG" >&2; exit 1; }
+  # build.rs also gives the program an rpath to the build libraries, beside the package paths.
+  export "PKG_CONFIG_PATH_$(echo "$TARGET" | tr '-' '_')=$FFMPEG/lib/pkgconfig"
   command -v cargo-zigbuild >/dev/null || { echo "error: cargo-zigbuild not found (cargo install --locked cargo-zigbuild)" >&2; exit 1; }
   command -v zig >/dev/null || { echo "error: zig not found (https://ziglang.org/download/)" >&2; exit 1; }
   # The build machine's own libraries (ALSA) may use newer glibc symbols than $GLIBC has; the
@@ -193,13 +193,18 @@ if has tar; then
   echo "wrote $DIST/$BASENAME.tar.gz"
 fi
 
-# ---- .deb ---------------------------------------------------------------------------------------
-if has deb; then
+# ---- .deb and .rpm ------------------------------------------------------------------------------
+if has deb || has rpm; then
   command -v nfpm >/dev/null || { echo "error: nfpm not found (https://nfpm.goreleaser.com/install/)" >&2; exit 1; }
-  export NFPM_ARCH="$DEB_ARCH"
   # nfpm expands environment variables in fields like `version`, but not in `contents[].src`.
   sed "s|\${STAGE}|$STAGE|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
-  (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p deb -t "$DIST/$BASENAME.deb")
+fi
+if has deb; then
+  (cd "$ROOT" && NFPM_ARCH="$DEB_ARCH" NFPM_RELEASE=1 nfpm package -f "$WORK/nfpm.yaml" -p deb -t "$DIST/$BASENAME.deb")
+fi
+if has rpm; then
+  (cd "$ROOT" && NFPM_ARCH="$ARCH" NFPM_RELEASE="${ALBUMCRAFT_RPM_RELEASE:-1}" \
+    nfpm package -f "$WORK/nfpm.yaml" -p rpm -t "$DIST/$BASENAME.rpm")
 fi
 
 # ---- AppImage -----------------------------------------------------------------------------------
