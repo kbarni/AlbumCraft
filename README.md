@@ -83,8 +83,9 @@ It works with or without the window open. While AlbumCraft is open, the tools ac
 Download the build for your system from the [releases](https://github.com/kbarni/AlbumCraft/releases):
 
 - **Windows**: the `.msi` installer, or the portable `-portable.zip` (unpack and run `albumcraft.exe`).
-- **Linux** (Ubuntu 22.04, Debian 12 or newer; the Flatpak runs anywhere):
-  - the `.deb` for Debian, Ubuntu and their relatives (`sudo apt install ./albumcraft-….deb`);
+- **Linux**:
+  - the `.deb` for Debian 12, Ubuntu 22.04 and newer or compatible distributions (`sudo apt install ./albumcraft-….deb`);
+  - the `.rpm` for Fedora (`sudo dnf install ./albumcraft-….rpm`); use DNF to update or remove it;
   - the `.flatpak` (`flatpak install --user albumcraft-….flatpak`);
   - the `.AppImage` (make it executable and run it);
   - the `.tar.gz` (unpack and run `albumcraft`; keep the libraries beside it).
@@ -94,7 +95,7 @@ Everything the app needs comes with it. Video playback and movie export use *FFm
 
 The builds are not signed. On macOS, right-click the app and choose *Open* the first time. On Windows, choose *More info* → *Run anyway*.
 
-AlbumCraft checks for new releases when it starts and offers to install them (see below).
+AlbumCraft checks for new releases when it starts. RPM installations use DNF to apply updates.
 
 ## Build from source
 

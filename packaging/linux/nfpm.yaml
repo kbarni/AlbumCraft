@@ -1,4 +1,4 @@
-# The .deb package (nfpm: https://nfpm.goreleaser.com). package.sh stages the file tree, puts its
+# The .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). package.sh stages the file tree, puts its
 # path in place of ${STAGE} (nfpm doesn't expand variables in `src`) and exports VERSION and
 # NFPM_ARCH.
 name: albumcraft
@@ -7,7 +7,7 @@ platform: linux
 version: ${VERSION}
 # semver: 0.3.0-rc.1 becomes 0.3.0~rc.1, so a pre-release sorts before its release.
 version_schema: semver
-release: 1
+release: ${NFPM_RELEASE}
 section: graphics
 priority: optional
 maintainer: Keresztes Barna <kbarna@gmail.com>
@@ -52,18 +52,94 @@ overrides:
       - ffmpeg
       # printing
       - cups-client
+    scripts:
+      postinstall: packaging/linux/postinst.sh
+      postremove: packaging/linux/postinst.sh
+  rpm:
+    # The FFmpeg and dav1d libraries are private to AlbumCraft. The system supplies the ALSA,
+    # windowing and graphics libraries, and the C++ runtime used by ONNX Runtime.
+    depends:
+      - glibc >= 2.35
+      - alsa-lib
+      - libgcc
+      - libstdc++
+      - libxkbcommon
+      - (vulkan-loader or libglvnd-egl)
+    recommends:
+      - libwayland-client
+      - libX11
+      - libX11-xcb
+      - libxkbcommon-x11
+      - libXcursor
+      - libXi
+      - libXrandr
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+    suggests:
+      - cups-client
+    # Fedora's file triggers refresh the desktop and icon caches.
 
 contents:
   - src: ${STAGE}/usr/bin/albumcraft
     dst: /usr/bin/albumcraft
+    packager: deb
     file_info: { mode: 0755 }
+  # With the real binary in /usr/lib, craft-update leaves replacement to the package manager.
+  # FFmpeg and ONNX Runtime are found beside the executable.
+  - src: ${STAGE}/usr/bin/albumcraft
+    dst: /usr/lib/albumcraft/albumcraft
+    packager: rpm
+    file_info: { mode: 0755 }
+  - src: ../lib/albumcraft/albumcraft
+    dst: /usr/bin/albumcraft
+    packager: rpm
+    type: symlink
   - src: ${STAGE}/usr/lib/albumcraft/
     dst: /usr/lib/albumcraft/
     type: tree
   - src: ${STAGE}/usr/share/
     dst: /usr/share/
     type: tree
-
-scripts:
-  postinstall: packaging/linux/postinst.sh
-  postremove: packaging/linux/postinst.sh
+    packager: deb
+  - src: ${STAGE}/usr/share/applications/io.github.kbarni.albumcraft.desktop
+    dst: /usr/share/applications/io.github.kbarni.albumcraft.desktop
+    packager: rpm
+  - src: ${STAGE}/usr/share/metainfo/io.github.kbarni.albumcraft.metainfo.xml
+    dst: /usr/share/metainfo/io.github.kbarni.albumcraft.metainfo.xml
+    packager: rpm
+  - src: ${STAGE}/usr/share/icons/hicolor/
+    dst: /usr/share/icons/hicolor/
+    type: tree
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/README.md
+    dst: /usr/share/doc/albumcraft/README.md
+    type: doc
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/LICENSE-APACHE
+    dst: /usr/share/licenses/albumcraft/LICENSE-APACHE
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/LICENSE-MIT
+    dst: /usr/share/licenses/albumcraft/LICENSE-MIT
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/NOTICE
+    dst: /usr/share/licenses/albumcraft/NOTICE
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/FFmpeg-COPYING.LGPLv2.1
+    dst: /usr/share/licenses/albumcraft/FFmpeg-COPYING.LGPLv2.1
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/dav1d-COPYING
+    dst: /usr/share/licenses/albumcraft/dav1d-COPYING
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/LICENSE-ONNXRuntime
+    dst: /usr/share/licenses/albumcraft/LICENSE-ONNXRuntime
+    type: license
+    packager: rpm
+  - src: ${STAGE}/usr/share/doc/albumcraft/ThirdPartyNotices-ONNXRuntime.txt
+    dst: /usr/share/licenses/albumcraft/ThirdPartyNotices-ONNXRuntime.txt
+    type: license
+    packager: rpm

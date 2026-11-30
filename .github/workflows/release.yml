@@ -7,7 +7,7 @@ name: Release
 # Run it by hand (Actions > Release > Run workflow) to build every package without releasing:
 # they are kept as the run's artifacts.
 #
-#   Linux x86_64    .AppImage (+ .zsync), .deb, .flatpak, .tar.gz   packaging/linux/
+#   Linux x86_64    .AppImage (+ .zsync), .deb, .rpm, .flatpak, .tar.gz   packaging/linux/
 #   Windows x64     .msi, -portable.zip                             packaging/windows/
 #   macOS arm64     .app in a .dmg (ad-hoc signed)                  below
 #
@@ -106,7 +106,7 @@ jobs:
           echo "$HOME/$zig" >> "$GITHUB_PATH"
           cargo install --locked "cargo-zigbuild@$CARGO_ZIGBUILD_VERSION"
       - uses: storytold/craft-common-actions/actions/install-nfpm@main
-      - name: Build and package (tar.gz, deb, AppImage)
+      - name: Build and package (tar.gz, deb, rpm, AppImage)
         run: packaging/linux/package.sh
       - name: Check the .deb installs
         run: |
@@ -114,6 +114,22 @@ jobs:
           albumcraft --version
           dpkg -L albumcraft | grep -E 'bin/|lib/albumcraft/|applications/|metainfo/|256x256'
           dpkg -L albumcraft | grep -q 'lib/albumcraft/libavcodec\.so\.' || { echo "::error::the .deb has no FFmpeg libraries"; exit 1; }
+      - name: Check the RPM installs and removes on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist/release:/packages:ro" fedora:45 bash -euxc '
+            dnf install -y /packages/*.rpm
+            albumcraft --version
+            test "$(readlink -f /usr/bin/albumcraft)" = /usr/lib/albumcraft/albumcraft
+            test -n "$(find /usr/lib/albumcraft -maxdepth 1 -name "libavcodec.so.*" -print -quit)"
+            test -s /usr/lib/albumcraft/libonnxruntime.so
+            test -s /usr/share/applications/io.github.kbarni.albumcraft.desktop
+            test -s /usr/share/metainfo/io.github.kbarni.albumcraft.metainfo.xml
+            test -s /usr/share/icons/hicolor/256x256/apps/io.github.kbarni.albumcraft.png
+            test -s /usr/share/licenses/albumcraft/LICENSE-MIT
+            rpm -V albumcraft
+            dnf remove -y albumcraft
+            test ! -e /usr/lib/albumcraft/albumcraft
+          '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
