@@ -697,6 +697,8 @@ pub struct App {
     pub updates: crate::updates::Updates,
     /// File and folder pickers asked for and not answered yet (file_dialogs.rs).
     pub file_dialogs: craft_dialogs::Dialogs<crate::file_dialogs::FileJob>,
+    /// Ordered picture keys for the gallery or movie picker awaiting its answer.
+    pub(crate) file_export_keys: Vec<String>,
     next_task: u64,
     /// The import view's state (only while it is open).
     pub import: Option<Box<crate::import_view::ImportState>>,
@@ -909,6 +911,7 @@ impl App {
             next_task: 1,
             updates: Default::default(),
             file_dialogs: crate::file_dialogs::new_queue(&ctx),
+            file_export_keys: vec![],
             import: None,
             importing: None,
             show_after_scan: None,
@@ -2367,11 +2370,8 @@ impl App {
     }
 
     pub fn make_gallery(&mut self, ids: Vec<usize>, opts: crate::gallery::Options) {
-        if ids.is_empty() {
-            self.toast(crate::i18n::tr!("export-select-first"));
-            return;
-        }
-        self.ask_file(craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("gallery-folder-dialog")), crate::file_dialogs::FileJob::Gallery { ids, opts });
+        let dialog = craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("gallery-folder-dialog"));
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Gallery { opts }, &ids);
     }
 
     /// Make the web gallery in a new folder inside `parent`, the folder picked (`make_gallery`).
@@ -2390,7 +2390,7 @@ impl App {
 
     pub fn make_movie(&mut self, ids: Vec<usize>, size: (u32, u32)) {
         let dialog = craft_dialogs::FileDialog::save().title(crate::i18n::tr!("movie-save-dialog")).file_name("Slideshow.mp4").filter(crate::i18n::tr!("filter-mp4"), &["mp4"]);
-        self.ask_file(dialog, crate::file_dialogs::FileJob::Movie { ids, size });
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Movie { size }, &ids);
     }
 
     /// Make the movie into `out`, the file picked (`make_movie`).
