@@ -162,6 +162,7 @@ Low / clean-up:
 - 2026-11-30, follow-up to Phase 0 item 12 (folder scans respect the picture limit and the catalogue cache restores the files that fit in the last folder).
 - 2026-11-30, branch `fix/ini-partial-folder`: `.picasa.ini` notes are brought in for every picture of a folder, also those the picture limit left out.
 - 2026-11-30: equivalent spellings of a library root keep the first entry when scanning and restoring the catalogue.
+- 2026-11-30 (the library size in the status bar is calculated as the catalogue is loaded, so drawing the bar does not visit every picture).
 - Phase 0 left open: 8 (EXIF in exported files, needs a metadata writer), 11 (non-UTF-8 file names: keys would have to become `PathBuf`), 14 (saving off the UI thread), 15 (faster first thumbnails). None loses data; 14 and 15 only matter for very large libraries.
 - Not in the list but noticed: the tray buttons overlap in a narrow window. (The placeholder buttons for defunct services were removed on 2026-11-04: Upload became the web gallery, Movie was implemented, Shop, BlogThis! and Geo-Tag are gone; printing is hidden where it isn't implemented, i.e. outside Windows.)
 - Phase 1 (2026-11-04), one branch per feature, stacked: `feature/ratings` (pick/reject flags, 1–5 star ratings, filters, P/X/U/0–5 keys; old stars and `.picasa.ini` stars become picks), `feature/copy-edits` (copy/paste edits, Ctrl+Shift+C/V), `feature/raw-previews` (raw files via their embedded JPEG preview; checked on a real Nikon D3S NEF: 4256×2832 preview in 0.1 s).

@@ -578,6 +578,8 @@ pub struct App {
     pub grid_cache: Option<crate::shell::GridCache>,
 
     pub photos: Vec<Photo>,
+    /// Total size of the current pictures, rebuilt with the catalogue.
+    pub(crate) library_bytes: u64,
     pub folders: Vec<Folder>,
     pub key_index: HashMap<String, usize>,
     pub using_samples: bool,
@@ -819,6 +821,7 @@ impl App {
             shape_rev: 0,
             grid_cache: None,
             photos: vec![],
+            library_bytes: 0,
             folders: vec![],
             key_index: HashMap::new(),
             using_samples: false,
@@ -1045,6 +1048,7 @@ impl App {
     fn set_library_inner(&mut self, scanned: Vec<ScannedFolder>, samples: bool, inis: Vec<(String, IniFolder)>) {
         self.list_rev += 1;
         let old_photos = std::mem::take(&mut self.photos);
+        self.library_bytes = 0;
         let old_folders = std::mem::take(&mut self.folders);
         self.key_index.clear();
         self.using_samples = samples;
@@ -1065,6 +1069,7 @@ impl App {
                 let id = self.photos.len();
                 self.key_index.insert(key.clone(), id);
                 self.photos.push(Photo { key, name: pname, folder: fi, modified, bytes });
+                self.library_bytes = self.library_bytes.saturating_add(bytes);
                 ids.push(id);
             }
             self.folders.push(Folder { path, name, date, photos: ids });
@@ -3159,6 +3164,86 @@ impl crate::commands::Host for App {
             return Err("no Immich server is signed in to".into());
         }
         Ok(App::publish_edited(self, &ids))
+    }
+}
+
+#[cfg(test)]
+mod library_size_tests {
+    use super::*;
+
+    fn app_with_samples() -> App {
+        let context = eframe::CreationContext::_new_kittest(egui::Context::default());
+        App::new(&context, Some(PathBuf::from("unused.png")))
+    }
+
+    #[test]
+    fn library_size_follows_catalogue_replacement() {
+        let mut app = app_with_samples();
+        assert!(app.library_bytes > 0);
+        assert_eq!(app.library_bytes, app.photos.iter().map(|p| p.bytes).sum::<u64>());
+
+        let scanned = |first, second| vec![
+            ("pictures".into(), vec![("pictures/a.jpg".into(), 1, first)]),
+            ("other".into(), vec![("other/b.jpg".into(), 2, second)]),
+        ];
+        app.set_library(scanned(10, 20), false);
+        assert_eq!(app.library_bytes, 30);
+        app.set_library_with(scanned(100, 20), false, vec![]);
+        assert_eq!(app.photos.len(), 2);
+        assert_eq!(app.library_bytes, 120);
+        app.paths_moved(&[("pictures".into(), "renamed".into())]);
+        let renamed = std::path::Path::new("renamed").join("a.jpg");
+        assert!(app.photos.iter().any(|photo| photo.key == renamed.to_str().unwrap()));
+        assert_eq!(app.library_bytes, 120);
+        app.set_library(scanned(u64::MAX, 1), false);
+        assert_eq!(app.library_bytes, u64::MAX);
+        app.set_library(vec![], false);
+        assert_eq!(app.library_bytes, 0);
+
+        // The server and local scan handlers both rebuild the combined catalogue.
+        let local = |bytes| vec![("pictures".into(), vec![("pictures/a.jpg".into(), 1, bytes)])];
+        let server = |bytes| vec![("immich://fixture/2026-12".into(), vec![("immich://fixture/1c27e4ea-29d7-451e-b777-3191930cda3b/server.jpg".into(), 2, bytes)])];
+        let mut combined = local(12);
+        combined.extend(server(30));
+        app.set_library(combined, false);
+        assert_eq!(app.library_bytes, 42);
+
+        app.store.roots = vec!["pictures".into()];
+        app.tx.send(Done::Scan(local(22), false, vec![])).unwrap();
+        app.process_results();
+        assert_eq!(app.library_bytes, 52);
+        assert_eq!(app.photos.len(), 2);
+
+        let mut refreshed = app.found_of(false);
+        refreshed.extend(server(50));
+        app.set_library(refreshed, false);
+        assert_eq!(app.library_bytes, 72);
+        app.set_library(app.found_of(false), false);
+        assert_eq!(app.library_bytes, 22);
+    }
+
+    /// cargo test --release --bin albumcraft perf_status_bar_bytes -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn perf_status_bar_bytes() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut app = app_with_samples();
+        for count in [10_000, 50_000, 200_000] {
+            let files = (0..count).map(|i| (format!("pictures/{i}.jpg"), 1, i + 1000)).collect();
+            app.set_library(vec![("pictures".into(), files)], true);
+            let start = Instant::now();
+            for _ in 0..2000 {
+                black_box(black_box(&app.photos).iter().map(|p| p.bytes).sum::<u64>());
+            }
+            let summed = start.elapsed().as_nanos() as f64 / 2000.0;
+            let start = Instant::now();
+            for _ in 0..2000 {
+                black_box(black_box(&app).library_bytes);
+            }
+            let cached = start.elapsed().as_nanos() as f64 / 2000.0;
+            println!("{count} pictures: {summed:.0} ns summed, {cached:.1} ns cached");
+        }
     }
 }
 
