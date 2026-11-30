@@ -1354,9 +1354,9 @@ impl App {
         back.context_menu(|ui| self.folder_menu(ui, fi));
         let inner = ui.vertical(|ui| {
             ui.add_space(10.0);
+            let info = format!("{}  ·  {}", self.folder_date_text(fi), ids.len());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&f.name).size(19.0).strong().color(t().text_strong));
-                ui.label(RichText::new(format!("{}  ·  {}", self.folder_date_text(fi), ids.len())).size(12.5).color(t().text_weak));
+                // from the right: the buttons take their room first, a long name what is left
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_btn(ui, icons::PLAY, &tr!("folder-play-hint")).clicked() {
                         self.start_slideshow(ids.to_vec(), ids[0]);
@@ -1367,6 +1367,16 @@ impl App {
                     if icon_btn(ui, icons::MAP, &tr!("folder-map-hint")).clicked() {
                         self.show_set_on_map(f.name.clone(), ids);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let info_w = ui.painter().layout_no_wrap(info.clone(), egui::FontId::proportional(12.5), t().text_weak).size().x;
+                        let room = (ui.available_width() - info_w - ui.spacing().item_spacing.x).max(0.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            // cut short on one line; pointed at, it is shown whole
+                            ui.add(egui::Label::new(RichText::new(&f.name).size(19.0).strong().color(t().text_strong)).truncate());
+                        });
+                        ui.label(RichText::new(info).size(12.5).color(t().text_weak));
+                    });
                 });
             });
             if let Some(c) = &cap {
