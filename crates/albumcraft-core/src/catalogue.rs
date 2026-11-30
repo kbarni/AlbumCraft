@@ -192,6 +192,38 @@ mod tests {
     }
 
     #[test]
+    fn equivalent_roots_restore_the_same_pictures_as_a_scan() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-catalogue-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("pictures");
+        let excluded = root.join("excluded");
+        std::fs::create_dir_all(&excluded).unwrap();
+        std::fs::write(root.join("kept.jpg"), b"x").unwrap();
+        std::fs::write(excluded.join("omitted.jpg"), b"x").unwrap();
+        let root = root.to_string_lossy().into_owned();
+        let excluded = [excluded.to_string_lossy().into_owned()];
+        let (expected, _) = library::scan_roots_except(std::slice::from_ref(&root), &[], 10);
+        let mut photos = Vec::new();
+        let mut folders = Vec::new();
+        for (path, files) in &expected {
+            let first = photos.len();
+            for (key, modified, bytes) in files {
+                photos.push(Photo { modified: *modified, bytes: *bytes, ..photo(key, folders.len()) });
+            }
+            folders.push(Folder { path: path.clone(), name: String::new(), date: 0, photos: (first..photos.len()).collect() });
+        }
+        let roots = [root.clone(), format!("{root}/"), format!("{root}/.")];
+        let (scanned, _) = library::scan_roots_except(&roots, &excluded, 10);
+        let (cached, _) = Catalogue::of(&folders, &photos, |_| Details::default()).within_except(&roots, &excluded, 10);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(expected.len(), 2);
+        assert_eq!(scanned.len(), 1);
+        assert!(scanned[0].1[0].0.ends_with("kept.jpg"));
+        assert_eq!(cached, scanned);
+    }
+
+    #[test]
     fn a_damaged_or_other_version_cache_is_ignored() {
         let dir = std::env::temp_dir().join(format!("albumcraft-catalogue-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
