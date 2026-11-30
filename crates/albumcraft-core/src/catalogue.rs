@@ -122,23 +122,24 @@ impl Catalogue {
         let roots = library::distinct_roots(roots);
         let mut scanned = vec![];
         let mut known = vec![];
-        let mut count = 0usize;
+        let mut remaining = limit;
         for f in self.folders {
+            if remaining == 0 {
+                break;
+            }
             if !roots.iter().any(|r| Path::new(&f.path).starts_with(r)) || f.files.is_empty() || library::is_excluded(Path::new(&f.path), excluded) {
                 continue;
             }
-            if count.saturating_add(f.files.len()) > limit {
-                break;
-            }
-            count += f.files.len();
-            let mut files = Vec::with_capacity(f.files.len());
-            for c in f.files {
+            let len = f.files.len().min(remaining);
+            let mut files = Vec::with_capacity(len);
+            for c in f.files.into_iter().take(len) {
                 let key = format!("{}{}", f.path, c.rest);
                 if c.dims.is_some() || c.taken.is_some() {
                     known.push((key.clone(), Details { dims: c.dims, taken: c.taken, secs: c.secs }));
                 }
                 files.push((key, c.modified, c.bytes));
             }
+            remaining -= len;
             scanned.push((f.path, files));
         }
         (scanned, known)
@@ -205,13 +206,40 @@ mod tests {
 
     #[test]
     fn the_limit_is_kept() {
-        let photos: Vec<Photo> = (0..10).map(|i| photo(&format!("/p/{}/{i}.jpg", i / 5), i / 5)).collect();
+        let photos: Vec<Photo> = (0..130)
+            .map(|i| {
+                let folder = usize::from(i >= 80);
+                photo(&format!("/p/{folder}/{i:03}.jpg"), folder)
+            })
+            .collect();
         let folders = vec![
-            Folder { path: "/p/0".into(), name: "0".into(), date: 0, photos: (0..5).collect() },
-            Folder { path: "/p/1".into(), name: "1".into(), date: 0, photos: (5..10).collect() },
+            Folder { path: "/p/0".into(), name: "0".into(), date: 0, photos: (0..80).collect() },
+            Folder { path: "/p/1".into(), name: "1".into(), date: 0, photos: (80..130).collect() },
+            Folder { path: "/p/empty".into(), name: "empty".into(), date: 0, photos: vec![] },
         ];
-        let (scanned, _) = Catalogue::of(&folders, &photos, |_| Details::default()).within(&["/p".into()], 7);
+        let details = |id| Details { dims: Some((30, 20)), taken: Some(id as i64), secs: None };
+        let catalogue = || Catalogue::of(&folders, &photos, details);
+        let roots = ["/p/1".into(), "/p".into(), "/p".into()];
+        let (scanned, known) = catalogue().within(&roots, 100);
+        assert_eq!(scanned.iter().map(|f| f.1.len()).sum::<usize>(), 100);
+        assert_eq!(scanned.iter().map(|f| (f.0.as_str(), f.1.len())).collect::<Vec<_>>(), vec![("/p/0", 80), ("/p/1", 20)]);
+        let files: Vec<_> = scanned.into_iter().flat_map(|(_, files)| files).collect();
+        let expected: Vec<_> = photos[..100].iter().map(|p| (p.key.clone(), p.modified, p.bytes)).collect();
+        assert_eq!(files, expected);
+        assert_eq!(known, photos[..100].iter().enumerate().map(|(id, p)| (p.key.clone(), details(id))).collect::<Vec<_>>());
+
+        let excluded = ["/p/0".into()];
+        let (scanned, known) = catalogue().within_except(&roots, &excluded, 100);
         assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].0, "/p/1");
+        assert_eq!(scanned[0].1.len(), 50);
+        assert_eq!(known.first().map(|d| d.0.as_str()), Some("/p/1/080.jpg"));
+        assert_eq!(known.len(), 50);
+        let (exact, _) = catalogue().within(&roots, 80);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].1.len(), 80);
+        assert_eq!(catalogue().within(&roots, 0), (vec![], vec![]));
+        assert_eq!(Catalogue::default().within(&roots, 100), (vec![], vec![]));
     }
 
     /// `cargo test --release -p albumcraft-core perf_catalogue -- --ignored --nocapture`: writing

@@ -3,7 +3,7 @@
 use crate::imaging::{self, EditOp, SAMPLE_PREFIX};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::panic::AssertUnwindSafe;
@@ -1122,7 +1122,9 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut 
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut files = vec![];
+    // Keep only the files that could fit, regardless of read_dir's order.
+    let remaining = limit - *count;
+    let mut files = BinaryHeap::new();
     let mut subdirs = vec![];
     for entry in rd.flatten() {
         let path = entry.path();
@@ -1141,13 +1143,24 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut 
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                files.push((path.to_string_lossy().to_string(), modified, md.len()));
+                let key = path.to_string_lossy().into_owned();
+                let file = (key.to_lowercase(), (key, modified, md.len()));
+                if files.len() < remaining {
+                    files.push(file);
+                } else if let Some(mut last) = files.peek_mut()
+                    && file < *last
+                {
+                    *last = file;
+                }
             }
     }
     if !files.is_empty() {
-        files.sort_by_key(|a| a.0.to_lowercase());
         *count += files.len();
+        let files = files.into_sorted_vec().into_iter().map(|(_, file)| file).collect();
         out.push((dir.to_string_lossy().to_string(), files));
+    }
+    if *count == limit {
+        return;
     }
     subdirs.sort();
     for s in subdirs {
@@ -1466,15 +1479,60 @@ mod store_tests {
     #[test]
     fn scan_reports_when_it_stops_at_the_limit() {
         let dir = temp_dir("scan-limit");
-        for n in ["a.jpg", "b.png", "c.NEF", "notes.txt"] {
+        let root = [dir.to_string_lossy().into_owned()];
+        assert_eq!(scan_roots(&[], 3), (vec![], false));
+        assert_eq!(scan_roots(&root, 3), (vec![], false));
+        assert_eq!(scan_roots(&root, 0), (vec![], true));
+        for n in ["c.NEF", "B.png", "a.jpg", "notes.txt", ".hidden.jpg", "$hidden.jpg"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
-        let root = [dir.to_string_lossy().to_string()];
+        std::fs::write(dir.join("empty.jpg"), b"").unwrap();
+        let zero = scan_roots(&root, 0);
         let (all, cut) = scan_roots(&root, 10);
-        let (_, cut_small) = scan_roots(&root, 3);
+        let exact = scan_roots(&root, 3);
+        let (partial, cut_small) = scan_roots(&root, 2);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(all.iter().map(|f| f.1.len()).sum::<usize>(), 3);
-        assert!(!cut && cut_small);
+
+        assert_eq!(zero, (vec![], true));
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1.len(), 3);
+        assert!(all[0].1[0].0.ends_with("a.jpg"));
+        assert!(all[0].1[1].0.ends_with("B.png"));
+        assert!(!cut);
+        assert_eq!(exact, (all.clone(), true));
+        assert!(cut_small);
+        assert_eq!(partial, vec![(root[0].clone(), all[0].1[..2].to_vec())]);
+    }
+
+    #[test]
+    fn scan_limits_files_across_folders_and_overlapping_roots() {
+        let dir = temp_dir("scan-limit-folders");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        // Create the folders and the pictures out of order.
+        for (folder, count) in [(&b, 50), (&a, 80)] {
+            std::fs::create_dir(folder).unwrap();
+            for i in (0..count).rev() {
+                std::fs::write(folder.join(format!("{i:02}.jpg")), b"x").unwrap();
+            }
+        }
+        let roots = [b.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned()];
+        let (scanned, at_limit) = scan_roots(&roots, 100);
+        let excluded = [a.to_string_lossy().into_owned()];
+        let (without_a, at_limit_without_a) = scan_roots_except(&roots, &excluded, 100);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(scanned.iter().map(|f| f.1.len()).sum::<usize>(), 100);
+        assert!(at_limit);
+        assert_eq!(scanned.len(), 2);
+        assert_eq!(scanned[0].0, a.to_string_lossy());
+        assert_eq!(scanned[0].1.len(), 80);
+        assert_eq!(scanned[1].0, b.to_string_lossy());
+        assert!(!at_limit_without_a);
+        assert_eq!(without_a.len(), 1);
+        assert_eq!(without_a[0].0, b.to_string_lossy());
+        assert_eq!(without_a[0].1.len(), 50);
+        assert_eq!(scanned[1].1, without_a[0].1[..20]);
     }
 
     #[test]
