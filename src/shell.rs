@@ -213,25 +213,56 @@ fn view_toggle(ui: &mut egui::Ui, tree: bool) -> Option<bool> {
 
 /// One row of the sidebar.
 pub(crate) fn nav_row(ui: &mut egui::Ui, icon: &str, label: &str, count: Option<usize>, selected: bool) -> egui::Response {
-    nav_row_with(ui, icon, label, None, count, selected)
+    tip_if_cut(nav_row_sensed(ui, icon, label, None, count, selected, Sense::click()), label)
 }
 
 /// A sidebar row that can also be dragged (a person, onto another).
 pub(crate) fn nav_row_drag(ui: &mut egui::Ui, icon: &str, label: &str, count: Option<usize>, selected: bool) -> egui::Response {
-    nav_row_sensed(ui, icon, label, None, count, selected, Sense::click_and_drag())
+    tip_if_cut(nav_row_sensed(ui, icon, label, None, count, selected, Sense::click_and_drag()), label)
+}
+
+/// A name cut short in its row is shown whole when pointed at.
+fn tip_if_cut((resp, cut): (egui::Response, bool), label: &str) -> egui::Response {
+    if cut { resp.on_hover_text(label) } else { resp }
 }
 
 /// A row of the sidebar, with a dimmed second line under the label when `sub` is given (a
-/// folder's caption).
+/// folder's caption). No tooltip of its own: folder rows show their path.
 fn nav_row_with(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, count: Option<usize>, selected: bool) -> egui::Response {
-    nav_row_sensed(ui, icon, label, sub, count, selected, Sense::click())
+    nav_row_sensed(ui, icon, label, sub, count, selected, Sense::click()).0
 }
 
-fn nav_row_sensed(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, count: Option<usize>, selected: bool, sense: Sense) -> egui::Response {
-    let h = if sub.is_some() { 44.0 } else { 32.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense);
+/// Most lines of a name in a sidebar row.
+const NAME_LINES: usize = 2;
+
+/// A long name in a sidebar row: broken between words where it can, on `NAME_LINES` lines at
+/// most, then cut short with "…".
+fn row_name(painter: &egui::Painter, label: &str, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), egui::FontId::proportional(13.5), color, width);
+    job.wrap.max_rows = NAME_LINES;
+    painter.layout_job(job)
+}
+
+/// The row, and whether its name was cut short. It is taller when the name needs two lines.
+fn nav_row_sensed(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, count: Option<usize>, selected: bool, sense: Sense) -> (egui::Response, bool) {
+    let color = if selected { t().accent } else { t().text };
+    let width = ui.available_width();
+    let count = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(12.0), t().text_weak));
+    // the name has the room between the icon and the count
+    let wrap = (width - 36.0 - count.as_ref().map_or(10.0, |c| c.size().x + 20.0)).max(20.0);
+    let galley = row_name(ui.painter(), label, color, wrap);
+    let cut = galley.elided;
+    let small = sub.map(|sub| {
+        // one line, cut short
+        let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), egui::FontId::proportional(11.5), t().text_weak);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(wrap);
+        ui.painter().layout_job(job)
+    });
+    let text_h = galley.size().y + small.as_ref().map_or(0.0, |s| s.size().y);
+    let least: f32 = if small.is_some() { 44.0 } else { 32.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, least.max(text_h + 10.0)), sense);
     if !ui.is_rect_visible(rect) {
-        return resp;
+        return (resp, cut);
     }
     let p = ui.painter();
     if selected {
@@ -239,35 +270,20 @@ fn nav_row_sensed(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>,
     } else if resp.hovered() {
         p.rect_filled(rect, 9, t().surface_hover);
     }
-    let color = if selected { t().accent } else { t().text };
     if !icon.is_empty() {
         crate::color_icons::paint(ui.ctx(), p, icon, Pos2::new(rect.left() + 18.0, rect.center().y), 15.0, color);
     }
-    let wrap = rect.width() - 80.0;
-    let galley = p.layout(label.to_string(), egui::FontId::proportional(13.5), color, wrap);
-    match sub {
-        Some(sub) => {
-            // one line each: the label, then the caption cut short
-            let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), egui::FontId::proportional(11.5), t().text_weak);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(wrap);
-            let small = p.layout_job(job);
-            let top = rect.center().y - (galley.size().y + small.size().y) / 2.0;
-            let gh = galley.size().y;
-            p.galley(Pos2::new(rect.left() + 36.0, top), galley, color);
-            p.galley(Pos2::new(rect.left() + 36.0, top + gh), small, t().text_weak);
-        }
-        None => p.galley(Pos2::new(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, color),
+    let top = rect.center().y - text_h / 2.0;
+    let name_h = galley.size().y;
+    p.galley(Pos2::new(rect.left() + 36.0, top), galley, color);
+    if let Some(small) = small {
+        p.galley(Pos2::new(rect.left() + 36.0, top + name_h), small, t().text_weak);
     }
     if let Some(n) = count {
-        p.text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            n.to_string(),
-            egui::FontId::proportional(12.0),
-            t().text_weak,
-        );
+        let at = Pos2::new(rect.right() - 10.0 - n.size().x, rect.center().y - n.size().y / 2.0);
+        p.galley(at, n, t().text_weak);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand), cut)
 }
 
 /// A soft shade over `rect`, from `top` to `bottom` (behind the buttons drawn on a picture).
