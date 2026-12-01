@@ -873,24 +873,28 @@ fn opt_bool(args: &Value, name: &str) -> Result<Option<bool>, String> {
     }
 }
 
-fn strings(args: &Value, name: &str) -> Result<Vec<String>, String> {
+fn string_list<'a>(args: &'a Value, name: &str) -> Result<Vec<&'a str>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(vec![]),
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(|s| s.trim().to_string()).ok_or_else(|| format!("`{name}` must be a list of texts"))).collect(),
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().ok_or_else(|| format!("`{name}` must be a list of texts"))).collect(),
         Some(_) => Err(format!("`{name}` must be a list of texts")),
     }
 }
 
+fn strings(args: &Value, name: &str) -> Result<Vec<String>, String> {
+    Ok(string_list(args, name)?.into_iter().map(|s| s.trim().to_string()).collect())
+}
+
 /// The pictures named by `keys`, all of which must be in the library.
 fn ids(host: &dyn Host, args: &Value) -> Result<Vec<usize>, String> {
-    let keys = strings(args, "keys")?;
+    let keys = string_list(args, "keys")?;
     if keys.is_empty() {
         return Err("`keys` must name at least one picture".into());
     }
     if keys.len() > 100_000 {
         return Err("too many pictures in one call".into());
     }
-    keys.iter().map(|k| host.find(k).ok_or_else(|| format!("no picture with key {k:?} in the library"))).collect()
+    keys.into_iter().map(|k| one(host, k)).collect()
 }
 
 /// The AI features are on, or the error an agent gets.
@@ -1080,13 +1084,26 @@ fn hex_color(s: &str) -> Result<[u8; 3], String> {
 
 /// A folder in the library: one with pictures, a library folder, or one inside it.
 fn library_dir(host: &dyn Host, path: &str) -> Result<String, String> {
-    let path = path.trim_end_matches(['/', '\\']);
-    let known = host.folders().iter().any(|f| f.path == path) || host.store().roots.iter().any(|r| r == path);
-    if known || (Path::new(path).is_dir() && host.store().shows_folder(path)) {
-        Ok(path.to_string())
-    } else {
-        Err(format!("{path:?} is not a folder of the library"))
+    let p = Path::new(path);
+    let mut known = host.folders().iter().map(|f| &f.path).chain(&host.store().roots);
+    if let Some(registered) = known.clone().find(|r| r.as_str() == path).or_else(|| known.find(|r| Path::new(r) == p)) {
+        return Ok(registered.clone());
     }
+    if !p.components().any(|c| c == std::path::Component::ParentDir) && p.is_dir() && host.store().shows_folder(path) {
+        let native: PathBuf = p.components().collect();
+        return Ok(native.to_string_lossy().into_owned());
+    }
+    Err(format!("{path:?} is not a folder of the library"))
+}
+
+/// Check the actual directory entry an on-disk command will operate on.
+fn library_disk_dir(host: &dyn Host, path: &str) -> Result<String, String> {
+    let registered = library_dir(host, path)?;
+    let native: PathBuf = Path::new(&registered).components().collect();
+    if native.file_name().is_none() || !native.is_dir() {
+        return Err(format!("{registered:?} is not a movable or removable folder"));
+    }
+    Ok(native.to_string_lossy().into_owned())
 }
 
 fn moved_reply(m: Moves) -> Result<Outcome, String> {
@@ -1287,7 +1304,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
         }
         "geotag_from_gpx" => {
             let ids = ids(host, args)?;
-            let files = strings(args, "gpx_files")?;
+            let files: Vec<String> = string_list(args, "gpx_files")?.into_iter().map(str::to_owned).collect();
             if files.is_empty() {
                 return Err("`gpx_files` must name at least one GPX file".into());
             }
@@ -1463,8 +1480,8 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 None | Some(Value::Null) => vec![],
                 _ => ids(&*host, args)?.into_iter().filter_map(|id| host.photos().get(id).map(|p| p.key.clone())).collect(),
             };
-            for f in strings(args, "folders")? {
-                paths.push(library_dir(&*host, &f)?);
+            for f in string_list(args, "folders")? {
+                paths.push(library_dir(&*host, f)?);
             }
             let changed = !paths.is_empty() && host.store_mut().set_no_faces(&paths, out);
             now(json!({ "changed": changed, "excluded": host.store().faces_excluded }))
@@ -1966,7 +1983,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             now(json!({ "moved": done.moved, "not_moved": done.failed, "refused_by_trash": done.refused, "message": done.report().text }))
         }
         "trash_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             if opt_bool(args, "confirm")? != Some(true) {
                 return Err("`confirm` must be true, once the user agreed: the folder and everything in it go to the system's trash".into());
             }
@@ -1978,15 +1995,19 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             now(json!({ "moved": done.moved, "not_moved": done.failed, "refused_by_trash": done.refused, "message": done.report().text }))
         }
         "delete_permanently" => {
-            let paths = strings(args, "paths")?;
+            let paths = string_list(args, "paths")?;
             if paths.is_empty() {
                 return Err("`paths` is empty".into());
             }
-            for p in &paths {
+            let paths = paths.into_iter().map(|p| {
                 if host.find(p).is_none() {
-                    library_dir(host, p)?;
+                    library_disk_dir(host, p)
+                } else if std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) {
+                    Ok(p.to_owned())
+                } else {
+                    Err(format!("{p:?} is not an existing picture file"))
                 }
-            }
+            }).collect::<Result<Vec<_>, _>>()?;
             if opt_bool(args, "confirm")? != Some(true) {
                 return Err("`confirm` must be true, once the user agreed: these are deleted for good and can't be brought back".into());
             }
@@ -2043,12 +2064,12 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             moved_reply(move_on_disk(host, &pairs))
         }
         "rename_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             let to = crate::files::renamed_folder(&path, str_arg(args, "name")?)?;
             moved_reply(move_on_disk(host, &[(path, to)]))
         }
         "move_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             let into = str_arg(args, "into")?;
             library_folder(host.store(), into)?;
             let to = crate::files::moved_into(&path, into)?;
@@ -2444,6 +2465,69 @@ mod tests {
         assert!(call(&mut h, "exclude_from_face_detection", json!({ "folders": ["/no/such/folder"] })).is_err());
         assert!(call(&mut h, "exclude_from_face_detection", json!({ "keys": [keys[1]], "excluded": "yes" })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_exact_paths_keep_whitespace_and_literal_backslashes() {
+        let (dir, mut h, _) = fixture("exact-paths");
+        let plain = dir.join("pics/people");
+        let spaced = dir.join("pics/people ");
+        let literal = dir.join("pics/people\\");
+        for folder in [&plain, &spaced, &literal] {
+            std::fs::create_dir(folder).unwrap();
+            image::RgbImage::new(1, 1).save(folder.join(" face.jpg")).unwrap();
+        }
+        h.rescan();
+        let exact = spaced.join(" face.jpg");
+        let key = exact.to_str().unwrap();
+        let value = call(&mut h, "get_photo", json!({ "key": key })).unwrap();
+        assert_eq!(value["key"], key);
+        call(&mut h, "tag_photos", json!({ "keys": [key], "add_tags": ["  family  "] })).unwrap();
+        assert_eq!(h.store.meta[key].tags, ["family"]);
+        // Simulate an exact key restored from the catalogue. It must not be trimmed
+        // onto a different picture before the command looks it up.
+        let padded = format!("{key} ");
+        let mut photo = h.photos[h.index[key]].clone();
+        photo.key.clone_from(&padded);
+        h.index.insert(padded.clone(), h.photos.len());
+        h.photos.push(photo);
+        call(&mut h, "tag_photos", json!({ "keys": [padded], "add_tags": ["other"] })).unwrap();
+        assert_eq!(h.store.meta[&padded].tags, ["other"]);
+        assert_eq!(h.store.meta[key].tags, ["family"]);
+
+        let spaced_path = spaced.to_str().unwrap();
+        let literal_path = literal.to_str().unwrap();
+        let plain_path = plain.to_str().unwrap();
+        let excluded = call(&mut h, "exclude_from_face_detection", json!({ "folders": [spaced_path, literal_path] })).unwrap();
+        assert_eq!(excluded["excluded"], json!([spaced_path, literal_path]));
+        assert!(h.store.no_faces(plain_path).is_none());
+        let renamed = dir.join("pics/renamed");
+        call(&mut h, "rename_folder", json!({ "path": format!("{spaced_path}/"), "name": "renamed" })).unwrap();
+        assert!(plain.is_dir() && literal.is_dir() && !spaced.exists());
+        assert_eq!(h.store.meta[renamed.join(" face.jpg").to_str().unwrap()].tags, ["family"]);
+        assert!(h.store.no_faces(renamed.to_str().unwrap()).is_some());
+
+        assert!(call(&mut h, "delete_permanently", json!({ "paths": [literal_path], "confirm": false })).is_err());
+        assert!(call(&mut h, "delete_permanently", json!({ "paths": [literal_path, dir.join("missing")], "confirm": true })).is_err());
+        assert!(library_dir(&h, dir.join("pics/../").to_str().unwrap()).is_err());
+        assert!(literal.is_dir());
+        call(&mut h, "delete_permanently", json!({ "paths": [format!("{literal_path}/")], "confirm": true })).unwrap();
+        assert!(plain.is_dir() && renamed.is_dir() && !literal.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mcp_exact_paths_use_registered_root_spelling() {
+        let (dir, mut h, _) = fixture("exact-root");
+        let registered = h.store.roots[0].clone();
+        let alias = format!("{registered}{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(library_dir(&h, &alias).unwrap(), registered);
+        let root = dir.ancestors().last().unwrap().to_str().unwrap();
+        h.store.roots = vec![root.into()];
+        assert_eq!(library_dir(&h, root).unwrap(), root);
+        assert!(library_disk_dir(&h, root).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
