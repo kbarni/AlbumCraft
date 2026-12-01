@@ -451,6 +451,7 @@ mod tests {
         let other = sampled_ends_fixture(3);
         std::fs::write(src.join("different.jpg"), &different).unwrap();
         std::fs::write(src.join("duplicate.jpg"), &duplicate).unwrap();
+        #[cfg(feature = "video")]
         std::fs::write(src.join("duplicate.mp4"), &duplicate).unwrap();
         std::fs::write(lib.join("other.jpg"), other).unwrap();
         std::fs::write(lib.join("renamed.jpg"), &duplicate).unwrap();
@@ -459,9 +460,10 @@ mod tests {
         });
         let (found, truncated) = list(&src, &library);
         assert!(!truncated);
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 2 + usize::from(cfg!(feature = "video")));
         assert!(!found.iter().find(|c| c.name == "different.jpg").unwrap().duplicate);
         assert!(found.iter().find(|c| c.name == "duplicate.jpg").unwrap().duplicate);
+        #[cfg(feature = "video")]
         assert!(found.iter().find(|c| c.name == "duplicate.mp4").unwrap().duplicate);
         std::fs::remove_dir_all(&src).unwrap();
         std::fs::remove_dir_all(&lib).unwrap();
