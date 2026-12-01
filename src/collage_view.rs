@@ -542,7 +542,7 @@ impl App {
                 });
                 let s = &mut self.store.collage;
                 ui.checkbox(&mut s.background.blur, tr!("look-soft-focus"));
-                let name = current.as_deref().map(|k| k.rsplit(['/', '\\']).next().unwrap_or(k).to_string());
+                let name = current.as_deref().map(crate::files::name_of);
                 ui.label(RichText::new(name.unwrap_or_else(|| tr!("collage-no-bg"))).size(12.0).color(t().text_weak));
                 if current.is_none() && pick_bg.is_none() {
                     pick_bg = sel.or_else(|| self.collage.as_ref().and_then(|c| c.ids.first()).map(|&id| self.photos[id].key.clone()));

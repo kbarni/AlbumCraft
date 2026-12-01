@@ -6,6 +6,7 @@
 //! Each copy is written to a temporary file first and renamed when complete, so a full disk or
 //! a pulled card leaves no half-written picture behind.
 
+use crate::files::name_of;
 use crate::library::{self, ScannedFolder};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -47,16 +48,12 @@ fn candidates(folders: Vec<ScannedFolder>) -> Vec<Candidate> {
         .flat_map(|(_, files)| files)
         .map(|(path, modified, bytes)| {
             let taken = date_taken(&path).unwrap_or(modified);
-            let name = file_name(&path);
+            let name = name_of(&path);
             Candidate { path, name, taken, bytes, duplicate: false }
         })
         .collect();
     out.sort_by(|a, b| a.taken.cmp(&b.taken).then_with(|| a.name.cmp(&b.name)));
     out
-}
-
-fn file_name(path: &str) -> String {
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 /// The EXIF "taken" time as Unix seconds (it is recorded in the camera's local time).
@@ -231,7 +228,7 @@ impl Report {
         if !self.failed.is_empty() {
             s += &format!("\n\n{} could not be copied:", self.failed.len());
             for (f, why) in self.failed.iter().take(8) {
-                s += &format!("\n{}: {why}", file_name(f));
+                s += &format!("\n{}: {why}", name_of(f));
             }
             if self.failed.len() > 8 {
                 s += "\n…";
@@ -321,6 +318,28 @@ mod tests {
 
     fn cand(taken: i64) -> Candidate {
         Candidate { path: String::new(), name: String::new(), taken, bytes: 1, duplicate: false }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_keeps_native_file_names() {
+        let src = temp_dir("native-name-src");
+        let dest = temp_dir("native-name-dest");
+        let name = r"first\second.jpg";
+        let file = src.join(name);
+        std::fs::write(&file, b"photo").unwrap();
+        let (found, truncated) = list(&src, &[]);
+        assert!(!truncated);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, name);
+        assert_eq!(Path::new(&found[0].path), file);
+        let report = copy_into(&[found[0].path.clone()], &dest, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.copied, [dest.join(name)]);
+        assert_eq!(std::fs::read(dest.join(name)).unwrap(), b"photo");
+        let failed = Report { failed: vec![(found[0].path.clone(), "failed".into())], ..Default::default() };
+        assert!(failed.summary(&dest).contains(name));
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&dest).unwrap();
     }
 
     #[test]

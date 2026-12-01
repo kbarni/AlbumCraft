@@ -407,7 +407,7 @@ impl Library for LocalLibrary {
                     stopped = true;
                     break;
                 }
-                let name = key.rsplit(['/', '\\']).next().unwrap_or(key);
+                let name = crate::files::name_of(key);
                 match std::panic::catch_unwind(|| xmp_sync::write(key, notes, embedded_ok)).unwrap_or_else(|_| Err("unexpected error".into())) {
                     Ok((written, seen)) => {
                         if written == crate::xmp::Written::Embedded {

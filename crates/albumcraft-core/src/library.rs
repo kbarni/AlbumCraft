@@ -1907,7 +1907,7 @@ pub fn trash_files(files: &[String], step: &dyn Fn(usize, usize) -> bool) -> Tra
             t.stopped = true;
             break;
         }
-        let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
+        let name = crate::files::name_of(f);
         // a picture file or a folder
         if f.starts_with(SAMPLE_PREFIX) || std::fs::symlink_metadata(f).is_err() {
             t.failed.push(format!("{name}: not found"));
