@@ -36,9 +36,9 @@ pub enum FileJob {
     /// Import: copy into a folder under this one.
     ImportDest,
     /// Web gallery of these pictures, in a new folder inside the one picked.
-    Gallery { ids: Vec<usize>, opts: crate::gallery::Options },
+    Gallery { opts: crate::gallery::Options },
     /// Movie of these pictures, at this size.
-    Movie { ids: Vec<usize>, size: (u32, u32) },
+    Movie { size: (u32, u32) },
     /// Slideshow music.
     Music(MusicFor),
     /// The Move to dialog: move into the folder picked (Other folder…).
@@ -68,18 +68,43 @@ impl App {
     /// Ask for a file or folder; `then` runs with the answer on a later frame. While a picker is
     /// open (on macOS Open and Folder panels don't hold the window), another click brings that
     /// one to the front instead of queueing a second.
-    pub fn ask_file(&mut self, dialog: FileDialog, then: FileJob) {
-        if self.file_dialogs.is_open() || self.file_dialogs.queued() > 0 {
+    pub fn ask_file(&mut self, dialog: FileDialog, then: FileJob) -> bool {
+        if self.file_dialogs.is_open() || self.file_dialogs.queued() > 0 || !self.file_export_keys.is_empty() {
             self.file_dialogs.raise();
-            return;
+            return false;
         }
         self.file_dialogs.ask(dialog, then);
+        true
+    }
+
+    pub(crate) fn ask_file_for_export(&mut self, dialog: FileDialog, then: FileJob, ids: &[usize]) {
+        let keys: Option<Vec<_>> = ids.iter().map(|&id| self.photos.get(id).map(|p| p.key.clone())).collect();
+        let Some(keys) = keys.filter(|keys| !keys.is_empty()) else {
+            self.toast(tr!("export-select-first"));
+            return;
+        };
+        if self.ask_file(dialog, then) {
+            self.file_export_keys = keys;
+        }
+    }
+
+    fn file_export_ids(&mut self) -> Option<Vec<usize>> {
+        let mut ids = Vec::with_capacity(self.file_export_keys.len());
+        for key in &self.file_export_keys {
+            let Some(&id) = self.key_index.get(key) else {
+                self.error(tr!("move-missing", path = key.clone()));
+                return None;
+            };
+            ids.push(id);
+        }
+        (!ids.is_empty()).then_some(ids)
     }
 
     /// Run what waits for the pickers that have answered. In `logic`, before anything else
     /// looks at the state they change.
     pub(crate) fn file_answers(&mut self) {
         for (then, answer) in self.file_dialogs.take_answers() {
+            let export = matches!(then, FileJob::Gallery { .. } | FileJob::Movie { .. });
             match answer {
                 Answer::Paths(paths) if matches!(then, FileJob::Gpx) => {
                     if !paths.is_empty() {
@@ -93,6 +118,9 @@ impl App {
                 }
                 Answer::Unavailable(why) => self.error(tr!("file-dialog-failed", error = why)),
                 Answer::Cancelled | Answer::Message(_) => {}
+            }
+            if export {
+                self.file_export_keys.clear();
             }
         }
     }
@@ -122,8 +150,16 @@ impl App {
                 }
             }
             FileJob::ImportDest => self.set_import_dest(text),
-            FileJob::Gallery { ids, opts } => self.make_gallery_in(ids, opts, path),
-            FileJob::Movie { ids, size } => self.make_movie_to(ids, size, path),
+            FileJob::Gallery { opts } => {
+                if let Some(ids) = self.file_export_ids() {
+                    self.make_gallery_in(ids, opts, path);
+                }
+            }
+            FileJob::Movie { size } => {
+                if let Some(ids) = self.file_export_ids() {
+                    self.make_movie_to(ids, size, path);
+                }
+            }
             FileJob::Music(MusicFor::Saved) => {
                 let s = &mut self.store.slideshow;
                 s.music = Some(text);
@@ -153,5 +189,73 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let context = eframe::CreationContext::_new_kittest(eframe::egui::Context::default());
+        App::new(&context, Some(PathBuf::from("unused.png")))
+    }
+
+    fn key(folder: &str, name: &str) -> String {
+        std::path::Path::new(folder).join(format!("{name}.jpg")).to_string_lossy().into_owned()
+    }
+
+    fn catalogue(names: &[&str]) -> Vec<crate::library::ScannedFolder> {
+        vec![("pictures".into(), names.iter().map(|name| (key("pictures", name), 1, 1)).collect())]
+    }
+
+    #[test]
+    fn pending_gallery_does_not_export_a_replacement_picture() {
+        let mut app = app();
+        app.set_library(catalogue(&["selected"]), true);
+        let options = crate::gallery::Options::new("Test gallery".into(), &Default::default());
+        app.make_gallery(vec![0], options);
+        app.set_library(catalogue(&["replacement"]), true);
+
+        app.file_dialogs.set_override(Some(Box::new(|_| Answer::Paths(vec![PathBuf::from("unused-gallery-folder")]))));
+        app.file_dialogs.show_pending::<eframe::Frame>(None);
+        app.file_answers();
+
+        assert!(app.tasks.is_empty());
+        assert!(app.file_export_keys.is_empty());
+        assert!(!app.notices.is_empty());
+    }
+
+    #[test]
+    fn pending_movie_retains_order_after_rescan_and_moves() {
+        let mut app = app();
+        app.set_library(catalogue(&["first", "second"]), true);
+        let first = app.key_index[&key("pictures", "first")];
+        let second = app.key_index[&key("pictures", "second")];
+        app.make_movie(vec![second, first], (640, 480));
+        app.set_library(catalogue(&["new", "first", "second"]), true);
+        app.paths_moved(&[("pictures".into(), "renamed".into())]);
+        app.paths_moved(&[(key("renamed", "second"), key("renamed", "last"))]);
+        assert_eq!(app.file_export_ids(), Some(vec![app.key_index[&key("renamed", "last")], app.key_index[&key("renamed", "first")]]));
+
+        app.file_dialogs.set_override(Some(Box::new(|_| Answer::Cancelled)));
+        app.file_dialogs.show_pending::<eframe::Frame>(None);
+        app.file_answers();
+        assert!(app.file_export_keys.is_empty());
+        assert!(app.tasks.is_empty());
+    }
+
+    #[test]
+    fn pending_movie_does_not_export_a_partial_selection() {
+        let mut app = app();
+        app.set_library(catalogue(&["first", "second"]), true);
+        app.make_movie(vec![0, 1], (640, 480));
+        app.set_library(catalogue(&["second"]), true);
+
+        app.file_dialogs.set_override(Some(Box::new(|_| Answer::Paths(vec![PathBuf::from("unused-movie.mp4")]))));
+        app.file_dialogs.show_pending::<eframe::Frame>(None);
+        app.file_answers();
+        assert!(app.tasks.is_empty());
+        assert!(app.file_export_keys.is_empty());
     }
 }

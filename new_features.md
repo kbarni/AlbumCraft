@@ -158,8 +158,10 @@ Low / clean-up:
 - Done: persistent on-disk thumbnail cache (`src/thumbcache.rs`, `dirs::cache_dir()/AlbumCraft/thumbs`).
 - Already present before this plan: export of edited copies (size/quality), basic slideshow, printing, one-click edit tools and 12 effects.
 - Phase 0 (branch `fix/phase0`, 2026-11-04): fixed 1–7, 10, 12, 13, 16–20; 8 fixed except carrying EXIF over to exported files; 9: the zoom part was not a bug (only one zoom render is requested at a time), the dialog part is fixed.
+- 2026-11-30, follow-up to Phase 0 item 6 (Gallery and Movie pickers keep the selected picture paths across a rescan).
 - 2026-11-30, follow-up to Phase 0 item 12 (folder scans respect the picture limit and the catalogue cache restores the files that fit in the last folder).
 - 2026-11-30, branch `fix/ini-partial-folder`: `.picasa.ini` notes are brought in for every picture of a folder, also those the picture limit left out.
+- 2026-11-30: equivalent spellings of a library root keep the first entry when scanning and restoring the catalogue.
 - Phase 0 left open: 8 (EXIF in exported files, needs a metadata writer), 11 (non-UTF-8 file names: keys would have to become `PathBuf`), 14 (saving off the UI thread), 15 (faster first thumbnails). None loses data; 14 and 15 only matter for very large libraries.
 - Not in the list but noticed: the tray buttons overlap in a narrow window. (The placeholder buttons for defunct services were removed on 2026-11-04: Upload became the web gallery, Movie was implemented, Shop, BlogThis! and Geo-Tag are gone; printing is hidden where it isn't implemented, i.e. outside Windows.)
 - Phase 1 (2026-11-04), one branch per feature, stacked: `feature/ratings` (pick/reject flags, 1–5 star ratings, filters, P/X/U/0–5 keys; old stars and `.picasa.ini` stars become picks), `feature/copy-edits` (copy/paste edits, Ctrl+Shift+C/V), `feature/raw-previews` (raw files via their embedded JPEG preview; checked on a real Nikon D3S NEF: 4256×2832 preview in 0.1 s).

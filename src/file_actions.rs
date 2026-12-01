@@ -4,16 +4,12 @@
 //! folder's context menu (sidebar row and grid header) and the dialogs these open.
 
 use crate::app::*;
+use crate::files::name_of;
 use crate::i18n::tr;
 use crate::icons;
 use crate::library_view::{open_with_system, reveal_in_file_manager};
 use eframe::egui::{self, RichText};
 use std::path::Path;
-
-/// The last part of a path (file or folder name).
-fn name_of(path: &str) -> String {
-    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
-}
 
 /// "Renamed a to b." / "Moved 3 pictures to Trip."
 fn moved_text(done: &[(String, String)], renamed: bool) -> String {
@@ -273,6 +269,11 @@ impl App {
             if let Some(n) = new_path(&f.path) {
                 f.name = name_of(&n);
                 f.path = n;
+            }
+        }
+        for key in &mut self.file_export_keys {
+            if let Some(n) = new_path(key) {
+                *key = n;
             }
         }
         self.list_rev += 1;

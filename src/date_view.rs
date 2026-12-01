@@ -181,7 +181,7 @@ impl App {
             }
             let shift = st.mode == DateMode::Shift;
             if shift && let Some((key, at)) = &st.reference {
-                let name = key.rsplit(['/', '\\']).next().unwrap_or(key);
+                let name = crate::files::name_of(key);
                 let now = crate::taken::from_seconds(*at).map(|d| date_text(&d)).unwrap_or_default();
                 ui.label(tr!("date-shift-intro", name = name, date = now));
                 ui.add_space(4.0);

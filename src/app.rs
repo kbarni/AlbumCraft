@@ -697,6 +697,8 @@ pub struct App {
     pub updates: crate::updates::Updates,
     /// File and folder pickers asked for and not answered yet (file_dialogs.rs).
     pub file_dialogs: craft_dialogs::Dialogs<crate::file_dialogs::FileJob>,
+    /// Ordered picture keys for the gallery or movie picker awaiting its answer.
+    pub(crate) file_export_keys: Vec<String>,
     next_task: u64,
     /// The import view's state (only while it is open).
     pub import: Option<Box<crate::import_view::ImportState>>,
@@ -909,6 +911,7 @@ impl App {
             next_task: 1,
             updates: Default::default(),
             file_dialogs: crate::file_dialogs::new_queue(&ctx),
+            file_export_keys: vec![],
             import: None,
             importing: None,
             show_after_scan: None,
@@ -1010,14 +1013,14 @@ impl App {
         folders.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in folders {
             let fi = self.folders.len();
-            let name = path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&path).to_string();
+            let name = crate::files::name_of(&path);
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
                 let pname = if key.starts_with(imaging::SAMPLE_PREFIX) {
                     library::sample_file_name(&key)
                 } else {
-                    key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string()
+                    crate::files::name_of(&key)
                 };
                 let id = self.photos.len();
                 self.key_index.insert(key.clone(), id);
@@ -2367,11 +2370,8 @@ impl App {
     }
 
     pub fn make_gallery(&mut self, ids: Vec<usize>, opts: crate::gallery::Options) {
-        if ids.is_empty() {
-            self.toast(crate::i18n::tr!("export-select-first"));
-            return;
-        }
-        self.ask_file(craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("gallery-folder-dialog")), crate::file_dialogs::FileJob::Gallery { ids, opts });
+        let dialog = craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("gallery-folder-dialog"));
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Gallery { opts }, &ids);
     }
 
     /// Make the web gallery in a new folder inside `parent`, the folder picked (`make_gallery`).
@@ -2390,7 +2390,7 @@ impl App {
 
     pub fn make_movie(&mut self, ids: Vec<usize>, size: (u32, u32)) {
         let dialog = craft_dialogs::FileDialog::save().title(crate::i18n::tr!("movie-save-dialog")).file_name("Slideshow.mp4").filter(crate::i18n::tr!("filter-mp4"), &["mp4"]);
-        self.ask_file(dialog, crate::file_dialogs::FileJob::Movie { ids, size });
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Movie { size }, &ids);
     }
 
     /// Make the movie into `out`, the file picked (`make_movie`).
@@ -2924,6 +2924,29 @@ impl crate::commands::Host for App {
 #[cfg(test)]
 mod tray_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_survive_rescans_and_moves() {
+        let context = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&context, Some(PathBuf::from("unused.png")));
+        let folder = r"/photos/album\holiday";
+        let file = r"/photos/album\holiday/a\b.jpg";
+        app.set_library(vec![(folder.into(), vec![(file.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, r"album\holiday");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, file);
+
+        let moved = "/photos/renamed";
+        let new_key = r"/photos/renamed/a\b.jpg";
+        app.paths_moved(&[(folder.into(), moved.into())]);
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+        app.set_library(vec![(moved.into(), vec![(new_key.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, "renamed");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+    }
 
     #[test]
     fn selection_line() {

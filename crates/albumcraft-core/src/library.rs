@@ -978,7 +978,7 @@ pub fn distinct_roots(roots: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for r in roots {
         let p = Path::new(r);
-        if roots.iter().any(|o| o != r && p.starts_with(o)) || out.iter().any(|o| Path::new(o) == p) {
+        if roots.iter().map(Path::new).any(|outer| outer != p && p.starts_with(outer)) || out.iter().any(|o| Path::new(o) == p) {
             continue;
         }
         out.push(r.clone());
@@ -1350,6 +1350,22 @@ mod root_tests {
         // a sibling with a common prefix is not inside
         let roots: Vec<String> = ["/p/2025", "/p/2025-old"].iter().map(|s| s.to_string()).collect();
         assert_eq!(distinct_roots(&roots), roots);
+    }
+
+    #[test]
+    fn equivalent_roots_keep_the_first_spelling() {
+        let roots = ["/p/photos/", "/p/./photos", "/p//photos", "/p/photos/", "/p/photos-old"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone(), roots[4].clone()]);
+        let roots = ["/p/photos", "/p/photos/"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone()]);
+    }
+
+    #[test]
+    fn equivalent_roots_contain_a_nested_root_in_either_order() {
+        let roots = ["/p/photos/", "/p/./photos", "/p/photos/trip"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone()]);
+        let roots = [roots[2].clone(), roots[0].clone(), roots[1].clone()];
+        assert_eq!(distinct_roots(&roots), [roots[1].clone()]);
     }
 
     #[test]
@@ -1907,7 +1923,7 @@ pub fn trash_files(files: &[String], step: &dyn Fn(usize, usize) -> bool) -> Tra
             t.stopped = true;
             break;
         }
-        let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
+        let name = crate::files::name_of(f);
         // a picture file or a folder
         if f.starts_with(SAMPLE_PREFIX) || std::fs::symlink_metadata(f).is_err() {
             t.failed.push(format!("{name}: not found"));

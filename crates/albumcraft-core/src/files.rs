@@ -7,6 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// The last part of a native path, or the path itself for a filesystem root.
+pub fn name_of(path: &str) -> String {
+    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
 /// A new file or folder name typed by the user, trimmed; an error when it can't be one (empty,
 /// a path, characters some systems refuse).
 pub fn check_name(name: &str) -> Result<String, String> {
@@ -252,6 +257,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_use_unix_separators() {
+        assert_eq!(super::name_of("/home/pictures/photo.jpg"), "photo.jpg");
+        assert_eq!(super::name_of("/home/pictures/"), "pictures");
+        assert_eq!(super::name_of("/"), "/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_display_names_use_windows_separators() {
+        assert_eq!(super::name_of(r"C:\Pictures\photo.jpg"), "photo.jpg");
+        assert_eq!(super::name_of("C:/Pictures/"), "Pictures");
+        assert_eq!(super::name_of(r"C:\"), r"C:\");
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
