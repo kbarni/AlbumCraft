@@ -275,6 +275,11 @@ impl App {
                 f.path = n;
             }
         }
+        for key in &mut self.file_export_keys {
+            if let Some(n) = new_path(key) {
+                *key = n;
+            }
+        }
         self.list_rev += 1;
     }
 
