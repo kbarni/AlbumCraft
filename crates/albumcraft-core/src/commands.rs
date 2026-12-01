@@ -2337,12 +2337,12 @@ impl Headless {
         scanned.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in scanned {
             let fi = self.folders.len();
-            let name = path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&path).to_string();
+            let name = crate::files::name_of(&path);
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
                 let id = self.photos.len();
-                let pname = key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string();
+                let pname = crate::files::name_of(&key);
                 self.index.insert(key.clone(), id);
                 self.photos.push(Photo { key, name: pname, folder: fi, modified, bytes });
                 ids.push(id);
@@ -2444,6 +2444,26 @@ mod tests {
         assert!(call(&mut h, "exclude_from_face_detection", json!({ "folders": ["/no/such/folder"] })).is_err());
         assert!(call(&mut h, "exclude_from_face_detection", json!({ "keys": [keys[1]], "excluded": "yes" })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_survive_rescans_and_moves() {
+        let (dir, mut h, _) = fixture("native-names");
+        let folder = dir.join("pics/album\\holiday");
+        std::fs::create_dir(&folder).unwrap();
+        let original = folder.join("a\\b.jpg");
+        image::RgbImage::new(1, 1).save(&original).unwrap();
+        h.rescan();
+        let found = call(&mut h, "get_photo", json!({ "key": original })).unwrap();
+        assert_eq!(found["name"], "a\\b.jpg");
+        assert_eq!(h.folders.iter().find(|f| f.path == folder.to_str().unwrap()).unwrap().name, "album\\holiday");
+        call(&mut h, "rename_folder", json!({ "path": folder, "name": "renamed" })).unwrap();
+        let moved = dir.join("pics/renamed/a\\b.jpg");
+        let found = call(&mut h, "get_photo", json!({ "key": moved })).unwrap();
+        assert_eq!(found["key"], moved.to_str().unwrap());
+        assert_eq!(found["name"], "a\\b.jpg");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
