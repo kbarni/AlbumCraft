@@ -1013,14 +1013,14 @@ impl App {
         folders.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in folders {
             let fi = self.folders.len();
-            let name = path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&path).to_string();
+            let name = crate::files::name_of(&path);
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
                 let pname = if key.starts_with(imaging::SAMPLE_PREFIX) {
                     library::sample_file_name(&key)
                 } else {
-                    key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string()
+                    crate::files::name_of(&key)
                 };
                 let id = self.photos.len();
                 self.key_index.insert(key.clone(), id);
@@ -2924,6 +2924,29 @@ impl crate::commands::Host for App {
 #[cfg(test)]
 mod tray_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_survive_rescans_and_moves() {
+        let context = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&context, Some(PathBuf::from("unused.png")));
+        let folder = r"/photos/album\holiday";
+        let file = r"/photos/album\holiday/a\b.jpg";
+        app.set_library(vec![(folder.into(), vec![(file.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, r"album\holiday");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, file);
+
+        let moved = "/photos/renamed";
+        let new_key = r"/photos/renamed/a\b.jpg";
+        app.paths_moved(&[(folder.into(), moved.into())]);
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+        app.set_library(vec![(moved.into(), vec![(new_key.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, "renamed");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+    }
 
     #[test]
     fn selection_line() {
