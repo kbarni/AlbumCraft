@@ -84,26 +84,26 @@ pub fn parse_exif_date(text: &str) -> Option<i64> {
     chrono::Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp())
 }
 
-/// Mark the candidates whose content the library already has: same size, then same fingerprint.
+/// Mark a duplicate only after a size and fingerprint match and a complete byte comparison.
 fn mark_duplicates(found: &mut [Candidate], library: &[(String, u64)]) {
     let sizes: HashSet<u64> = found.iter().map(|c| c.bytes).collect();
-    let mut known: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut known: HashMap<u64, HashMap<u64, Vec<&str>>> = HashMap::new();
     for (path, bytes) in library {
         if sizes.contains(bytes)
             && let Some(f) = fingerprint(Path::new(path), *bytes)
         {
-            known.entry(*bytes).or_default().push(f);
+            known.entry(*bytes).or_default().entry(f).or_default().push(path);
         }
     }
     for c in found.iter_mut() {
-        if let Some(prints) = known.get(&c.bytes) {
-            c.duplicate = fingerprint(Path::new(&c.path), c.bytes).is_some_and(|f| prints.contains(&f));
-        }
+        let path = Path::new(&c.path);
+        c.duplicate = known.get(&c.bytes)
+            .and_then(|prints| fingerprint(path, c.bytes).and_then(|f| prints.get(&f)))
+            .is_some_and(|paths| paths.iter().any(|other| same_contents(path, Path::new(other), c.bytes).unwrap_or(false)));
     }
 }
 
-/// A quick fingerprint of a file's content: its size and its first and last 64 KB. Two
-/// different photos of the same size practically never share both ends.
+/// A quick filter: the file's size and its first and last 64 KB.
 fn fingerprint(path: &Path, bytes: u64) -> Option<u64> {
     const PART: u64 = 64 * 1024;
     let mut f = std::fs::File::open(path).ok()?;
@@ -118,6 +118,30 @@ fn fingerprint(path: &Path, bytes: u64) -> Option<u64> {
         buf.hash(&mut h);
     }
     Some(h.finish())
+}
+
+/// Compare exactly the expected number of bytes, declining a match on a read error or a change
+/// to the files during the comparison.
+fn same_contents(a: &Path, b: &Path, bytes: u64) -> std::io::Result<bool> {
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (before_a, before_b) = (a.metadata()?, b.metadata()?);
+    if !before_a.is_file() || !before_b.is_file() || before_a.len() != bytes || before_b.len() != bytes {
+        return Ok(false);
+    }
+    let (mut first, mut second) = ([0; 64 * 1024], [0; 64 * 1024]);
+    let mut left = bytes;
+    while left != 0 {
+        let n = left.min(first.len() as u64) as usize;
+        a.read_exact(&mut first[..n])?;
+        b.read_exact(&mut second[..n])?;
+        if first[..n] != second[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    let (after_a, after_b) = (a.metadata()?, b.metadata()?);
+    Ok(after_a.len() == bytes && after_b.len() == bytes
+        && after_a.modified()? == before_a.modified()? && after_b.modified()? == before_b.modified()?)
 }
 
 /// Index ranges of `items` (sorted by time) taken within `GROUP_GAP_SECS` of each other.
@@ -271,8 +295,13 @@ fn copy_one(src: &Path, dest: &Path) -> Result<Option<PathBuf>, String> {
     };
     let mut target = dest.join(&name);
     let mut n = 1;
+    let mut source_print = None;
     while let Ok(existing) = std::fs::metadata(&target) {
-        if existing.len() == meta.len() && fingerprint(&target, existing.len()).is_some_and(|f| Some(f) == fingerprint(src, meta.len())) {
+        let bytes = meta.len();
+        if existing.is_file() && existing.len() == bytes
+            && source_print.get_or_insert_with(|| fingerprint(src, bytes))
+                .is_some_and(|f| fingerprint(&target, bytes) == Some(f) && same_contents(src, &target, bytes).unwrap_or(false))
+        {
             return Ok(None);
         }
         n += 1;
@@ -405,6 +434,107 @@ mod tests {
         assert!(dup.contains(&("b.jpg".into(), false)));
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    fn sampled_ends_fixture(middle: u8) -> Vec<u8> {
+        let mut bytes = vec![42; 256 * 1024];
+        bytes[128 * 1024] = middle;
+        bytes
+    }
+
+    #[test]
+    fn confirm_duplicates_in_preview() {
+        let src = temp_dir("collision-preview-src");
+        let lib = temp_dir("collision-preview-library");
+        let different = sampled_ends_fixture(1);
+        let duplicate = sampled_ends_fixture(2);
+        let other = sampled_ends_fixture(3);
+        std::fs::write(src.join("different.jpg"), &different).unwrap();
+        std::fs::write(src.join("duplicate.jpg"), &duplicate).unwrap();
+        std::fs::write(src.join("duplicate.mp4"), &duplicate).unwrap();
+        std::fs::write(lib.join("other.jpg"), other).unwrap();
+        std::fs::write(lib.join("renamed.jpg"), &duplicate).unwrap();
+        let library = ["missing.jpg", "other.jpg", "renamed.jpg"].map(|name| {
+            (lib.join(name).to_string_lossy().into_owned(), duplicate.len() as u64)
+        });
+        let (found, truncated) = list(&src, &library);
+        assert!(!truncated);
+        assert_eq!(found.len(), 3);
+        assert!(!found.iter().find(|c| c.name == "different.jpg").unwrap().duplicate);
+        assert!(found.iter().find(|c| c.name == "duplicate.jpg").unwrap().duplicate);
+        assert!(found.iter().find(|c| c.name == "duplicate.mp4").unwrap().duplicate);
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&lib).unwrap();
+    }
+
+    #[test]
+    fn confirm_duplicates_in_destination() {
+        let src = temp_dir("collision-copy-src");
+        let dest = temp_dir("collision-copy-dest");
+        let existing = sampled_ends_fixture(1);
+        let new = sampled_ends_fixture(2);
+        let name = "clip.mp4";
+        std::fs::write(src.join(name), &new).unwrap();
+        std::fs::write(dest.join(name), &existing).unwrap();
+        let files = [src.join(name).to_string_lossy().into_owned()];
+        let stop = AtomicBool::new(false);
+        let report = copy_into(&files, &dest, &|_, _| {}, &stop).unwrap();
+        assert_eq!(report.copied, [dest.join("clip (2).mp4")]);
+        assert_eq!(report.already_there, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(std::fs::read(dest.join(name)).unwrap(), existing);
+        assert_eq!(std::fs::read(src.join(name)).unwrap(), new);
+        assert_eq!(std::fs::read(dest.join("clip (2).mp4")).unwrap(), new);
+        let again = copy_into(&files, &dest, &|_, _| {}, &stop).unwrap();
+        assert_eq!(again.already_there, 1);
+        assert!(again.copied.is_empty());
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+
+    #[test]
+    fn confirm_duplicates_requires_readable_files_at_the_expected_size() {
+        let dir = temp_dir("collision-read");
+        let path = dir.join("existing.jpg");
+        std::fs::write(&path, b"photo").unwrap();
+        assert!(same_contents(&path, &dir.join("missing.jpg"), 5).is_err());
+        assert!(!same_contents(&path, &path, 4).unwrap());
+        assert!(same_contents(&path, &path, 5).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// cargo test --locked -p albumcraft-core import_preview_speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn import_preview_speed() {
+        let src = temp_dir("preview-speed-src");
+        let lib = temp_dir("preview-speed-library");
+        let mut library = Vec::new();
+        let mut bytes = vec![42; 256 * 1024];
+        for i in 0u32..500 {
+            bytes[..4].copy_from_slice(&i.to_le_bytes());
+            std::fs::write(src.join(format!("{i}.jpg")), &bytes).unwrap();
+            let path = lib.join(format!("library-{i}.jpg"));
+            if i < 400 {
+                bytes[..4].copy_from_slice(&(i + 500).to_le_bytes());
+            }
+            let size = if i < 250 { bytes.len() - 1 } else { bytes.len() };
+            std::fs::write(&path, &bytes[..size]).unwrap();
+            library.push((path.to_string_lossy().into_owned(), size as u64));
+        }
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let (found, truncated) = list(&src, &library);
+            times.push(start.elapsed());
+            assert!(!truncated);
+            assert_eq!(found.len(), 500);
+            assert_eq!(found.iter().filter(|c| c.duplicate).count(), 100);
+        }
+        times.sort();
+        println!("500 sources, 500 library files, 100 duplicates: median preview time {:?}", times[3]);
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&lib).unwrap();
     }
 
     #[test]
