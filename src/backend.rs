@@ -181,6 +181,14 @@ pub trait Library {
         self.report(r);
     }
 
+    /// Send these pictures of this computer to the Immich server `account` signed in to
+    /// (`immich::send`: only what the server doesn't have, then their notes), as a task.
+    fn send_to_server(&self, task: Task, _account: crate::immich::Account, _jobs: Vec<crate::immich::send::Job>) {
+        let mut r = Report::failed(tr!("immich-not-here"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
     /// Send a report (the end of a task) to the window.
     fn report(&self, _r: Report) {}
 

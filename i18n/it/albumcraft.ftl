@@ -1989,6 +1989,17 @@ immich-published = { $n ->
         [one] 1 foto modificata pubblicata sul server.
        *[other] { $n } foto modificate pubblicate sul server.
     }
+ctx-send-immich = Invia a Immich
+folder-send-immich = Invia la cartella a Immich
+ctx-send-immich-hint = Carica sul server Immich le foto che non ha ancora, con valutazioni, didascalie, tag, modifiche e album. I file qui non vengono cambiati.
+task-send = { $n ->
+        [one] Invio di 1 foto a Immich
+       *[other] Invio di { $n } foto a Immich
+    }
+immich-sent = Inviate al server: { $uploaded }. Già presenti: { $already }.
+immich-send-was-stopped = Fermato prima della fine: invia di nuovo per inviare il resto.
+immich-not-signed-in = Accedi prima al server Immich.
+immich-send-stopped = { $n } non inviate: { $error }
 immich-notes-unreadable = Le note salvate per questo server non sono leggibili ({ $error }); sono state lasciate com'erano.
 immich-not-here = Non disponibile per le foto di un server Immich.
 immich-switch-first = Mostra prima le cartelle di questo computer.

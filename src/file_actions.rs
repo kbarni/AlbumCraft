@@ -61,6 +61,13 @@ impl App {
         }
         let key = p.key.clone();
         let keys: Vec<String> = tray.iter().filter_map(|&t| self.photos.get(t)).filter(|p| !p.is_sample()).map(|p| p.key.clone()).collect();
+        if self.store.immich.is_some() {
+            ui.separator();
+            if ui.button(format!("{} {}", icons::WEB, tr!("ctx-send-immich"))).on_hover_text(tr!("ctx-send-immich-hint")).clicked() {
+                self.send_to_immich(tray);
+                ui.close();
+            }
+        }
         ui.separator();
         if ui.button(tr!("ctx-open-default")).clicked() {
             if let Err(e) = open_with_system(Path::new(&key)) {
@@ -191,6 +198,13 @@ impl App {
             ui.close();
         }
         self.no_faces_menu(ui, std::slice::from_ref(&f.path));
+        if self.store.immich.is_some() && ui.button(format!("{} {}", icons::WEB, tr!("folder-send-immich"))).on_hover_text(tr!("ctx-send-immich-hint")).clicked() {
+            // the folder and the folders under it
+            let inside = |p: &str| Path::new(p).starts_with(&f.path);
+            let all: Vec<usize> = self.folders.iter().filter(|g| inside(&g.path)).flat_map(|g| g.photos.iter().copied()).collect();
+            self.send_to_immich(&all);
+            ui.close();
+        }
         if ui.button(format!("{} {}", icons::REFRESH, tr!("folder-refresh"))).on_hover_text(tr!("folder-refresh-hint")).clicked() {
             self.refresh_thumbs(&ids);
             self.toast(tr!("folder-refreshing", name = f.name.as_str()));

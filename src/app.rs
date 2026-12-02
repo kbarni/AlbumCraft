@@ -2352,6 +2352,33 @@ impl App {
         self.lib.trash(task, keys);
     }
 
+    /// Send these pictures of this computer to the Immich server signed in to, with their
+    /// notes, in the background; how many were given to send.
+    pub fn send_to_immich(&mut self, ids: &[usize]) -> usize {
+        let Some(account) = self.store.immich.clone() else { return 0 };
+        let jobs: Vec<crate::immich::send::Job> = ids
+            .iter()
+            .filter_map(|&id| self.photos.get(id))
+            .filter(|p| !p.is_sample() && !crate::remote::is_remote(&p.key))
+            .map(|p| {
+                let meta = self.store.meta.get(&p.key).cloned().unwrap_or_default();
+                crate::immich::send::Job {
+                    key: p.key.clone(),
+                    tag_paths: meta.tags.iter().map(|t| crate::immich::tag_path(t, &self.store.tag_parents)).collect(),
+                    albums: self.store.albums.iter().filter(|a| a.keys.contains(&p.key)).map(|a| a.name.clone()).collect(),
+                    meta,
+                }
+            })
+            .collect();
+        if jobs.is_empty() {
+            return 0;
+        }
+        let n = jobs.len();
+        let task = self.start_task(crate::i18n::tr!("task-send", n = n));
+        self.lib.send_to_server(task, account, jobs);
+        n
+    }
+
     /// Publish edited versions of these server pictures to the server (those with edits), in
     /// the background; how many.
     pub fn publish_edited(&mut self, ids: &[usize]) -> usize {
@@ -2953,6 +2980,15 @@ impl crate::commands::Host for App {
     }
     fn delete_face_data(&mut self) -> Result<(), String> {
         self.delete_all_face_data()
+    }
+    fn send_to_server(&mut self, ids: Vec<usize>) -> Result<usize, String> {
+        if self.store.immich.is_none() {
+            return Err("not signed in to an Immich server".into());
+        }
+        if self.showing_server() {
+            return Err("the window shows the server: switch to this computer's folders first".into());
+        }
+        Ok(App::send_to_immich(self, &ids))
     }
     fn publish_edited(&mut self, ids: Vec<usize>) -> Result<usize, String> {
         if !self.showing_server() {

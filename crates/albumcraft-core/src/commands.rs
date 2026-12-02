@@ -69,6 +69,11 @@ pub trait Host {
     fn publish_edited(&mut self, _ids: Vec<usize>) -> Result<usize, String> {
         Err("publishing edited versions needs the window open on an Immich server".into())
     }
+    /// Send these pictures of this computer to the Immich server signed in to, in the
+    /// background; how many. Only the window, showing this computer's folders, can.
+    fn send_to_server(&mut self, _ids: Vec<usize>) -> Result<usize, String> {
+        Err("sending pictures to Immich needs the window open on this computer's folders, signed in to a server".into())
+    }
 }
 
 /// The position to use for a picture: the place set by the user, else the file's GPS.
@@ -494,6 +499,14 @@ Call `rescan` afterwards to see the new pictures in the library.",
             name: "publish_edited",
             description: "For pictures of an Immich server that have edits: render each edited picture at full size and upload it to the server, stacked on the original and shown for the stack, so Immich's own apps show the picture as edited in AlbumCraft (Immich keeps only crops and turns of its own). A version published before is moved to the server's trash. Runs in the background; uses the server's storage.",
             schema: || keys_schema(json!({})),
+        },
+        Spec {
+            name: "send_to_server",
+            description: "Send pictures of this computer (by `keys`, or every picture of a library `folder` and the folders under it) to the Immich server the user signed in to. Only files the server doesn't have yet are uploaded (checked by their SHA-1, so sending twice uploads nothing the second time); each one's pick (as favourite), reject, rating, caption, tags, date and place set, edits and albums follow. The files on this computer are not changed. Runs in the background.",
+            schema: || json!({ "type": "object", "properties": {
+                "keys": { "type": "array", "items": { "type": "string" }, "description": "Pictures, by key (the file path, as listed by search_photos)" },
+                "folder": { "type": "string", "description": "A folder, as listed by list_folders" }
+            } }),
         },
         Spec {
             name: "trash_folder",
@@ -1736,6 +1749,26 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 let report = crate::analysis::download_pack(&id, &|_, _| true);
                 if report.ok { Ok(Reply::json(json!({ "downloaded": id, "message": report.text }))) } else { Err(report.text) }
             })))
+        }
+        "send_to_server" => {
+            let chosen: Vec<usize> = match (args.get("keys"), args.get("folder")) {
+                (Some(_), None) => ids(host, args)?,
+                (None, Some(_)) => {
+                    let folder = str_arg(args, "folder")?;
+                    let inside = |p: &str| std::path::Path::new(p).starts_with(folder);
+                    let found: Vec<usize> = host.folders().iter().filter(|f| inside(&f.path)).flat_map(|f| f.photos.iter().copied()).collect();
+                    if found.is_empty() {
+                        return Err(format!("no pictures in a library folder {folder}"));
+                    }
+                    found
+                }
+                _ => return Err("give `keys` or `folder`".into()),
+            };
+            if let Some(&id) = chosen.iter().find(|&&id| crate::remote::is_remote(&host.photos()[id].key) || host.photos()[id].is_sample()) {
+                return Err(format!("{} is not a file on this computer", host.photos()[id].key));
+            }
+            let started = host.send_to_server(chosen)?;
+            now(json!({ "started": started }))
         }
         "publish_edited" => {
             let chosen = ids(host, args)?;
@@ -2992,6 +3025,10 @@ mod tests {
             ("set_sort_order", json!({ "order": "colour" })),
             ("trash_pictures", json!({ "keys": [k] })),
             ("publish_edited", json!({})),
+            ("send_to_server", json!({})),
+            ("send_to_server", json!({ "keys": [k], "folder": "/x" })),
+            ("send_to_server", json!({ "folder": "/no/such/folder" })),
+            ("send_to_server", json!({ "keys": [k] })),
             ("publish_edited", json!({ "keys": [k] })),
             ("trash_folder", json!({ "path": dir.join("pics").to_string_lossy() })),
             ("trash_folder", json!({ "path": "/no/such/folder", "confirm": true })),

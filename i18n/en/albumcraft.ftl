@@ -1995,6 +1995,17 @@ immich-published = { $n ->
         [one] Published 1 edited picture to the server.
        *[other] Published { $n } edited pictures to the server.
     }
+ctx-send-immich = Send to Immich
+folder-send-immich = Send folder to Immich
+ctx-send-immich-hint = Upload to the Immich server the pictures it doesn't have yet, with their ratings, captions, tags, edits and albums. The files here are not changed.
+task-send = { $n ->
+        [one] Sending 1 picture to Immich
+       *[other] Sending { $n } pictures to Immich
+    }
+immich-sent = Sent to the server: { $uploaded }. Already there: { $already }.
+immich-send-was-stopped = Stopped before the end: send again to send the rest.
+immich-not-signed-in = Sign in to the Immich server first.
+immich-send-stopped = { $n } not sent: { $error }
 immich-notes-unreadable = The notes kept for this server can't be read ({ $error }); they were left as they are.
 immich-not-here = Not available for the pictures of an Immich server.
 immich-switch-first = Show this computer's folders first.

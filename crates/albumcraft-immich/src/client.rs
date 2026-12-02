@@ -457,40 +457,140 @@ impl Client {
         self.send(Method::Delete, &format!("/assets/{asset}/edits"), &serde_json::json!({})).map(|_| ())
     }
 
-    /// Upload a picture file (`POST /assets`, multipart); returns its id and whether the server
-    /// had the same file already (then that one's id).
-    pub fn upload(&self, name: &str, bytes: &[u8], device_asset_id: &str, created: &str) -> Result<(String, bool), Error> {
+    /// Upload a picture or video file (`POST /assets`, multipart, read from disk as it is
+    /// sent); returns its id and whether the server had the same file already (then that one's
+    /// id). `progress(sent, total)` answering false stops it.
+    pub fn upload_file(&self, path: &std::path::Path, up: &Upload, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<(String, bool), Error> {
         #[derive(Deserialize)]
         struct Answer {
             id: String,
             #[serde(default)]
             status: String,
         }
-        let boundary = format!("albumcraft-{:016x}", fnv(bytes) ^ fnv(device_asset_id.as_bytes()));
-        let mut body = Vec::with_capacity(bytes.len() + 1024);
-        let field = |body: &mut Vec<u8>, name: &str, value: &str| {
-            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
-        };
-        field(&mut body, "deviceAssetId", device_asset_id);
-        field(&mut body, "deviceId", "AlbumCraft");
-        field(&mut body, "fileCreatedAt", created);
-        field(&mut body, "fileModifiedAt", created);
+        let file = std::fs::File::open(path).map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+        let len = file.metadata().map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?.len();
+        let name = up.name.clone().or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "picture".into());
+        let boundary = format!("albumcraft-{:016x}", fnv(format!("{}{len}{}", path.display(), up.created).as_bytes()));
+        let mut head = Vec::new();
+        let mut field = |name: &str, value: &str| head.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        field("fileCreatedAt", &up.created);
+        field("fileModifiedAt", &up.modified);
+        if up.favorite {
+            field("isFavorite", "true");
+        }
+        if !up.metadata.is_empty() {
+            let items: Vec<serde_json::Value> = up.metadata.iter().map(|(k, v)| serde_json::json!({ "key": k, "value": v })).collect();
+            field("metadata", &serde_json::Value::Array(items).to_string());
+        }
         // the file name as a quoted header value: no quotes, backslashes or line breaks in it
         let safe: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c }).collect();
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
-        body.extend_from_slice(bytes);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let req = self.authorize(self.long.post(self.url("/assets")).header("Accept", "application/json").content_type(format!("multipart/form-data; boundary={boundary}")));
-        let mut resp = checked(req.send(&body[..]))?;
+        head.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        let tail = format!("\r\n--{boundary}--\r\n").into_bytes();
+        let total = head.len() as u64 + len + tail.len() as u64;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let body = std::io::Cursor::new(head).chain(Counted { inner: file, done: 0, total: len, progress, stop: stop.clone() }).chain(std::io::Cursor::new(tail));
+        let req = self.authorize(self.long.post(self.url("/assets")).header("Accept", "application/json").header("Content-Length", total.to_string()).content_type(format!("multipart/form-data; boundary={boundary}")));
+        let r = req.send(ureq::SendBody::from_reader(&mut { body }));
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        let mut resp = checked(r)?;
         let a: Answer = json_of(&mut resp)?;
         check_id(&a.id)?;
         Ok((a.id, a.status == "duplicate"))
+    }
+
+    /// Which files the server has already, by SHA-1 (`POST /assets/bulk-upload-check`): for
+    /// each `(id, sha1 hex)` given, the id of the server's picture when it is there (in the
+    /// trash too).
+    pub fn upload_check(&self, items: &[(String, String)]) -> Result<Vec<(String, Option<String>)>, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            results: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Item {
+            id: String,
+            #[serde(default)]
+            action: String,
+            #[serde(default)]
+            asset_id: Option<String>,
+        }
+        let assets: Vec<serde_json::Value> = items.iter().map(|(id, sum)| serde_json::json!({ "id": id, "checksum": sum })).collect();
+        let a: Answer = self.send_json(Method::Post, "/assets/bulk-upload-check", &serde_json::json!({ "assets": assets }))?;
+        Ok(a.results.into_iter().map(|r| (r.id, if r.action == "reject" { r.asset_id.filter(|i| check_id(i).is_ok()) } else { None })).collect())
+    }
+
+    /// Immich has read the uploaded file's own metadata (its EXIF is there): notes written
+    /// before that could be replaced by the file's.
+    pub fn metadata_read(&self, asset: &str) -> Result<bool, Error> {
+        check_id(asset)?;
+        let v: serde_json::Value = self.get_json(&format!("/assets/{asset}"))?;
+        Ok(v.get("exifInfo").and_then(|e| e.get("fileSizeInByte")).is_some_and(|s| !s.is_null()))
+    }
+
+    /// A picture's tags (`GET /assets/{id}`).
+    pub fn asset_tags(&self, asset: &str) -> Result<Vec<crate::sync::Tag>, Error> {
+        check_id(asset)?;
+        #[derive(Deserialize)]
+        struct A {
+            #[serde(default)]
+            tags: Vec<crate::sync::Tag>,
+        }
+        let a: A = self.get_json(&format!("/assets/{asset}"))?;
+        Ok(a.tags.into_iter().filter(|t| check_id(&t.id).is_ok()).collect())
+    }
+
+    /// The account's albums, (id, name).
+    pub fn albums(&self) -> Result<Vec<(String, String)>, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct A {
+            id: String,
+            album_name: String,
+        }
+        let v: Vec<A> = self.get_json("/albums")?;
+        Ok(v.into_iter().map(|a| (a.id, a.album_name)).collect())
     }
 
     /// Stack pictures; the first one is shown for the stack.
     pub fn create_stack(&self, ids: &[String]) -> Result<(), Error> {
         check_ids(ids)?;
         self.send(Method::Post, "/stacks", &serde_json::json!({ "assetIds": ids })).map(|_| ())
+    }
+}
+
+/// What goes with an uploaded file.
+#[derive(Clone, Debug, Default)]
+pub struct Upload {
+    /// The file name the server keeps (else the file's own).
+    pub name: Option<String>,
+    pub created: String,
+    pub modified: String,
+    pub favorite: bool,
+    /// Metadata items (key, JSON object) set with the upload.
+    pub metadata: Vec<(String, serde_json::Value)>,
+}
+
+/// A file read for an upload, telling how far it got.
+struct Counted<'a> {
+    inner: std::fs::File,
+    done: u64,
+    total: u64,
+    progress: &'a mut dyn FnMut(u64, u64) -> bool,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        if !(self.progress)(self.done, self.total) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(std::io::Error::other("stopped"));
+        }
+        Ok(n)
     }
 }
 

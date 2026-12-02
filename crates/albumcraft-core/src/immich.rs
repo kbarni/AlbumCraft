@@ -28,8 +28,9 @@ use api::{Address, Auth, Client, Size};
 use crate::library::{Album, Done, Flag, ScannedFolder};
 
 pub mod edits;
+pub mod send;
 mod write;
-pub use write::{local_text, Op};
+pub use write::{local_text, path_of as tag_path, Op};
 
 /// The tag that stands for AlbumCraft's reject mark (Immich has none that keeps the picture).
 pub const REJECT_TAG: &str = "albumcraft/rejected";
@@ -38,6 +39,8 @@ pub const REJECT_TAG: &str = "albumcraft/rejected";
 const SYNC_EVERY: u64 = 30;
 /// Seconds between two readings of the tags (one request per tag: slow, so seldom).
 const TAGS_EVERY: u64 = 24 * 3600;
+/// New pictures in one sync whose tags are asked for one by one (more: all tags are read).
+const NEW_TAGS_MAX: usize = 500;
 /// Pause between two tag requests, to stay gentle with the server.
 const TAG_PAUSE: Duration = Duration::from_millis(200);
 /// Size the cache of downloaded originals is kept under.
@@ -343,9 +346,21 @@ impl Engine {
 
     /// `open` with its folders given (None: nothing saved or cached; the tests).
     fn open_in(account: Account, data: Option<PathBuf>, cache: Option<PathBuf>) -> Result<Arc<Engine>, String> {
+        let auth = data.as_deref().and_then(load_secret_in);
+        Self::open_with(account, auth, data, cache)
+    }
+
+    /// An engine that keeps nothing on disk (an empty mirror, a queue in memory), signed in
+    /// as the account is: for sending this computer's pictures (`send.rs`) while the server's
+    /// own engine, if any, keeps its files to itself.
+    pub fn detached(account: &Account) -> Result<Arc<Engine>, String> {
+        let auth = load_secret(account).ok_or_else(|| crate::msg!("immich-not-signed-in", "Sign in to the Immich server first.").to_string())?;
+        Self::open_with(account.clone(), Some(auth), None, None)
+    }
+
+    fn open_with(account: Account, auth: Option<Auth>, data: Option<PathBuf>, cache: Option<PathBuf>) -> Result<Arc<Engine>, String> {
         let conn = account.connection();
         let address = Address::parse(&account.address).map_err(|e| e.to_string())?;
-        let auth = data.as_deref().and_then(load_secret_in);
         let mirror = data.as_ref().and_then(|d| read_json::<Mirror>(&d.join("mirror.json"))).unwrap_or_default();
         let sent = data.as_ref().and_then(|d| read_json::<Sent>(&d.join("sent.json"))).unwrap_or_default();
         let queue = data.as_ref().and_then(|d| read_json::<write::Queue>(&d.join("queue.json"))).unwrap_or_default();
@@ -617,6 +632,10 @@ impl Engine {
             return Err(api::Error::Unauthorized);
         }
         let mut changed = false;
+        // pictures new since a complete reading: their tags are asked for below (the stream
+        // has no tags)
+        let mut new_ids: Vec<String> = vec![];
+        let complete_before = self.mirror.read().unwrap_or_else(PoisonError::into_inner).complete;
         for _ in 0..2 {
             let reset = self.mirror.read().unwrap_or_else(PoisonError::into_inner).reset_asked;
             if reset {
@@ -629,6 +648,13 @@ impl Engine {
                 for line in batch.drain(..) {
                     if line.kind != "SyncCompleteV1" {
                         changed = true;
+                    }
+                    if complete_before
+                        && line.kind.starts_with("AssetV")
+                        && let Some(id) = line.data.get("id").and_then(|v| v.as_str())
+                        && !m.assets.contains_key(id)
+                    {
+                        new_ids.push(id.to_string());
                     }
                     m.apply(line);
                 }
@@ -645,12 +671,35 @@ impl Engine {
                 break;
             }
         }
+        if !new_ids.is_empty() {
+            self.read_new_tags(&new_ids, stop);
+        }
         if changed {
             self.save_mirror().map_err(api::Error::Invalid)?;
         }
         let acks = self.mirror.read().unwrap_or_else(PoisonError::into_inner).pending_acks();
         self.client.sync_ack(&acks)?;
         Ok(changed)
+    }
+
+    /// The tags of pictures that just arrived (sent from this computer, uploaded by a phone):
+    /// one request each; past `NEW_TAGS_MAX` the whole reading of the tags is made due instead.
+    fn read_new_tags(&self, ids: &[String], stop: &AtomicBool) {
+        if ids.len() > NEW_TAGS_MAX {
+            self.sent.lock().unwrap_or_else(PoisonError::into_inner).tags_read = 0;
+            return;
+        }
+        for id in ids {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(tags) = self.client.asset_tags(id) else { continue };
+            let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            for t in tags {
+                m.tagged.entry(t.id.clone()).or_default().insert(id.clone());
+                m.tags.insert(t.id.clone(), t);
+            }
+        }
     }
 
     /// Read the tags and their pictures again (one request per tag and page). Returns whether

@@ -390,6 +390,38 @@ impl Library for ImmichLibrary {
         (self.send)(Done::Report(r));
     }
 
+    fn send_to_server(&self, task: Task, account: Account, jobs: Vec<crate::immich::send::Job>) {
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let step = |done: usize, total: usize| {
+                send(Done::Progress { task: task.id, done, total });
+                !task.stop.load(Ordering::Relaxed)
+            };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::immich::send::send(&account, &jobs, &step)));
+            let mut report = match r {
+                Ok(Ok(s)) => {
+                    let mut text = tr!("immich-sent", uploaded = s.uploaded, already = s.already);
+                    if s.stopped {
+                        text.push('\n');
+                        text.push_str(&tr!("immich-send-was-stopped"));
+                    }
+                    for f in s.failed.iter().take(10) {
+                        text.push_str("\n• ");
+                        text.push_str(f);
+                    }
+                    if s.failed.len() > 10 {
+                        text.push_str(&format!("\n… +{}", s.failed.len() - 10));
+                    }
+                    if s.failed.is_empty() { Report::done(text) } else { Report::failed(text) }
+                }
+                Ok(Err(e)) => Report::failed(tr!("immich-failed", error = e)),
+                Err(_) => Report::failed(tr!("immich-failed", error = "unexpected")),
+            };
+            report.task = Some(task.id);
+            send(Done::Report(report));
+        });
+    }
+
     fn publish_edited(&self, task: Task, jobs: Vec<crate::commands::ExportJob>, opts: crate::export::Options, with_location: bool) {
         let Some(s) = &self.server else { return self.not_here(task) };
         let (engine, send) = (s.engine.clone(), self.send.clone());

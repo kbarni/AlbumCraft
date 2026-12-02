@@ -85,14 +85,14 @@ pub struct Queue {
 }
 
 impl Queue {
-    fn push(&mut self, op: Op) {
+    pub(super) fn push(&mut self, op: Op) {
         // a newer value of a field replaces the waiting one
         self.ops.retain(|(_, o)| !o.same_field(&op));
         self.next += 1;
         self.ops.push((self.next, op));
     }
 
-    fn temp_album(&mut self) -> String {
+    pub(super) fn temp_album(&mut self) -> String {
         self.next += 1;
         format!("new-{}", self.next)
     }
@@ -193,7 +193,7 @@ pub(super) const VERIFY_AFTER: i64 = 15;
 const VERIFY_TRIES: u8 = 3;
 
 /// The full name of a tag: its parents from the library's hierarchy, then itself.
-fn path_of(tag: &str, parents: &BTreeMap<String, String>) -> String {
+pub fn path_of(tag: &str, parents: &BTreeMap<String, String>) -> String {
     let mut parts = vec![tag.trim().to_string()];
     let mut at = tag.to_string();
     // a loop in the hierarchy can't make this run forever
@@ -784,7 +784,6 @@ impl Engine {
     /// before is moved to the trash. Returns the new picture's id.
     pub fn publish(&self, key: &str, file: &Path) -> Result<String, api::Error> {
         let id = self.asset_of(key).ok_or_else(|| api::Error::Invalid("not a picture of this server".into()))?.to_string();
-        let bytes = std::fs::read(file).map_err(|e| api::Error::Invalid(format!("{}: {e}", file.display())))?;
         let (created, before): (String, Vec<String>) = {
             let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
             let a = m.assets.get(&id);
@@ -797,12 +796,12 @@ impl Engine {
                 .collect();
             (created, before)
         };
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "edited.jpg".into());
-        let device_id = format!("albumcraft-edited-{id}-{}", now_secs());
-        let (new, _) = self.client.upload(&name, &bytes, &device_id, &created)?;
+        // marked with the upload: never shown here, not even for a moment
         let value = serde_json::json!({ "source": id, "format": 1 });
-        // hidden here at once, before the sync brings the new picture
+        let up = api::Upload { created: created.clone(), modified: created, metadata: vec![(RENDERED_FROM.into(), value.clone())], ..Default::default() };
+        let (new, _) = self.client.upload_file(file, &up, &mut |_, _| true)?;
         self.mirror.write().unwrap_or_else(PoisonError::into_inner).metadata.entry(new.clone()).or_default().insert(RENDERED_FROM.into(), value.clone());
+        // a file the server had already keeps its metadata as it was: set it again
         self.client.put_metadata(&new, RENDERED_FROM, &value)?;
         let old: Vec<String> = before.into_iter().filter(|b| *b != new).collect();
         if !old.is_empty() {
