@@ -7,7 +7,10 @@ use crate::imaging::{self, EditOp};
 use crate::slides::{self, SlideSettings};
 use image::RgbaImage;
 use rayon::prelude::*;
-use std::path::Path;
+use craft_atomic::{AtomicFs, RealFs};
+use std::fs::{self, Metadata};
+use std::io;
+use std::path::{Path, PathBuf};
 
 pub const FPS: u32 = 30;
 
@@ -81,10 +84,108 @@ pub fn draw(out: &mut [u8], w: u32, h: u32, pic: &RgbaImage, uv: [f32; 4], alpha
     });
 }
 
-/// Make the movie. `pictures` are (source key, edits); `progress` gets 0…1 twice a second of
-/// movie; when it answers false the work stops, the unfinished file is removed and the error is
-/// `library::STOPPED`.
-pub fn make(out: &Path, pictures: &[(String, Vec<EditOp>)], (w, h): (u32, u32), s: &SlideSettings, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
+/// The destination as it stood when the caller accepted the export.
+pub struct Destination {
+    path: PathBuf,
+    original: Option<(same_file::Handle, Metadata)>,
+}
+
+impl Destination {
+    /// Allow replacement only for the exact path approved by the save dialog.
+    pub fn new(path: PathBuf, replace: bool) -> io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        let original = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                crate::msg!("movie-symlink", "The movie destination {path} is a symbolic link. Choose a different file.", path = path.display()).to_string())),
+            Ok(meta) if replace && meta.is_file() => {
+                let handle = same_file::Handle::from_path(&path)?;
+                Some((handle, meta))
+            }
+            Ok(_) => return Err(destination_changed(&path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, original })
+    }
+
+    /// The save dialog can only authorize replacing the name it returned.
+    pub fn from_save_dialog(path: PathBuf) -> io::Result<Self> {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+            return Self::new(path, true);
+        }
+        let adjusted = path.with_extension("mp4");
+        Self::new(adjusted.clone(), false).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(e.kind(), crate::msg!("movie-adjusted-exists", "Adding .mp4 gives {path}, which already exists. Choose the exact .mp4 file to confirm replacement, or choose another name.", path = adjusted.display()).to_string())
+            } else {
+                e
+            }
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn publish(&self, staged: tempfile::TempPath) -> io::Result<()> {
+        if let Some((original, metadata)) = &self.original {
+            craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
+                let current = fs::symlink_metadata(&self.path)?;
+                if !current.is_file()
+                    || current.len() != metadata.len()
+                    || current.modified()? != metadata.modified()?
+                    || &same_file::Handle::from_path(&self.path)? != original
+                {
+                    return Err(destination_changed(&self.path));
+                }
+                RealFs.rename(&staged, &self.path)
+            })
+        } else {
+            // Use an atomic no-replace rename where available. This also supports
+            // filesystems that provide no-replace rename but do not support hard links.
+            staged.persist_noclobber(&self.path).map_err(|e| e.error)
+        }
+    }
+
+    /// Encode, finalize and close the writer before publishing the finished file.
+    pub fn export(&self, pictures: &[(String, Vec<EditOp>)], size: (u32, u32), settings: &SlideSettings, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
+        let failed = |e: io::Error| crate::msg!("movie-encode-failed", "The movie could not be made: {error}", error = e.to_string()).to_string();
+        let parent = self.path.parent().ok_or_else(|| destination_changed(&self.path)).map_err(failed)?;
+        // The FFmpeg binding converts its output path to a C string internally.
+        if parent.to_str().is_none_or(|p| p.contains('\0')) {
+            return Err(failed(io::Error::new(io::ErrorKind::InvalidInput, "the movie folder path cannot be read by FFmpeg")));
+        }
+        // FFmpeg opens the staging path itself and reopens it during fast-start finalization.
+        let staged = tempfile::Builder::new().prefix(".albumcraft-movie-").make_in(parent, |p| {
+            let permissions = if self.original.is_some() { craft_atomic::NewFilePermissions::Private } else { craft_atomic::NewFilePermissions::PlatformDefault };
+            RealFs.create_new(p, permissions)
+        }).map_err(failed)?;
+        encode_movie(staged.path(), pictures, size, settings, progress)?;
+        if let Some((_, original)) = &self.original {
+            RealFs.set_permissions(staged.as_file(), original.permissions()).map_err(failed)?;
+        }
+        RealFs.sync(staged.as_file()).map_err(failed)?;
+        let staged = staged.into_temp_path();
+        if !progress(1.0) {
+            return Err(crate::library::STOPPED.into());
+        }
+        self.publish(staged).map_err(failed)?;
+        let _ = RealFs.sync_dir(parent);
+        Ok(())
+    }
+}
+
+fn destination_changed(path: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, format!("The movie destination {} already exists or changed. Choose the file again.", path.display()))
+}
+
+/// Make a movie, allowing replacement of a file already present when called.
+pub fn make(out: &Path, pictures: &[(String, Vec<EditOp>)], size: (u32, u32), s: &SlideSettings, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
+    Destination::new(out.to_path_buf(), true).map_err(|e| e.to_string())?.export(pictures, size, s, progress)
+}
+
+/// Render the movie into the staging file. The writer is dropped on every return path.
+fn encode_movie(out: &Path, pictures: &[(String, Vec<EditOp>)], (w, h): (u32, u32), s: &SlideSettings, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
     if pictures.is_empty() {
         return Err(crate::msg!("movie-no-pictures", "no pictures").into());
     }
@@ -127,23 +228,12 @@ pub fn make(out: &Path, pictures: &[(String, Vec<EditOp>)], (w, h): (u32, u32), 
         if let Some(p) = get(i, &mut cache) {
             draw(&mut frame, w, h, &p, uv_of(i, since), alpha);
         }
-        if let Err(e) = writer.push(&frame) {
-            drop(writer);
-            let _ = std::fs::remove_file(out);
-            return Err(failed(e));
-        }
+        writer.push(&frame).map_err(failed)?;
         if f % (FPS as usize / 2).max(1) == 0 && !progress(f as f32 / total as f32) {
-            drop(writer);
-            let _ = std::fs::remove_file(out);
             return Err(crate::library::STOPPED.into());
         }
     }
-    if let Err(e) = writer.finish() {
-        let _ = std::fs::remove_file(out);
-        return Err(failed(e));
-    }
-    let _ = progress(1.0);
-    Ok(())
+    writer.finish().map_err(failed)
 }
 
 /// The encoder, with the FFmpeg libraries.
@@ -155,6 +245,20 @@ mod encode {
     use ffmpeg_next as ff;
     use std::collections::VecDeque;
     use std::path::Path;
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static FAIL_TRAILER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static FAIL_FRAME: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn packet_ready(result: Result<(), ff::Error>) -> Result<bool, String> {
+        match result {
+            Ok(()) => Ok(true),
+            Err(ff::Error::Eof | ff::Error::Other { errno: ff::error::EAGAIN }) => Ok(false),
+            Err(e) => Err(err("encoding")(e)),
+        }
+    }
 
     const RATE: u32 = 48_000;
     const PLANAR: Sample = Sample::F32(SampleType::Planar);
@@ -329,7 +433,7 @@ mod encode {
 
         fn write_video(&mut self) -> Result<(), String> {
             let mut packet = Packet::empty();
-            while self.video.receive_packet(&mut packet).is_ok() {
+            while packet_ready(self.video.receive_packet(&mut packet))? {
                 packet.set_stream(self.index);
                 packet.rescale_ts(Rational(1, FPS as i32), self.time_base);
                 packet.write_interleaved(&mut self.out).map_err(err("writing"))?;
@@ -340,7 +444,7 @@ mod encode {
         fn write_sound(&mut self) -> Result<(), String> {
             let Some(s) = self.sound.as_mut() else { return Ok(()) };
             let mut packet = Packet::empty();
-            while s.encoder.receive_packet(&mut packet).is_ok() {
+            while packet_ready(s.encoder.receive_packet(&mut packet))? {
                 packet.set_stream(s.index);
                 packet.rescale_ts(Rational(1, RATE as i32), s.time_base);
                 packet.write_interleaved(&mut self.out).map_err(err("writing"))?;
@@ -362,6 +466,10 @@ mod encode {
             yuv.set_pts(Some(self.frames));
             self.video.send_frame(&yuv).map_err(err("video"))?;
             self.write_video()?;
+            #[cfg(test)]
+            if FAIL_FRAME.with(|fail| fail.get() == Some(self.frames)) {
+                return Err("injected encoding failure".into());
+            }
             self.frames += 1;
             // the sound up to the end of this picture
             let target = self.frames * i64::from(RATE) / i64::from(FPS);
@@ -399,6 +507,10 @@ mod encode {
                 let _ = s.encoder.send_eof();
             }
             self.write_sound()?;
+            #[cfg(test)]
+            if FAIL_TRAILER.with(|fail| fail.replace(false)) {
+                return Err("trailer: injected failure".into());
+            }
             self.out.write_trailer().map_err(err("trailer"))
         }
     }
@@ -427,6 +539,32 @@ mod encode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_dialog_authorizes_only_the_exact_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("Slides");
+        let mp4 = chosen.with_extension("mp4");
+        std::fs::write(&mp4, b"existing").unwrap();
+        let error = Destination::from_save_dialog(chosen).err().unwrap().to_string();
+        assert!(error.contains("Adding .mp4") && error.contains("Slides.mp4"), "{error}");
+        assert!(Destination::new(mp4.clone(), false).is_err());
+        assert!(Destination::from_save_dialog(mp4.clone()).is_ok());
+        assert_eq!(std::fs::read(mp4).unwrap(), b"existing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_dialog_refuses_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let movie = dir.path().join("original.mp4");
+        let link = dir.path().join("link.mp4");
+        std::fs::write(&movie, b"existing").unwrap();
+        std::os::unix::fs::symlink(&movie, &link).unwrap();
+        let error = Destination::from_save_dialog(link).err().unwrap().to_string();
+        assert!(error.contains("symbolic link") && error.contains("Choose a different file"), "{error}");
+        assert_eq!(std::fs::read(movie).unwrap(), b"existing");
+    }
 
     #[test]
     fn timeline() {
@@ -501,12 +639,101 @@ mod tests {
 
     #[cfg(feature = "video")]
     #[test]
+    fn cancelled_replacement_preserves_playable_movie() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("replacement.mp4");
+        let before = [(String::from("sample://1"), vec![])];
+        let after = [(String::from("sample://2"), vec![])];
+        let settings = SlideSettings { interval: 1.0, fade: false, motion: false, ..Default::default() };
+        make(&out, &before, (64, 48), &settings, &|_| true).unwrap();
+        assert!(crate::video::frame_at(out.to_str().unwrap(), 0.0, 64).unwrap().pixels().any(|p| p[0] > 64));
+        let original = std::fs::read(&out).unwrap();
+        assert_eq!(make(&out, &after, (64, 48), &settings, &|_| false), Err(crate::library::STOPPED.into()));
+        assert_eq!(std::fs::read(&out).unwrap(), original);
+        let stopped_at_commit = make(&out, &after, (64, 48), &settings, &|fraction| fraction < 1.0);
+        assert_eq!(stopped_at_commit, Err(crate::library::STOPPED.into()));
+        assert_eq!(std::fs::read(&out).unwrap(), original);
+        encode::FAIL_FRAME.with(|fail| fail.set(Some(1)));
+        let failure = make(&out, &after, (64, 48), &settings, &|_| true);
+        encode::FAIL_FRAME.with(|fail| fail.set(None));
+        assert!(failure.unwrap_err().contains("injected encoding failure"));
+        assert_eq!(std::fs::read(&out).unwrap(), original);
+        assert!(make(&out, &after, (0, 0), &settings, &|_| true).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        make(&out, &after, (64, 48), &settings, &|_| true).unwrap();
+        assert_ne!(std::fs::read(&out).unwrap(), original);
+        assert!(crate::video::frame_at(out.to_str().unwrap(), 0.0, 64).unwrap().pixels().any(|p| p[0] > 64));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
+    fn refuses_concurrently_created_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("concurrent.mp4");
+        let pics = [(String::from("sample://2"), vec![])];
+        let settings = SlideSettings { interval: 1.0, fade: false, motion: false, ..Default::default() };
+        let destination = Destination::new(out.clone(), false).unwrap();
+        assert!(destination.export(&pics, (64, 48), &settings, &|fraction| {
+            if fraction == 0.0 {
+                craft_atomic::write_new(&out, b"other program").unwrap();
+            }
+            true
+        }).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"other program");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
+    fn refuses_concurrently_replaced_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("concurrent.mp4");
+        let pics = [(String::from("sample://2"), vec![])];
+        let settings = SlideSettings { interval: 1.0, fade: false, motion: false, ..Default::default() };
+        make(&out, &pics, (64, 48), &settings, &|_| true).unwrap();
+        let destination = Destination::new(out.clone(), true).unwrap();
+        assert!(destination.export(&pics, (64, 48), &settings, &|fraction| {
+            if fraction == 0.0 {
+                craft_atomic::atomic_write(&out, b"other program").unwrap();
+            }
+            true
+        }).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"other program");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
+    fn finalization_failure_preserves_movie() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("movie.mp4");
+        let pics = [(String::from("sample://2"), vec![])];
+        let settings = SlideSettings { interval: 1.0, fade: false, motion: false, ..Default::default() };
+        make(&out, &pics, (64, 48), &settings, &|_| true).unwrap();
+        let original = std::fs::read(&out).unwrap();
+        encode::FAIL_TRAILER.with(|fail| fail.set(true));
+        let error = make(&out, &pics, (64, 48), &settings, &|_| true).unwrap_err();
+        assert!(error.contains("trailer"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), original);
+        let new = dir.path().join("new.mp4");
+        encode::FAIL_TRAILER.with(|fail| fail.set(true));
+        assert!(make(&new, &pics, (64, 48), &settings, &|_| true).unwrap_err().contains("trailer"));
+        assert!(!new.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(feature = "video")]
+    #[test]
     fn stopping_removes_the_file() {
-        let out = std::env::temp_dir().join(format!("albumcraft-movie-stop-{}.mp4", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("movie.mp4");
         let pics = vec![(format!("{}1", imaging::SAMPLE_PREFIX), vec![])];
         let s = SlideSettings { interval: 2.0, music_on: false, ..Default::default() };
         let r = make(&out, &pics, (160, 90), &s, &|_| false);
         assert_eq!(r, Err(crate::library::STOPPED.to_string()));
         assert!(!out.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

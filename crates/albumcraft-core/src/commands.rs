@@ -2238,12 +2238,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
         "make_movie" => {
             let ids = ids(host, args)?;
             let path = PathBuf::from(str_arg(args, "path")?);
-            if path.exists() {
-                return Err(format!("{} already exists", path.display()));
-            }
             if !path.parent().is_some_and(|p| p.as_os_str().is_empty() || p.is_dir()) {
                 return Err("the movie's folder doesn't exist".into());
             }
+            let destination = crate::movie::Destination::new(path.clone(), false).map_err(|e| e.to_string())?;
             let mut s = host.store().slideshow.clone();
             if let Some(v) = args.get("seconds").and_then(|v| v.as_f64()) {
                 s.interval = (v as f32).clamp(1.0, 60.0);
@@ -2268,7 +2266,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 if !crate::movie::available() {
                     return Err("this build has no video support, so it can't make movies".into());
                 }
-                crate::movie::make(&path, &pictures, size, &s, &|_| true)?;
+                destination.export(&pictures, size, &s, &|_| true)?;
                 Ok(Reply::json(json!({ "movie": path.to_string_lossy(), "seconds": crate::movie::duration(pictures.len(), &s) })))
             })))
         }
