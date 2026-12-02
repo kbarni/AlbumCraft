@@ -39,6 +39,8 @@ crates/albumcraft-core/src/   everything without a window (native: desktop app, 
   commands.rs      the command layer (Host, Headless); mcp.rs and control.rs: the MCP server and the window's control connection
   export.rs        export_one (edited JPEG copies, never overwriting); import.rs: copying from cards / folders
   exifinfo.rs raw.rs geo.rs thumbcache.rs gallery.rs movie.rs
+  xmp.rs           XMP packets: parse, merge (keeping what it doesn't know), inside JPEG / PNG / raws, sidecars
+  xmp_sync.rs      notes <-> XMP: the background read after a scan, applying changes field by field, writing
   video.rs         videos through the FFmpeg libraries (feature `video`): size, length, date, GPS, frames, the Playback thread
   mail.rs          Email: small copies attached to a new message in the mail program (Windows: Simple MAPI, `unsafe`)
   online.rs        online map services (tiles on disk, place search), only when allowed
@@ -53,6 +55,7 @@ src/                          the egui app (binary `albumcraft`)
   shell.rs         library UI (top bar, sidebar, justified grid, selection bar, status bar)
   library_view.rs  shared library helpers, menus, context menu, keys
   edit_view.rs     editor UI, compare modes; slideshow_view.rs: the full-screen slideshow
+  xmp_view.rs      XMP in the window: applying what the index read, Write notes to XMP
   video_view.rs    the editor for a video (player, filmstrip, in / out points, thumbnail frame); player.rs: textures, clock, sound
   map_view.rs      Places map and "Set location" mode; basemap.rs: built-in world map
   search_box.rs    the library's search box and its suggestions
@@ -61,7 +64,7 @@ src/                          the egui app (binary `albumcraft`)
   info_panel.rs    editor's info panel (properties, EXIF, location map, tags)
   import_view.rs   Import view (copy from a card, camera or folder into a new library folder)
   online.rs        map tiles as textures (adds to core's online.rs)
-  print.rs         printers: Win32 GDI (`unsafe`, Windows only) and CUPS (adds to core's print.rs)
+  print.rs         printers through the suite's craft-print (Windows) and CUPS (print_cups.rs: IPP with craft-ipp, else lp); adds to core's print.rs
   print_view.rs    print UI
   collage_view.rs  collage and contact sheet screen
   slides.rs        slideshow music (adds to core's slides.rs)
@@ -84,6 +87,7 @@ People trust AlbumCraft with years of stars, captions, tags and edits. A malform
 ### Product rules
 
 1. **Original files change only when the user asks.** AlbumCraft never rewrites a picture's content, and never moves, renames or deletes a file on its own. When the user explicitly asks (a menu action, or a command the user agreed to), it may move, rename or delete files and folders, with these safeguards: removing files asks first and goes to the system's trash; nothing is overwritten; the notes follow the new path (`Store::moved`); Undo where the change can be taken back; a clear message when it can't be done. Edits, stars, captions, tags, people, albums and locations live in `library.json` (`Store`/`Meta`), keyed by file path. Export writes new files and never overwrites an existing one.
+1a. **XMP is the one exception, and only on the user's request** (Write notes to XMP, command `write_xmp`; `xmp.rs`, `xmp_sync.rs`): the notes go into the picture's sidecar file when it has one; else into the XMP block already inside the file (JPEG, PNG) unless `Store.xmp_embedded` is off, replacing only that block (the picture data is copied byte for byte, checked, temporary file + rename); else into a new sidecar (`photo.jpg.xmp`). Everything in the XMP that AlbumCraft doesn't manage is kept, and an XMP that can't be read is never replaced. Reading XMP (each scan, `Store.xmp_seen`) never writes anything.
 1b. **No network unless the user allowed it.** Only `online.rs` connects, and only when `Store.online_maps == Some(true)`; everything must keep working offline (built-in map and city list). The one other connection is `ai::download`: a pack of networks, when the user asks for it, from the project's own releases only (a pack names a release and file names, never an address), checked against the size and SHA-256 built into the program. And the check for a newer release (`updates.rs`, the shared `craft-update` crate): one request to the GitHub releases of `kbarni/AlbumCraft` at start while `Store.check_updates` (Settings › Interface, on by default) and when the user asks; a download only after the user chose to update. And the Immich server the user signed in to (`immich.rs`, `crates/albumcraft-immich`): nothing connects before the user signs in; for the server's pictures AlbumCraft uses Immich's own faces and smart search, which run on that server where the pictures already are.
 1c. **AI features compute on this computer.** No picture, face or search text leaves it. Networks are optional downloads with a permissive licence, shown before downloading; never put network files in the repository or the installers. What the networks find is derived data (`<data dir>/AlbumCraft/analysis/`, can be made again); what the user decides (names, corrections, accepted tags) goes in `library.json`. Analysis runs only on the `Pool`'s background queue and reads the unedited picture.
 2. **`.picasa.ini` files are read once per folder and never written** (`Store.imported_ini`).
@@ -94,7 +98,9 @@ People trust AlbumCraft with years of stars, captions, tags and edits. A malform
 6b. **Icons come from `src/icons.rs`** (Material Symbols, one font for every platform), never emoji or Unicode symbols. Need a new one? Add it there and rebuild the font subset (`assets/fonts/README.md`).
 7. **Verify UI changes visually.** `cargo run -- --screenshot out.png` renders one frame offscreen and exits; `ALBUMCRAFT_SHOT_VIEW=edit|presets|effects|slideshow|movie|print|compare|props|zoom|tray` and `ALBUMCRAFT_THEME=light|dark` pick what is shown. Look at the PNG.
 8. **Everything is a command.** New user-visible actions get a command in `src/commands.rs` (name, description, JSON schema, `run` arm working on `Host`, test), so agents can use them through the MCP server (`albumcraft --mcp`). Commands take pictures by key, validate every parameter and return `Err` for bad input; slow work goes in `Outcome::Later`. Prefer having the UI call the same code. (Many older UI actions still change state directly; move them over when touching them.)
-9. **Platform code is isolated.** `unsafe` exists only in `print.rs` (printing) and core's `mail.rs` (Simple MAPI for Email), both under `#[cfg(windows)]`; every block keeps its invariants obvious and gets a `SAFETY:` comment when touched. Don't add `unsafe` elsewhere. Platform-specific behaviour (file manager, printing) needs a working or clearly reported fallback on Linux and macOS.
+9. **Platform code is isolated.** `unsafe` exists only in core's `mail.rs` (Simple MAPI for Email), under `#[cfg(windows)]` (printing goes through the suite's `craft-print` and `craft-ipp`, which have none in AlbumCraft); every block keeps its invariants obvious and gets a `SAFETY:` comment when touched. Don't add `unsafe` elsewhere. Platform-specific behaviour (file manager, printing) needs a working or clearly reported fallback on Linux and macOS.
+9b. **No blocking native dialogs while the window runs.** File and folder pickers go through `App::ask_file` (`src/file_dialogs.rs`, the suite's `craft-dialogs`) with a `FileJob` saying what to do with the answer, which `App::logic` runs on a later frame; never call `rfd::FileDialog` / `MessageDialog` from the UI (on macOS a blocking dialog can make winit abort the app). Only `eframe::App::logic` may decide about closing, and `craft_quit::on_close_request` stays its last line.
+9c. **Files are written whole or not at all.** Anything AlbumCraft writes goes through `craft-atomic` (`atomic_write` to replace, `write_new` for a new name that must not replace anything; `library::write_library` for the library and the caches), never `std::fs::write` on the final name or a hand-made temporary file and rename.
 10. **The window reads pictures and notes only through its `Library`** (`src/backend.rs`): scans, thumbnails and previews, picture sizes, EXIF, GPS, `.picasa.ini`, saving the notes, export / gallery / movie / collage. Don't call `load_source`, `std::fs` or `Store::load` from `App` or the views; add a method to `Library` (implemented in `LocalLibrary`) instead, so a library on a server can stand in later. Code that must also run in a browser (the edit pipeline) goes in `albumcraft-edit`, which must keep building with `cargo build -p albumcraft-edit --target wasm32-unknown-unknown`.
 
 ## 4. Picking work

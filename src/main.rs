@@ -8,11 +8,17 @@ mod immich_view;
 mod basemap;
 mod demo;
 mod dialogs;
+mod date_view;
 mod display;
 mod edit_view;
 mod export_view;
+mod face_boxes;
+mod faces_view;
 mod file_actions;
+mod file_dialogs;
+mod folder_dates;
 mod folder_tree;
+mod geotag_view;
 mod icons;
 mod import_view;
 mod collage_view;
@@ -34,15 +40,17 @@ mod slides;
 mod slideshow_view;
 mod tags_view;
 mod theme;
+mod timeline;
 mod updates;
 mod player;
 mod video_view;
+mod xmp_view;
 
 // Everything without a window lives in the albumcraft-core and albumcraft-edit crates. Their
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, catalogue, collage, commands, control, decor, develop, exifinfo, export, files, gallery, geo, imaging, immich, import, library, remote, locale, looks, mail, mcp, movie, msg, raw, smart_search, tag_proposals, tags, steps, thumbcache, video};
+pub use albumcraft_core::{ai, analysis, auto, catalogue, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, smart_search, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 
@@ -118,6 +126,8 @@ fn main() -> eframe::Result<()> {
         println!("AlbumCraft {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // the installed fonts, read on a thread of their own, for the editor's text (also in --mcp)
+    fonts::install();
     if std::env::args().skip(1).any(|a| a == "--mcp") {
         // MCP server on stdin/stdout; no window
         let code = match mcp::Config::default_paths() {

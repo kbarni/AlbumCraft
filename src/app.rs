@@ -17,7 +17,7 @@ pub use crate::theme::t;
 pub type Group = (Head, Vec<usize>);
 
 /// What a group of the library list is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Head {
     /// The pictures of a folder (by index), under its header.
     Folder(usize),
@@ -25,6 +25,12 @@ pub enum Head {
     Plain,
     /// Pictures found by smart search, best first, under a "Looks like" header.
     LooksLike,
+    /// The Timeline's pictures of a month (1…12), under its header.
+    Month { year: i32, month: u8 },
+    /// The Timeline's pictures whose date is known only to the year.
+    YearOnly(i32),
+    /// The Timeline's pictures without a usable date, last.
+    Undated,
 }
 
 impl Head {
@@ -33,6 +39,11 @@ impl Head {
             Head::Folder(fi) => Some(fi),
             _ => None,
         }
+    }
+
+    /// A group of the Timeline (in date order already).
+    pub fn is_date(self) -> bool {
+        matches!(self, Head::Month { .. } | Head::YearOnly(_) | Head::Undated)
     }
 }
 
@@ -52,7 +63,10 @@ pub struct SidebarCounts {
 pub type TagCounts = Arc<Vec<(String, usize)>>;
 
 /// What the library list depends on (its cache key).
-type ListKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter, library::Sort, u64, (u64, usize));
+/// What `App::date_counts` depends on: the library, the dates, the source, the search, the filter
+/// without its dates.
+type DateCountsKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter);
+type ListKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter, library::Sort, u64, (u64, usize), bool);
 
 /// A word chosen from the search suggestions: matches exactly (any letter case), where typed text
 /// matches anywhere.
@@ -69,8 +83,17 @@ pub enum SearchTerm {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Source {
     Library,
+    /// The whole library by month (`timeline.rs`).
+    Timeline,
     Album(usize),
+    /// A person by name: typed on the pictures, or a named group of faces.
     Person(String),
+    /// A group of faces nobody has named yet.
+    Group(u32),
+    /// The People page: every group of faces, to check and name them.
+    People,
+    /// The faces of one person (a group), to correct them.
+    Faces(u32),
     Picks,
 }
 
@@ -83,6 +106,39 @@ pub struct Filter {
     pub min_rating: u8,
     /// Leave rejected pictures out.
     pub hide_rejects: bool,
+    /// Pictures by the faces found in them.
+    pub people: PeopleFilter,
+    /// Only pictures taken in these months (`timeline::month_index`, both included); pictures
+    /// without a usable date are left out, a year alone counts when the range touches it.
+    pub dates: Option<(i32, i32)>,
+}
+
+/// Pictures by the faces found in them (only pictures looked at for faces count).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PeopleFilter {
+    #[default]
+    Any,
+    /// One face or more.
+    WithPeople,
+    /// One face.
+    Portrait,
+    /// Three faces or more.
+    Group,
+    /// No face.
+    NoPeople,
+}
+
+impl PeopleFilter {
+    pub fn matches(self, faces: Option<usize>) -> bool {
+        match (self, faces) {
+            (PeopleFilter::Any, _) => true,
+            (_, None) => false,
+            (PeopleFilter::WithPeople, Some(n)) => n >= 1,
+            (PeopleFilter::Portrait, Some(n)) => n == 1,
+            (PeopleFilter::Group, Some(n)) => n >= 3,
+            (PeopleFilter::NoPeople, Some(n)) => n == 0,
+        }
+    }
 }
 
 impl Filter {
@@ -139,6 +195,14 @@ pub enum Undo {
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
     /// (by key) and the tag hierarchy as they were.
     Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String> },
+    /// Dates taken changed (`date_view`): each picture's date set as it was (by key).
+    Dates(Vec<(String, Option<crate::taken::DateTime>)>),
+    /// Locations set from a GPS track (`geotag_view`): each picture's place as it was (by key).
+    Places(Vec<(String, Option<crate::geo::Place>)>),
+    /// What was decided about faces of these pictures, as it was (by key; `faces_view`).
+    Faces(Vec<(String, Vec<crate::faces::FaceNote>)>),
+    /// Names of face groups and merges as they were (`faces_view`).
+    People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)> },
 }
 
 /// Background work the user watches: see `App::start_task`.
@@ -163,6 +227,8 @@ pub enum TraySet {
     Folder(usize),
     Album(usize),
     Person(String),
+    /// A group of faces nobody has named yet.
+    Group(u32),
     Picks,
 }
 
@@ -195,6 +261,8 @@ pub enum Tool {
     None,
     Crop,
     Redeye,
+    /// Draw a box where a face is, by hand.
+    AddFace,
     Straighten,
     /// Click something that should be gray to set the white balance.
     PickNeutral,
@@ -247,6 +315,11 @@ pub enum Dialog {
     Gallery { title: String },
     /// A folder's caption (one line) and description.
     FolderNote { path: String, caption: String, text: String },
+    /// A person's name, caption and description: `old` the name as it is (typed or a group's),
+    /// `group` the group of faces; `error` says why the last try failed.
+    /// Ask before deleting everything computed about faces.
+    DeleteFaces,
+    Person { old: Option<String>, group: Option<u32>, name: String, caption: String, text: String, error: String },
     /// Rename a picture file (`folder` false, by key) or a folder (by path) on disk; `error`
     /// says why the last try failed.
     Rename { path: String, folder: bool, name: String, error: String },
@@ -266,6 +339,8 @@ pub enum Dialog {
     PrintReview { grades: Vec<(usize, String, f32, u8)>, before_print: bool },
     /// Asked once: may maps and place search use the internet?
     OnlineMaps,
+    /// The question whether to find faces (asked once, like the online maps).
+    Faces,
     /// The chosen folder for the library holds one already (`path`): open it instead?
     LibraryThere { folder: Option<PathBuf>, path: String },
     /// The tag manager (`tags_view`).
@@ -274,6 +349,10 @@ pub enum Dialog {
     Settings { section: crate::settings_view::SettingsSection },
     /// Signing in to an Immich server (`immich_view`).
     Immich(Box<crate::immich_view::ImmichForm>),
+    /// When pictures were taken (`date_view`).
+    DateTaken(crate::date_view::DateDialog),
+    /// Locations from a GPS track (`geotag_view`).
+    Geotag(Box<crate::geotag_view::GeotagDialog>),
 }
 
 /// Where the editor goes next.
@@ -313,8 +392,12 @@ pub struct EditState {
     pub show_original: bool,
     /// The crop box being dragged: what was taken hold of, the box and the pointer then.
     pub crop_grip: Option<(crate::steps::Grip, [f32; 4], egui::Pos2)>,
+    /// The text's box being dragged on the picture (moved, scaled or turned).
+    pub text_drag: Option<crate::edit_view::TextDrag>,
     pub tag_buf: String,
     pub person_buf: String,
+    /// Face boxes with names drawn over the picture.
+    pub face_boxes: bool,
     /// "A", "A|B" or "A|A" view: the three buttons at the top of the editor.
     pub compare: CompareMode,
     /// One picture above the other instead of side by side.
@@ -433,10 +516,17 @@ pub struct App {
     pub unsaved: bool,
     pub last_save: f64,
     pub persist: bool,
+    /// The question about faces was shown in this session (closed without an answer, it comes
+    /// back at the next start).
+    pub faces_asked: bool,
+    /// The library's faces and their groups (faces_view.rs).
+    pub face_groups: crate::faces_view::FaceGroups,
     /// The last error saving the library (shown once, not every retry).
     pub save_error: Option<String>,
     /// Places: GPS index, map view and "Set location" state (map_view.rs).
     pub geo: crate::map_view::GeoState,
+    /// Stops the background reading of the pictures' XMP (xmp_view.rs).
+    pub xmp_index: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The control connection for the MCP server (see control.rs) and its queue of commands.
     control: Option<(crate::control::Server, Receiver<crate::control::Request>)>,
     icon_tex: Option<TextureHandle>,
@@ -448,10 +538,21 @@ pub struct App {
     pub list_rev: u64,
     /// `groups()` for (list_rev, source, search, filter).
     list_cache: std::cell::RefCell<Option<(ListKey, Rc<Vec<Group>>)>>,
+    /// `date_counts()` for what it was made for.
+    date_counts_cache: std::cell::RefCell<Option<(DateCountsKey, Rc<Vec<(i32, usize)>>)>>,
     /// `search_hay()` for (list_rev, place_rev).
     #[allow(clippy::type_complexity)]
     hay_cache: std::cell::RefCell<Option<((u64, u64), Rc<Vec<String>>)>>,
-    sidebar_cache: Option<(u64, Rc<SidebarCounts>)>,
+    sidebar_cache: Option<((u64, u64), Rc<SidebarCounts>)>,
+    /// `folder_dates()` for (list_rev, taken_rev).
+    pub(crate) folder_dates_cache: std::cell::RefCell<Option<((u64, u64), Rc<crate::folder_dates::FolderDates>)>>,
+    /// Changes each time the folders' order changes (dates taken arrived).
+    pub(crate) folder_order_rev: std::cell::Cell<u64>,
+    /// The folder at the top of the grid, how far its top is above the grid's top, and the
+    /// `folder_order_rev` it was seen at: kept in place when the order changes.
+    pub(crate) grid_anchor: Option<(usize, f32, u64)>,
+    /// Where the grid's groups are, for the date scrubber (`timeline.rs`).
+    pub(crate) scrub: crate::timeline::Scrub,
     /// Bumped when a picture's shape (width / height) becomes known or changes: the grid's
     /// row layout is made again.
     pub shape_rev: u64,
@@ -530,6 +631,10 @@ pub struct App {
     /// (points per second) once let go.
     pub grid_pan: bool,
     pub grid_vel: f32,
+    /// Speed mode of the scroll bar: the speed asked for by the handle (points per second,
+    /// positive = towards the top) and how far the handle is from the middle (points).
+    pub grid_rate: f32,
+    pub grid_handle: f32,
     /// The folder / album / person whose pictures fill the tray (when nothing is picked one by one).
     pub tray_set: Option<TraySet>,
     /// The folder / album / person clicked last in the list (for its highlight).
@@ -592,6 +697,10 @@ pub struct App {
     pub tasks: Vec<RunningTask>,
     /// The check for a newer release, its prompt and a self-update (updates.rs).
     pub updates: crate::updates::Updates,
+    /// File and folder pickers asked for and not answered yet (file_dialogs.rs).
+    pub file_dialogs: craft_dialogs::Dialogs<crate::file_dialogs::FileJob>,
+    /// Ordered picture keys for the gallery or movie picker awaiting its answer.
+    pub(crate) file_export_keys: Vec<String>,
     next_task: u64,
     /// The import view's state (only while it is open).
     pub import: Option<Box<crate::import_view::ImportState>>,
@@ -669,16 +778,24 @@ impl App {
             unsaved: false,
             last_save: 0.0,
             persist,
+            faces_asked: false,
+            face_groups: Default::default(),
             save_error: None,
             geo: Default::default(),
+            xmp_index: None,
             list_rev: 0,
             copied_edits: None,
             ffmpeg: None,
             icon_tex: None,
             control: None,
             list_cache: Default::default(),
+            date_counts_cache: Default::default(),
             hay_cache: Default::default(),
             sidebar_cache: None,
+            folder_dates_cache: Default::default(),
+            folder_order_rev: Default::default(),
+            grid_anchor: None,
+            scrub: Default::default(),
             shape_rev: 0,
             grid_cache: None,
             photos: vec![],
@@ -726,6 +843,8 @@ impl App {
             scroll_to_photo: None,
             grid_pan: false,
             grid_vel: 0.0,
+            grid_rate: 0.0,
+            grid_handle: 0.0,
             tray_set: None,
             list_pick: None,
             real_dims: HashMap::new(),
@@ -752,6 +871,7 @@ impl App {
                 decor: None,
                 tool: Tool::None,
                 aspect: CropAspect::Manual,
+                text_drag: None,
                 crop_portrait: false,
                 crop_autofit: false,
                 grid_until: 0.0,
@@ -776,6 +896,7 @@ impl App {
                 other: None,
                 tag_buf: String::new(),
                 person_buf: String::new(),
+                face_boxes: false,
             },
             slide: None,
             cache_sizes: None,
@@ -793,6 +914,8 @@ impl App {
             tasks: vec![],
             next_task: 1,
             updates: Default::default(),
+            file_dialogs: crate::file_dialogs::new_queue(&ctx),
+            file_export_keys: vec![],
             import: None,
             importing: None,
             show_after_scan: None,
@@ -835,6 +958,20 @@ impl App {
         } else if persist && app.store.online_maps.is_none() {
             // asked once (and again at the next start if something more urgent was shown instead)
             app.dialog = Some(Dialog::OnlineMaps);
+        }
+        // face boxes shown at once in the editor (for screenshots)
+        if std::env::var_os("ALBUMCRAFT_FACE_BOXES").is_some() {
+            app.edit.face_boxes = true;
+        }
+        // for looking at the People page of a real library (`--screenshot` shows samples only)
+        match std::env::var("ALBUMCRAFT_OPEN").ok().as_deref() {
+            Some("people") => app.source = Source::People,
+            Some(v) if v.starts_with("faces:") => {
+                if let Ok(g) = v["faces:".len()..].parse() {
+                    app.source = Source::Faces(g);
+                }
+            }
+            _ => {}
         }
         library::trace_since("App::new", t_new, 0);
         app
@@ -888,14 +1025,14 @@ impl App {
         folders.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in folders {
             let fi = self.folders.len();
-            let name = path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&path).to_string();
+            let name = crate::files::name_of(&path);
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
                 let pname = if key.starts_with(imaging::SAMPLE_PREFIX) {
                     library::sample_file_name(&key)
                 } else {
-                    key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string()
+                    crate::files::name_of(&key)
                 };
                 let id = self.photos.len();
                 self.key_index.insert(key.clone(), id);
@@ -913,6 +1050,9 @@ impl App {
                 self.source = Source::Library;
             }
         self.geo.start_index(&self.photos, &*self.lib);
+        if !samples {
+            self.start_xmp_index();
+        }
         if !samples {
             self.lib.analyse(self.photos.iter().map(|p| (p.key.clone(), p.modified, p.bytes)).collect());
         }
@@ -1066,30 +1206,42 @@ impl App {
     fn import_picasa_ini(&mut self, inis: Vec<(String, IniFolder)>) {
         let mut imported = 0;
         let done: HashSet<String> = self.store.imported_ini.iter().cloned().collect();
-        let folder_at: HashMap<&str, usize> = self.folders.iter().enumerate().map(|(fi, f)| (f.path.as_str(), fi)).collect();
-        let found: Vec<(usize, String, IniFolder)> =
-            inis.into_iter().filter(|(path, _)| !done.contains(path)).filter_map(|(path, ini)| Some((*folder_at.get(path.as_str())?, path, ini))).collect();
-        for (fi, path, ini) in found {
+        let shown: HashSet<&str> = self.folders.iter().map(|f| f.path.as_str()).collect();
+        let found: Vec<(String, IniFolder)> = inis.into_iter().filter(|(path, _)| !done.contains(path) && shown.contains(path.as_str())).collect();
+        for (path, ini) in found {
             self.store.imported_ini.push(path.clone());
             self.dirty = true;
             imported += 1;
             if let Some(d) = ini.description.clone().or(ini.name.clone()) {
                 self.store.folder_notes.entry(path.clone()).or_insert(d);
             }
-            let by_name: HashMap<String, usize> =
-                self.folders[fi].photos.iter().map(|&id| (self.photos[id].name.to_lowercase(), id)).collect();
+            // every picture of the folder (`ini.files`), not only those the library took in
             for (file, m) in &ini.photos {
-                if let Some(&id) = by_name.get(file) {
-                    let key = self.photos[id].key.clone();
-                    if !self.store.meta.contains_key(&key) && !m.is_empty() {
-                        self.store.meta.insert(key, m.clone());
-                    }
+                if let Some(key) = ini.files.get(file)
+                    && !self.store.meta.contains_key(key)
+                    && !m.is_empty()
+                {
+                    self.store.meta.insert(key.clone(), m.clone());
                 }
             }
+            // faces marked there: named people with a box on the picture (the boxes are in the
+            // picture as shown, `read_picasa_ini`)
+            let mut faces_added = 0;
+            let known = self.face_groups.index.clone();
+            let empty = crate::faces::FaceIndex::default();
+            let index = known.as_deref().unwrap_or(&empty);
+            for (file, [l, t, r, b], contact) in &ini.upright_faces {
+                let (Some(key), Some(name)) = (ini.files.get(file), ini.contacts.get(contact)) else { continue };
+                if crate::faces::import_face(&mut self.store, index, key, [*l, *t, r - l, b - t], name) {
+                    faces_added += 1;
+                }
+            }
+            if faces_added > 0 {
+                self.people_changed();
+            }
             for (file, token) in &ini.memberships {
-                let Some(&id) = by_name.get(file) else { continue };
+                let Some(key) = ini.files.get(file) else { continue };
                 let name = ini.albums.iter().find(|(t, _)| t == token).map(|(_, n)| n.clone()).unwrap_or_else(|| token.clone());
-                let key = self.photos[id].key.clone();
                 let idx = match self.store.albums.iter().position(|a| a.name == name) {
                     Some(i) => i,
                     None => {
@@ -1097,8 +1249,8 @@ impl App {
                         self.store.albums.len() - 1
                     }
                 };
-                if !self.store.albums[idx].keys.contains(&key) {
-                    self.store.albums[idx].keys.push(key);
+                if !self.store.albums[idx].keys.contains(key) {
+                    self.store.albums[idx].keys.push(key.clone());
                 }
             }
         }
@@ -1141,10 +1293,24 @@ impl App {
     /// Whether a picture passes the filter and the search. `words` is the typed text in lower
     /// case, split; `hay` the text each picture is searched in (`search_hay`).
     fn matches(&self, id: usize, words: &[String], hay: &[String], families: &[HashSet<String>]) -> bool {
+        self.matches_with(id, words, hay, families, true)
+    }
+
+    /// `matches`, with the date filter or without it (`dates`: false, for the Dates popup's bars).
+    fn matches_with(&self, id: usize, words: &[String], hay: &[String], families: &[HashSet<String>], dates: bool) -> bool {
         let (flag, rating) = (self.flag(id), self.rating(id));
         let f = &self.filter;
         if (f.picks && flag != Flag::Pick) || rating < f.min_rating || (f.hide_rejects && flag == Flag::Reject) {
             return false;
+        }
+        if dates && f.dates.is_some() && !self.in_dates(id) {
+            return false;
+        }
+        if f.people != PeopleFilter::Any {
+            let n = self.photos.get(id).and_then(|p| self.face_groups.index.as_ref()?.people_count(&p.key));
+            if !f.people.matches(n) {
+                return false;
+            }
         }
         if !self.search_terms.is_empty() {
             let m = self.meta(id);
@@ -1157,7 +1323,7 @@ impl App {
                         Some(f) => m.tags.iter().any(|x| f.contains(&crate::tags::key(x))),
                         None => m.tags.iter().any(|x| x.eq_ignore_ascii_case(t)),
                     }),
-                    SearchTerm::Person(t) => m.is_some_and(|m| m.people.iter().any(|x| x.eq_ignore_ascii_case(t))),
+                    SearchTerm::Person(t) => self.people_of(id).iter().any(|x| crate::tags::key(x) == crate::tags::key(t)),
                     SearchTerm::Place(t) => places.iter().any(|x| x.eq_ignore_ascii_case(t)),
                     // the ranking chooses those (looks_like.rs)
                     SearchTerm::Like(_) => true,
@@ -1193,6 +1359,10 @@ impl App {
                         text.push_str(t);
                     }
                 }
+                for n in self.face_groups.names.get(&p.key).into_iter().flatten() {
+                    text.push(' ');
+                    text.push_str(n);
+                }
                 if let Some((_, _, words)) = self.geo.place_terms.get(&p.key) {
                     for w in words {
                         text.push(' ');
@@ -1212,8 +1382,9 @@ impl App {
     pub fn groups(&self) -> Rc<Vec<Group>> {
         let mut cache = self.list_cache.borrow_mut();
         let sort = self.store.sort;
-        let taken_rev = if sort == library::Sort::Taken { self.taken_rev } else { 0 };
-        let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown));
+        // the folders' order follows the dates taken too
+        let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline) { self.taken_rev } else { 0 };
+        let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown), self.store.timeline_oldest_first);
         if let Some((k, groups)) = cache.as_ref()
             && *k == key {
                 return groups.clone();
@@ -1237,12 +1408,14 @@ impl App {
         }
         let mut groups: Vec<Group> = match &self.source {
             Source::Library => self
-                .folders
+                .folder_dates()
+                .order
                 .iter()
-                .enumerate()
+                .filter_map(|&fi| Some((fi, self.folders.get(fi)?)))
                 .map(|(fi, f)| (Head::Folder(fi), f.photos.iter().copied().filter(shown).collect::<Vec<_>>()))
                 .filter(|(_, v)| !v.is_empty())
                 .collect(),
+            Source::Timeline => self.timeline_groups(shown),
             // as arranged in the album
             Source::Album(i) => {
                 vec![(Head::Plain, self.store.albums.get(*i).map(|a| a.keys.iter().filter_map(|k| self.key_index.get(k).copied()).filter(shown).collect()).unwrap_or_default())]
@@ -1261,6 +1434,35 @@ impl App {
         groups
     }
 
+    /// Pictures per month (`timeline::month_index`, ascending) of what the list shows with the
+    /// date filter set aside: the Dates popup's bars and years. Kept until the list changes.
+    pub fn date_counts(&self) -> Rc<Vec<(i32, usize)>> {
+        let mut filter = self.filter.clone();
+        filter.dates = None;
+        let key = (self.list_rev, self.taken_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), filter);
+        let mut cache = self.date_counts_cache.borrow_mut();
+        if let Some((k, counts)) = cache.as_ref()
+            && *k == key
+        {
+            return counts.clone();
+        }
+        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let hay = if words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
+        let families = self.tag_families();
+        let mut by_month: std::collections::BTreeMap<i32, usize> = Default::default();
+        for id in 0..self.photos.len() {
+            if !self.in_source(id) || !self.matches_with(id, &words, &hay, &families, false) {
+                continue;
+            }
+            if let (Head::Month { year, month }, _) = self.timeline_slot(id) {
+                *by_month.entry(crate::timeline::month_index(year, u32::from(month))).or_default() += 1;
+            }
+        }
+        let counts = Rc::new(by_month.into_iter().collect::<Vec<_>>());
+        *cache = Some((key, counts.clone()));
+        counts
+    }
+
     /// For each search term, the tags it finds (a tag term: it and the tags under it; others: none).
     fn tag_families(&self) -> Vec<HashSet<String>> {
         self.search_terms.iter().map(|t| if let SearchTerm::Tag(tag) = t { crate::tags::family(&self.store, tag) } else { HashSet::new() }).collect()
@@ -1269,10 +1471,12 @@ impl App {
     /// The picture belongs to what the list shows (the library, the album, the person, Picks).
     fn in_source(&self, id: usize) -> bool {
         match &self.source {
-            Source::Library => id < self.photos.len(),
+            Source::Library | Source::Timeline => id < self.photos.len(),
             // few pictures are asked about (the ranked ones), an album is short
             Source::Album(i) => self.photos.get(id).is_some_and(|p| self.store.albums.get(*i).is_some_and(|a| a.keys.contains(&p.key))),
-            Source::Person(name) => self.meta(id).is_some_and(|m| m.people.iter().any(|p| p == name)),
+            Source::Person(name) => self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name)),
+            Source::Group(g) => self.in_group(id, *g),
+            Source::People | Source::Faces(_) => false,
             Source::Picks => self.is_picked(id),
         }
     }
@@ -1283,8 +1487,9 @@ impl App {
         match self.store.sort {
             library::Sort::Name => {}
             library::Sort::Taken => {
-                let when = |id: &usize| self.taken.get(id).copied().or_else(|| Some(self.photos.get(*id)?.modified)).unwrap_or(0);
-                for (_, ids) in groups.iter_mut().filter(|(h, _)| !crate::looks_like::ranked(*h)) {
+                let when = |id: &usize| self.taken_at(*id).or_else(|| Some(self.photos.get(*id)?.modified)).unwrap_or(0);
+                // the Timeline's months are in date order already, newest first or not
+                for (_, ids) in groups.iter_mut().filter(|(h, _)| !crate::looks_like::ranked(*h) && !h.is_date()) {
                     ids.sort_by_cached_key(when);
                 }
             }
@@ -1310,13 +1515,13 @@ impl App {
     /// per change of the library or its notes instead of on every frame.
     pub fn sidebar_counts(&mut self) -> Rc<SidebarCounts> {
         if let Some((rev, counts)) = &self.sidebar_cache
-            && *rev == self.list_rev
+            && *rev == (self.list_rev, self.taken_rev)
         {
             return counts.clone();
         }
         let mut by_year: Vec<(i32, Vec<usize>)> = vec![];
-        for (fi, f) in self.folders.iter().enumerate() {
-            let y = library::local_year(f.date);
+        for &fi in &self.folder_dates().order {
+            let y = self.folder_year(fi);
             match by_year.last_mut() {
                 Some((yy, v)) if *yy == y => v.push(fi),
                 _ => by_year.push((y, vec![fi])),
@@ -1329,21 +1534,20 @@ impl App {
             by_year,
             tree: crate::folder_tree::build(&self.store.roots, &self.folders.iter().map(|f| (f.path.as_str(), f.photos.len())).collect::<Vec<_>>()),
         });
-        self.sidebar_cache = Some((self.list_rev, counts.clone()));
+        self.sidebar_cache = Some(((self.list_rev, self.taken_rev), counts.clone()));
         counts
     }
 
     pub fn people(&self) -> Vec<(String, usize)> {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for p in &self.photos {
-            if let Some(m) = self.store.meta.get(&p.key) {
-                for n in &m.people {
-                    *counts.entry(n.clone()).or_default() += 1;
-                }
+        // each name once (as first written), with its pictures: typed on them or recognised
+        let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+        for id in 0..self.photos.len() {
+            for n in self.people_of(id) {
+                counts.entry(crate::tags::key(&n)).or_insert((n, 0)).1 += 1;
             }
         }
-        let mut v: Vec<_> = counts.into_iter().collect();
-        v.sort();
+        let mut v: Vec<(String, usize)> = counts.into_values().collect();
+        v.sort_by_key(|(n, _)| crate::tags::key(n));
         v
     }
 
@@ -1366,9 +1570,8 @@ impl App {
                 .get(*i)
                 .map(|a| a.keys.iter().filter_map(|k| self.key_index.get(k).copied()).collect())
                 .unwrap_or_default(),
-            TraySet::Person(name) => {
-                (0..self.photos.len()).filter(|&id| self.meta(id).is_some_and(|m| m.people.iter().any(|p| p == name))).collect()
-            }
+            TraySet::Person(name) => (0..self.photos.len()).filter(|&id| self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name))).collect(),
+            TraySet::Group(g) => (0..self.photos.len()).filter(|&id| self.in_group(id, *g)).collect(),
             TraySet::Picks => (0..self.photos.len()).filter(|&id| self.is_picked(id)).collect(),
         }
     }
@@ -1395,9 +1598,17 @@ impl App {
                 self.dims_pending = true;
                 self.lib.request(Job::Dims(vec![(id, p.key.clone())]), true);
             }
-            let t = taken.unwrap_or(p.modified);
-            let date = format!("{} {}", library::fmt_date(t), library::fmt_time(t));
+            let date = match self.user_taken(id) {
+                Some(d) => crate::date_view::date_text(&d),
+                None => {
+                    let t = taken.unwrap_or(p.modified);
+                    format!("{} {}", library::fmt_date(t), library::fmt_time(t))
+                }
+            };
             return selection_text(&[(p.name.clone(), p.modified, p.bytes)], Some(&date), dims);
+        }
+        if tray.is_empty() {
+            return crate::i18n::tr!("selection-none");
         }
         // several pictures: only their dates and sizes count (no copies of their names)
         let of = |id: &usize| self.photos.get(*id).map(|p| (p.modified, p.bytes));
@@ -2024,6 +2235,22 @@ impl App {
                 }
             }
             Undo::Moved(done) => self.move_back(done),
+            Undo::Dates(before) => self.undo_dates(before),
+            Undo::Places(before) => self.undo_places(before),
+            Undo::Faces(before) => {
+                // the groups follow in `faces_tick`
+                for (key, notes) in before {
+                    self.store.meta.entry(key).or_default().faces = notes;
+                }
+                self.dirty = true;
+            }
+            Undo::People { names, merged, refused } => {
+                // the lists follow in `faces_tick`
+                self.store.person_names = names;
+                self.store.person_merged = merged;
+                self.store.refused_names = refused;
+                self.dirty = true;
+            }
             Undo::Tags { meta, parents } => {
                 for (key, tags, not_tags) in meta {
                     let m = self.store.meta.entry(key).or_default();
@@ -2054,29 +2281,37 @@ impl App {
     }
 
     pub fn add_library_folder(&mut self) {
-        if let Some(dir) = rfd::FileDialog::new().set_title(crate::i18n::tr!("choose-folder-dialog")).pick_folder() {
-            let s = dir.to_string_lossy().to_string();
-            match self.store.add_root(&s) {
-                Ok(()) => {
-                    self.dirty = true;
-                    self.rescan();
-                }
-                Err(e) => self.toast(e),
+        self.ask_file(craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("choose-folder-dialog")), crate::file_dialogs::FileJob::LibraryFolder);
+    }
+
+    /// Watch the folder picked (`add_library_folder`).
+    pub(crate) fn add_library_folder_at(&mut self, dir: &str) {
+        match self.store.add_root(dir) {
+            Ok(()) => {
+                self.dirty = true;
+                self.rescan();
             }
+            Err(e) => self.toast(e),
         }
     }
 
     /// Pick a folder inside a library folder to leave out of the library.
     pub fn add_excluded_folder(&mut self) {
-        let start = self.store.roots.first().cloned().unwrap_or_default();
-        if let Some(dir) = rfd::FileDialog::new().set_title(crate::i18n::tr!("choose-folder-dialog")).set_directory(start).pick_folder() {
-            match self.store.add_excluded(&dir.to_string_lossy()) {
-                Ok(()) => {
-                    self.dirty = true;
-                    self.rescan();
-                }
-                Err(e) => self.toast(e),
+        let mut dialog = craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("choose-folder-dialog"));
+        if let Some(start) = self.store.roots.first() {
+            dialog = dialog.directory(start);
+        }
+        self.ask_file(dialog, crate::file_dialogs::FileJob::ExcludedFolder);
+    }
+
+    /// Leave out the folder picked (`add_excluded_folder`).
+    pub(crate) fn add_excluded_folder_at(&mut self, dir: &str) {
+        match self.store.add_excluded(dir) {
+            Ok(()) => {
+                self.dirty = true;
+                self.rescan();
             }
+            Err(e) => self.toast(e),
         }
     }
 
@@ -2147,11 +2382,12 @@ impl App {
     }
 
     pub fn make_gallery(&mut self, ids: Vec<usize>, opts: crate::gallery::Options) {
-        if ids.is_empty() {
-            self.toast(crate::i18n::tr!("export-select-first"));
-            return;
-        }
-        let Some(parent) = rfd::FileDialog::new().set_title(crate::i18n::tr!("gallery-folder-dialog")).pick_folder() else { return };
+        let dialog = craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("gallery-folder-dialog"));
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Gallery { opts }, &ids);
+    }
+
+    /// Make the web gallery in a new folder inside `parent`, the folder picked (`make_gallery`).
+    pub(crate) fn make_gallery_in(&mut self, ids: Vec<usize>, opts: crate::gallery::Options, parent: PathBuf) {
         let items: Vec<crate::gallery::Item> = ids
             .iter()
             .filter_map(|&id| {
@@ -2165,9 +2401,12 @@ impl App {
     }
 
     pub fn make_movie(&mut self, ids: Vec<usize>, size: (u32, u32)) {
-        let Some(out) = rfd::FileDialog::new().set_title(crate::i18n::tr!("movie-save-dialog")).set_file_name("Slideshow.mp4").add_filter(crate::i18n::tr!("filter-mp4"), &["mp4"]).save_file() else {
-            return;
-        };
+        let dialog = craft_dialogs::FileDialog::save().title(crate::i18n::tr!("movie-save-dialog")).file_name("Slideshow.mp4").filter(crate::i18n::tr!("filter-mp4"), &["mp4"]);
+        self.ask_file_for_export(dialog, crate::file_dialogs::FileJob::Movie { size }, &ids);
+    }
+
+    /// Make the movie into `out`, the file picked (`make_movie`).
+    pub(crate) fn make_movie_to(&mut self, ids: Vec<usize>, size: (u32, u32), out: PathBuf) {
         let out = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) { out } else { out.with_extension("mp4") };
         let pictures: Vec<(String, Vec<EditOp>)> = ids.iter().filter_map(|&id| Some((self.photos.get(id)?.key.clone(), self.edits(id)))).collect();
         let task = self.start_task(crate::i18n::tr!("task-movie"));
@@ -2345,9 +2584,20 @@ impl App {
                 }
                 Done::ImportDone { dest, summary, copied, problems } => self.on_import_done(dest, summary, copied, problems),
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
+                Done::Xmp(batch) => self.on_xmp(batch),
+                Done::XmpWritten(key, seen) => {
+                    self.store.xmp_seen.insert(key, seen);
+                    self.dirty = true;
+                }
                 Done::Analysis(progress) => self.analysis = progress,
+                Done::Faces(index) => {
+                    self.face_groups.index = Some(index);
+                    self.people_changed();
+                }
+                Done::FaceCrops { key, crops } => self.face_crops_arrived(key, crops),
                 Done::LooksLike(query, found) => self.on_looks_like(query, found),
                 Done::TagProposals(n, found) => self.on_tag_proposals(n, found),
+                Done::Geotag(n, read) => self.on_geotag(n, read),
                 Done::Progress { task, done, total } => {
                     if let Some(t) = self.tasks.iter_mut().find(|t| t.id == task) {
                         (t.done, t.total) = (done, total);
@@ -2494,6 +2744,20 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        // Closing the window saved everything in its last frame. On macOS the app can also end
+        // without a close request (Quit in winit's app menu, ⌘Q, logging out): save what is left.
+        self.save_catalogue(0.0, true);
+        if let Some(result) = self.lib.take_saved(true) {
+            self.save_finished(result);
+        }
+        if self.persist && (self.unsaved || self.dirty) {
+            self.unsaved = false;
+            self.dirty = false;
+            self.lib.save(&mut self.store, true);
+            if let Some(Err(e)) = self.lib.take_saved(true) {
+                eprintln!("could not save the library: {e}");
+            }
+        }
         self.start_pending_update();
     }
 
@@ -2507,6 +2771,8 @@ impl eframe::App for App {
         self.thumb_budget = 8;
         self.process_results();
         library::trace_since("frame: results", t0, 30);
+        // what the file pickers answered (file_dialogs.rs)
+        self.file_answers();
         self.trim_thumbs();
         let t0 = std::time::Instant::now();
         self.geo_tick();
@@ -2519,6 +2785,8 @@ impl eframe::App for App {
         self.handle_screenshot(ctx);
         let now = ctx.input(|i| i.time);
         self.smart_search_tick(ctx, now);
+        self.ask_about_faces();
+        self.faces_tick(now);
         let closing = ctx.input(|i| i.viewport().close_requested());
         // every change to the library's notes sets `dirty`: rebuild the cached lists once after
         // it (not on every frame until the save), and remember that there is something to save
@@ -2554,9 +2822,13 @@ impl eframe::App for App {
         } else if self.unsaved && self.persist {
             ctx.request_repaint_after(std::time::Duration::from_secs(3));
         }
+        // last, after everything above has seen the close request (the library is saved by
+        // now): on macOS, quit through NSApplication instead of closing the window, which can
+        // crash in AppKit (craft-quit); elsewhere the window closes as before
+        craft_quit::on_close_request(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let t0 = std::time::Instant::now();
         // the editor's video stops (its thread and sound end) once the editor is left
@@ -2592,6 +2864,8 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         self.toast_ui(&ctx);
         self.updates_ui(&ctx);
+        // the file pickers asked for in this frame, owned by the window, answered on a later one
+        self.file_dialogs.show_pending(Some(&*frame));
         // a change made in this frame is taken up (lists rebuilt, save planned) by the next one
         if self.dirty {
             ctx.request_repaint();
@@ -2612,6 +2886,10 @@ impl crate::commands::Host for App {
     }
     fn folders(&self) -> &[Folder] {
         &self.folders
+    }
+    /// Known already (`App.taken`, read in batches by `Job::Dims`): no file is read.
+    fn file_taken(&self, id: usize) -> Option<i64> {
+        self.taken.get(&id).copied()
     }
     fn find(&self, key: &str) -> Option<usize> {
         self.key_index.get(key).copied()
@@ -2647,14 +2925,43 @@ impl crate::commands::Host for App {
     fn file_gps(&mut self) -> &std::collections::HashMap<String, Option<crate::geo::LatLon>> {
         &self.geo.file_gps
     }
+    fn faces(&self) -> Option<std::sync::Arc<crate::faces::FaceIndex>> {
+        self.face_groups.index.clone()
+    }
     fn analysis(&self) -> Option<crate::analysis::Progress> {
         Some(self.analysis)
+    }
+    fn delete_face_data(&mut self) -> Result<(), String> {
+        self.delete_all_face_data()
     }
 }
 
 #[cfg(test)]
 mod tray_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_survive_rescans_and_moves() {
+        let context = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&context, Some(PathBuf::from("unused.png")));
+        let folder = r"/photos/album\holiday";
+        let file = r"/photos/album\holiday/a\b.jpg";
+        app.set_library(vec![(folder.into(), vec![(file.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, r"album\holiday");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, file);
+
+        let moved = "/photos/renamed";
+        let new_key = r"/photos/renamed/a\b.jpg";
+        app.paths_moved(&[(folder.into(), moved.into())]);
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+        app.set_library(vec![(moved.into(), vec![(new_key.into(), 0, 0)])], false);
+        assert_eq!(app.folders[0].name, "renamed");
+        assert_eq!(app.photos[0].name, r"a\b.jpg");
+        assert_eq!(app.photos[0].key, new_key);
+    }
 
     #[test]
     fn selection_line() {

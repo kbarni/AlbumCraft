@@ -45,16 +45,45 @@ pub struct Options {
     /// Longest side in pixels; 0 = the picture's own size.
     pub max_dim: u32,
     pub quality: u8,
-    /// Keep the original's camera information (`exifinfo::fields_to_keep`).
+    /// Keep the original's camera information (`exifinfo::exif_to_keep`).
     pub camera_info: bool,
     /// Written into the copy's EXIF (Artist, Copyright) when not empty, replacing the original's.
     pub creator: String,
     pub copyright: String,
     pub signature: Option<Signature>,
+    /// Put the picture's notes (rating, caption, tags, people) in the copy's XMP.
+    pub notes: bool,
+}
+
+/// What a copy carries besides the picture: the position for its EXIF and XMP, and the notes
+/// for its XMP (written when `Options.notes`).
+#[derive(Clone, Debug, Default)]
+pub struct Carried {
+    pub gps: Option<crate::geo::LatLon>,
+    pub notes: crate::xmp::XmpNotes,
+}
+
+impl Carried {
+    /// The XMP packet for the copy, None when it would hold nothing. The date the user set is
+    /// always in it (a year or a month alone can only be said there), the rest when
+    /// `opts.notes`.
+    fn packet(&self, opts: &Options) -> Option<String> {
+        let mut n = if opts.notes { self.notes.clone() } else { crate::xmp::XmpNotes { date: self.notes.date, ..Default::default() } };
+        if opts.notes {
+            n.gps = self.gps.map(|g| [g.lat, g.lon]);
+        }
+        if n.is_empty() {
+            return None;
+        }
+        crate::xmp::merge(None, &n, false).ok()
+    }
 }
 
 /// Read a logo file for `sign` (any picture format; its transparency is kept).
 pub fn load_logo(path: &str) -> Result<RgbaImage, String> {
+    if crate::heif::is_heif(path) {
+        return crate::heif::load(path, 0).ok_or_else(|| crate::msg!("export-logo-bad", "the logo {path} can't be read ({error})", path = path, error = "HEIF").to_string());
+    }
     image::open(path).map(|i| i.to_rgba8()).map_err(|e| crate::msg!("export-logo-bad", "the logo {path} can't be read ({error})", path = path, error = e).to_string())
 }
 
@@ -73,7 +102,7 @@ pub fn sign(img: RgbaImage, sig: &Signature, logo: Option<&RgbaImage>) -> RgbaIm
     let short = img.width().min(img.height()) as f32;
     // the text step measures letters by the picture's height
     let size = sig.text_size * short / img.height().max(1) as f32;
-    let t = crate::decor::TextOverlay { text: sig.text.trim().to_string(), anchor: sig.anchor, size, color: sig.color, halo: sig.halo };
+    let t = crate::decor::TextOverlay { text: sig.text.trim().to_string(), anchor: sig.anchor, size, color: sig.color, halo: sig.halo, ..Default::default() };
     let drawn = crate::decor::Decor::Text(t).apply(img.clone());
     if sig.opacity >= 0.999 { drawn } else { crate::decor::blend(&img, &drawn, sig.opacity) }
 }
@@ -81,7 +110,8 @@ pub fn sign(img: RgbaImage, sig: &Signature, logo: Option<&RgbaImage>) -> RgbaIm
 /// Export one picture with its edits as `<stem>.jpg` in `dir` (or `<stem>-1.jpg`, … when taken),
 /// made as `opts` says, with `gps` in its EXIF and `logo` for a logo signature (`load_logo`).
 /// Never overwrites a file, and removes its own half-written file when something fails.
-pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Options, gps: Option<crate::geo::LatLon>, logo: Option<&RgbaImage>) -> Result<PathBuf, String> {
+pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Options, carried: &Carried, logo: Option<&RgbaImage>) -> Result<PathBuf, String> {
+    let gps = carried.gps;
     let src = imaging::load_source(key, opts.max_dim).ok_or_else(|| crate::msg!("export-unreadable", "the picture could not be read"))?;
     let mut img = imaging::apply_all(&src, edits);
     if let Some(sig) = &opts.signature {
@@ -90,47 +120,63 @@ pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Op
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
     // encoded before the file is made, so that a failure leaves nothing behind
     let mut jpeg = vec![];
-    rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, opts.quality.clamp(1, 100))).map_err(|e| e.to_string())?;
-    let gps_fields = gps.map(crate::geo::exif_gps_fields).unwrap_or_default();
-    let mut fields = if opts.camera_info { crate::exifinfo::fields_to_keep(key) } else { vec![] };
-    for (tag, text) in [(exif::Tag::Artist, &opts.creator), (exif::Tag::Copyright, &opts.copyright)] {
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, opts.quality.clamp(1, 100));
+    // the pictures are turned into sRGB as they are read (`cms`): the copy says so
+    let _ = image::ImageEncoder::set_icc_profile(&mut encoder, crate::cms::srgb_icc());
+    rgb.write_with_encoder(encoder).map_err(|e| e.to_string())?;
+    let mut ifd0 = if opts.camera_info { crate::exifinfo::exif_to_keep(key) } else { craft_tiff::IfdBuilder::new() };
+    for (tag, text) in [(craft_tiff::tags::ARTIST, &opts.creator), (craft_tiff::tags::COPYRIGHT, &opts.copyright)] {
         let text = text.trim();
         if !text.is_empty() {
-            fields.retain(|f| f.tag != tag);
-            fields.push(exif::Field { tag, ifd_num: exif::In::PRIMARY, value: exif::Value::Ascii(vec![text.as_bytes().to_vec()]) });
+            ifd0.set(tag, craft_tiff::Value::Ascii(text.to_string()));
         }
     }
-    fields.extend(gps_fields.iter().cloned());
-    if !fields.is_empty() {
+    if let Some(d) = &carried.notes.date {
+        set_exif_date(&mut ifd0, d);
+    }
+    if let Some(at) = gps {
+        ifd0.set_child(craft_tiff::tags::GPS_IFD, crate::geo::exif_gps_ifd(at));
+    }
+    if !ifd0.entries.is_empty() || !ifd0.children.is_empty() {
         // an original field the writer refuses must not cost the location
-        jpeg = match crate::exifinfo::jpeg_with_exif(&jpeg, &fields, None) {
-            Ok(j) => j,
-            Err(_) if gps_fields.is_empty() => jpeg,
-            Err(_) => crate::exifinfo::jpeg_with_exif(&jpeg, &gps_fields, None).map_err(|e| e.to_string())?,
+        let with = crate::filemeta::write_exif_block(&ifd0, None).and_then(|b| crate::filemeta::jpeg_with_exif(&jpeg, &b));
+        jpeg = match (with, gps) {
+            (Ok(j), _) => j,
+            (Err(_), None) => jpeg,
+            (Err(_), Some(at)) => crate::filemeta::jpeg_with_exif(&jpeg, &crate::geo::exif_with_gps(at))?,
         };
     }
+    if let Some(packet) = carried.packet(opts) {
+        // a packet too large to go in (thousands of tags) leaves the copy without it
+        if let Ok(j) = crate::xmp::jpeg_with_xmp(&jpeg, &packet) {
+            jpeg = j;
+        }
+    }
+    // a free name, never one already there; written whole or not at all (`craft-atomic`)
     let mut n = 0;
-    let (file, out) = loop {
+    loop {
         let out = if n == 0 { dir.join(format!("{stem}.jpg")) } else { dir.join(format!("{stem}-{n}.jpg")) };
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
-            Ok(f) => break (f, out),
+        match craft_atomic::write_new(&out, &jpeg) {
+            Ok(()) => return Ok(out),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
             Err(e) => return Err(e.to_string()),
         }
-    };
-    let write = || -> Result<(), String> {
-        use std::io::Write;
-        let mut f = file;
-        f.write_all(&jpeg).map_err(|e| e.to_string())?;
-        f.flush().map_err(|e| e.to_string())
-    };
-    match write() {
-        Ok(()) => Ok(out),
-        Err(e) => {
-            let _ = std::fs::remove_file(&out);
-            Err(e)
-        }
     }
+}
+
+/// Put the date the user set in a copy's EXIF, in place of the camera's: when it was taken and
+/// digitized (a year or a month alone as its first day, which EXIF needs; the XMP says how
+/// much is known), without the camera's time zone and fractions of a second, which were about
+/// the other date.
+fn set_exif_date(ifd0: &mut craft_tiff::IfdBuilder, d: &craft_metadata::DateTime) {
+    use craft_tiff::{Value, tags};
+    let exif = ifd0.children.entry(tags::EXIF_IFD).or_default();
+    for tag in [tags::OFFSET_TIME_ORIGINAL, tags::OFFSET_TIME_DIGITIZED, tags::SUBSEC_TIME_ORIGINAL, tags::SUBSEC_TIME_DIGITIZED] {
+        exif.entries.remove(&tag);
+    }
+    let text = crate::taken::exif_text(d);
+    exif.set(tags::DATE_TIME_ORIGINAL, Value::Ascii(text.clone()));
+    exif.set(tags::DATE_TIME_DIGITIZED, Value::Ascii(text));
 }
 
 #[cfg(test)]
@@ -149,12 +195,10 @@ mod tests {
         let original = dir.join("original.jpg");
         crate::exifinfo::write_demo_jpeg(&original).unwrap();
         let key = original.to_string_lossy().to_string();
-        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None };
-        let out = export_one(&key, &[], &dir, "credited", &opts, None, None).unwrap();
-        let file = std::fs::File::open(&out).unwrap();
-        let exif = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)).unwrap();
-        let text = |t| exif.get_field(t, exif::In::PRIMARY).map(|f| f.display_value().to_string());
-        let (artist, copyright, model) = (text(exif::Tag::Artist), text(exif::Tag::Copyright), text(exif::Tag::Model));
+        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false };
+        let out = export_one(&key, &[], &dir, "credited", &opts, &Carried::default(), None).unwrap();
+        let m = crate::filemeta::exif(&out).unwrap();
+        let (artist, copyright, model) = (m.artist, m.copyright, m.model);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(artist.is_some_and(|a| a.contains("Ana P")), "artist");
         assert!(copyright.is_some_and(|c| c.contains("2026")), "copyright");
@@ -181,9 +225,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.jpg"), b"keep me").unwrap();
         let key = format!("{}1", imaging::SAMPLE_PREFIX);
-        export_one(&key, &[], &dir, "a", &small(), None, None).unwrap();
-        export_one(&key, &[], &dir, "a", &small(), None, None).unwrap();
-        let unreadable = export_one("/no/such/picture.jpg", &[], &dir, "b", &small(), None, None);
+        export_one(&key, &[], &dir, "a", &small(), &Carried::default(), None).unwrap();
+        export_one(&key, &[], &dir, "a", &small(), &Carried::default(), None).unwrap();
+        let unreadable = export_one("/no/such/picture.jpg", &[], &dir, "b", &small(), &Carried::default(), None);
         let kept = std::fs::read(dir.join("a.jpg")).unwrap();
         let made = [dir.join("a-1.jpg"), dir.join("a-2.jpg")].map(|p| image::image_dimensions(p).ok());
         let b_exists = dir.join("b.jpg").exists();
@@ -202,8 +246,8 @@ mod tests {
         crate::exifinfo::write_demo_jpeg(&original).unwrap();
         let key = original.to_string_lossy().to_string();
         let at = crate::geo::LatLon { lat: 44.84, lon: -0.58 };
-        let with = export_one(&key, &[], &dir, "with", &Options { max_dim: 200, quality: 80, camera_info: true, ..Default::default() }, Some(at), None).unwrap();
-        let without = export_one(&key, &[], &dir, "without", &Options { max_dim: 200, quality: 80, ..Default::default() }, Some(at), None).unwrap();
+        let with = export_one(&key, &[], &dir, "with", &Options { max_dim: 200, quality: 80, camera_info: true, ..Default::default() }, &Carried { gps: Some(at), ..Default::default() }, None).unwrap();
+        let without = export_one(&key, &[], &dir, "without", &Options { max_dim: 200, quality: 80, ..Default::default() }, &Carried { gps: Some(at), ..Default::default() }, None).unwrap();
         let read = |p: &Path| crate::exifinfo::read(&p.to_string_lossy());
         let (with_info, without_info) = (read(&with), read(&without));
         let gps = (crate::geo::file_gps(&with.to_string_lossy()), crate::geo::file_gps(&without.to_string_lossy()));
@@ -216,5 +260,87 @@ mod tests {
         assert!(without_info.is_none_or(|i| i.camera().is_none()));
         // the location follows its own setting
         assert!(gps.0.is_some() && gps.1.is_some());
+    }
+
+    #[test]
+    fn notes_go_into_the_copys_xmp_only_when_asked() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-xmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("original.jpg");
+        crate::exifinfo::write_demo_jpeg(&original).unwrap();
+        let key = original.to_string_lossy().to_string();
+        let notes = crate::xmp::XmpNotes {
+            rating: Some(4),
+            caption: Some("Low tide".into()),
+            tags: Some(vec![vec!["Places".into(), "Brittany".into()]]),
+            people: Some(vec!["Ann".into()]),
+            ..Default::default()
+        };
+        let at = crate::geo::LatLon { lat: 47.5, lon: -3.1 };
+        let carried = Carried { gps: Some(at), notes };
+        let opts = |notes| Options { max_dim: 100, quality: 80, camera_info: true, notes, ..Default::default() };
+        let with = export_one(&key, &[], &dir, "with", &opts(true), &carried, None).unwrap();
+        let without = export_one(&key, &[], &dir, "without", &opts(false), &carried, None).unwrap();
+        let read = |p: &Path| crate::xmp::read_embedded(p).packet.and_then(|t| crate::xmp::parse(&t));
+        let (got, none) = (read(&with), read(&without));
+        let still_jpeg = image::open(&with).is_ok();
+        let exif = crate::exifinfo::read(&with.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+        let got = got.expect("XMP in the copy");
+        assert_eq!((got.rating, got.caption.as_deref()), (Some(4), Some("Low tide")));
+        assert_eq!(got.tags, Some(vec![vec!["Places".to_string(), "Brittany".to_string()]]));
+        assert_eq!(got.people, Some(vec!["Ann".to_string()]));
+        assert!(got.gps.is_some_and(|[la, lo]| (la - 47.5).abs() < 1e-6 && (lo + 3.1).abs() < 1e-6));
+        assert!(none.is_none());
+        assert!(still_jpeg);
+        // the EXIF segment is still read
+        assert!(exif.is_some_and(|i| i.camera().is_some()));
+    }
+
+    #[test]
+    fn the_date_set_replaces_the_cameras() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-date-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("original.jpg");
+        crate::exifinfo::write_demo_jpeg(&original).unwrap();
+        let key = original.to_string_lossy().to_string();
+        let camera = crate::filemeta::exif(&original).and_then(|m| m.capture_time).expect("the demo has a date");
+        let carry = |date: &str| Carried { notes: crate::xmp::XmpNotes { date: Some(crate::taken::parse(date).unwrap()), ..Default::default() }, ..Default::default() };
+        let opts = |camera_info| Options { max_dim: 100, quality: 80, camera_info, ..Default::default() };
+        let full = export_one(&key, &[], &dir, "full", &opts(true), &carry("1999-12-31T23:59:58"), None).unwrap();
+        let bare = export_one(&key, &[], &dir, "bare", &opts(false), &carry("1999-12-31T23:59:58"), None).unwrap();
+        let month = export_one(&key, &[], &dir, "month", &opts(true), &carry("1978-07"), None).unwrap();
+        let plain = export_one(&key, &[], &dir, "plain", &opts(true), &Carried::default(), None).unwrap();
+        let date = |p: &Path| crate::filemeta::exif(p).and_then(|m| m.capture_time).map(|d| d.to_iso());
+        let xmp = |p: &Path| crate::xmp::read_embedded(p).packet.and_then(|t| crate::xmp::parse(&t)).and_then(|n| n.date).map(|d| d.to_iso());
+        let got = [date(&full), date(&bare), date(&month), date(&plain), xmp(&full), xmp(&month), xmp(&plain)];
+        let model = crate::filemeta::exif(&full).and_then(|m| m.model);
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = |v: &str| Some(v.to_string());
+        // EXIF: the date set, with or without the camera's information; a month as its first day
+        assert_eq!(got[0], s("1999-12-31T23:59:58"));
+        assert_eq!(got[1], s("1999-12-31T23:59:58"));
+        assert_eq!(got[2], s("1978-07-01T00:00:00"));
+        assert_eq!(got[3], Some(camera.to_iso()), "no date set: the camera's");
+        // XMP: the date with its precision, even without the notes
+        assert_eq!(got[4], s("1999-12-31T23:59:58"));
+        assert_eq!(got[5], s("1978-07"));
+        assert_eq!(got[6], None);
+        assert!(model.is_some(), "the rest of the camera information stays");
+    }
+
+    #[test]
+    fn copies_are_tagged_srgb() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-srgb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 30, 255])).save(&src).unwrap();
+        let out = export_one(&src.to_string_lossy(), &[], &dir, "out", &small(), &Carried::default(), None).unwrap();
+        let head = crate::imaging::jpeg_head(&out.to_string_lossy()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let icc = craft_cms::Profile::parse(&head.icc.expect("an ICC profile")).unwrap();
+        assert!(icc.same_colors(craft_cms::Builtin::Srgb.profile()));
     }
 }

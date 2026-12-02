@@ -8,8 +8,7 @@
 use crate::icons;
 use crate::app::*;
 use crate::i18n::tr;
-use crate::library::fmt_date;
-use crate::library::{Flag, MAX_RATING};
+use crate::library::{Flag, MAX_RATING, ScrollMode};
 use crate::library_view::{paint_flag, paint_rating, paint_reject, paint_star};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
@@ -81,8 +80,6 @@ enum Step {
 }
 /// The height of a folder's header before it was drawn once (name line and spacing).
 const HEADER_H: f32 = 48.0;
-/// Where the height of the "Looks like" header is kept among the folder headers' heights.
-const LOOKS_LIKE_HEADER: usize = usize::MAX;
 
 /// The grid's layout, kept between frames (`App::grid_rows`).
 pub struct GridCache {
@@ -95,8 +92,8 @@ pub struct GridCache {
     /// (width, row height aimed at, `App::shape_rev`) the rows were made for.
     key: Option<(u32, u32, u64)>,
     layout: Vec<GroupRows>,
-    /// Heights of the folder headers as last drawn, by folder.
-    header_h: HashMap<usize, f32>,
+    /// Heights of the headers (folders, months, "Looks like") as last drawn.
+    header_h: HashMap<Head, f32>,
 }
 
 /// The rows of one group.
@@ -114,6 +111,9 @@ const PAD: i8 = 24;
 /// How much faster than egui's default the wheel scrolls the grid, and the drag (middle button
 /// or finger) compared with the pointer; how fast the drag's momentum dies away (per second).
 const WHEEL_GAIN: f32 = 3.0;
+/// The grid's scroll bar: wide and tall enough to grab with the mouse.
+const BAR_W: f32 = 16.0;
+const HANDLE_MIN: f32 = 72.0;
 const PAN_GAIN: f32 = 1.6;
 const PAN_FRICTION: f32 = 3.0;
 
@@ -124,7 +124,7 @@ const OPEN_LEVELS: usize = 3;
 // small widgets
 
 /// A square, frameless glyph button.
-fn icon_btn(ui: &mut egui::Ui, glyph: &str, tip: &str) -> egui::Response {
+pub(crate) fn icon_btn(ui: &mut egui::Ui, glyph: &str, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, 17, t().surface_hover);
@@ -154,7 +154,7 @@ fn pill(ui: &mut egui::Ui, label: &str, primary: bool) -> egui::Response {
 }
 
 /// A toggle chip (filters).
-fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+pub(crate) fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     chip_with_flag(ui, label, on, false)
 }
 
@@ -212,17 +212,57 @@ fn view_toggle(ui: &mut egui::Ui, tree: bool) -> Option<bool> {
 }
 
 /// One row of the sidebar.
-fn nav_row(ui: &mut egui::Ui, icon: &str, label: &str, count: Option<usize>, selected: bool) -> egui::Response {
-    nav_row_with(ui, icon, label, None, count, selected)
+pub(crate) fn nav_row(ui: &mut egui::Ui, icon: &str, label: &str, count: Option<usize>, selected: bool) -> egui::Response {
+    tip_if_cut(nav_row_sensed(ui, icon, label, None, count, selected, Sense::click()), label)
+}
+
+/// A sidebar row that can also be dragged (a person, onto another).
+pub(crate) fn nav_row_drag(ui: &mut egui::Ui, icon: &str, label: &str, count: Option<usize>, selected: bool) -> egui::Response {
+    tip_if_cut(nav_row_sensed(ui, icon, label, None, count, selected, Sense::click_and_drag()), label)
+}
+
+/// A name cut short in its row is shown whole when pointed at.
+fn tip_if_cut((resp, cut): (egui::Response, bool), label: &str) -> egui::Response {
+    if cut { resp.on_hover_text(label) } else { resp }
 }
 
 /// A row of the sidebar, with a dimmed second line under the label when `sub` is given (a
-/// folder's caption).
+/// folder's caption). No tooltip of its own: folder rows show their path.
 fn nav_row_with(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, count: Option<usize>, selected: bool) -> egui::Response {
-    let h = if sub.is_some() { 44.0 } else { 32.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    nav_row_sensed(ui, icon, label, sub, count, selected, Sense::click()).0
+}
+
+/// Most lines of a name in a sidebar row.
+const NAME_LINES: usize = 2;
+
+/// A long name in a sidebar row: broken between words where it can, on `NAME_LINES` lines at
+/// most, then cut short with "…".
+fn row_name(painter: &egui::Painter, label: &str, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), egui::FontId::proportional(13.5), color, width);
+    job.wrap.max_rows = NAME_LINES;
+    painter.layout_job(job)
+}
+
+/// The row, and whether its name was cut short. It is taller when the name needs two lines.
+fn nav_row_sensed(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, count: Option<usize>, selected: bool, sense: Sense) -> (egui::Response, bool) {
+    let color = if selected { t().accent } else { t().text };
+    let width = ui.available_width();
+    let count = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(12.0), t().text_weak));
+    // the name has the room between the icon and the count
+    let wrap = (width - 36.0 - count.as_ref().map_or(10.0, |c| c.size().x + 20.0)).max(20.0);
+    let galley = row_name(ui.painter(), label, color, wrap);
+    let cut = galley.elided;
+    let small = sub.map(|sub| {
+        // one line, cut short
+        let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), egui::FontId::proportional(11.5), t().text_weak);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(wrap);
+        ui.painter().layout_job(job)
+    });
+    let text_h = galley.size().y + small.as_ref().map_or(0.0, |s| s.size().y);
+    let least: f32 = if small.is_some() { 44.0 } else { 32.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, least.max(text_h + 10.0)), sense);
     if !ui.is_rect_visible(rect) {
-        return resp;
+        return (resp, cut);
     }
     let p = ui.painter();
     if selected {
@@ -230,41 +270,20 @@ fn nav_row_with(ui: &mut egui::Ui, icon: &str, label: &str, sub: Option<&str>, c
     } else if resp.hovered() {
         p.rect_filled(rect, 9, t().surface_hover);
     }
-    let color = if selected { t().accent } else { t().text };
     if !icon.is_empty() {
         crate::color_icons::paint(ui.ctx(), p, icon, Pos2::new(rect.left() + 18.0, rect.center().y), 15.0, color);
     }
-    let wrap = rect.width() - 80.0;
-    let galley = p.layout(label.to_string(), egui::FontId::proportional(13.5), color, wrap);
-    match sub {
-        Some(sub) => {
-            // one line each: the label, then the caption cut short
-            let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), egui::FontId::proportional(11.5), t().text_weak);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(wrap);
-            let small = p.layout_job(job);
-            let top = rect.center().y - (galley.size().y + small.size().y) / 2.0;
-            let gh = galley.size().y;
-            p.galley(Pos2::new(rect.left() + 36.0, top), galley, color);
-            p.galley(Pos2::new(rect.left() + 36.0, top + gh), small, t().text_weak);
-        }
-        None => p.galley(Pos2::new(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, color),
+    let top = rect.center().y - text_h / 2.0;
+    let name_h = galley.size().y;
+    p.galley(Pos2::new(rect.left() + 36.0, top), galley, color);
+    if let Some(small) = small {
+        p.galley(Pos2::new(rect.left() + 36.0, top + name_h), small, t().text_weak);
     }
     if let Some(n) = count {
-        p.text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            n.to_string(),
-            egui::FontId::proportional(12.0),
-            t().text_weak,
-        );
+        let at = Pos2::new(rect.right() - 10.0 - n.size().x, rect.center().y - n.size().y / 2.0);
+        p.galley(at, n, t().text_weak);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(text.to_uppercase()).size(11.0).strong().color(t().text_weak));
-    ui.add_space(2.0);
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand), cut)
 }
 
 /// A soft shade over `rect`, from `top` to `bottom` (behind the buttons drawn on a picture).
@@ -315,8 +334,12 @@ impl App {
     fn source_title(&self) -> String {
         match &self.source {
             Source::Library => tr!("nav-all"),
+            Source::Timeline => tr!("nav-timeline"),
             Source::Album(i) => self.store.albums.get(*i).map(|a| a.name.clone()).unwrap_or_default(),
             Source::Person(n) => n.clone(),
+            Source::Group(_) => tr!("people-unnamed"),
+            Source::People => tr!("nav-people"),
+            Source::Faces(g) => tr!("faces-page-title", name = crate::faces::name_of(&self.store, *g).map(str::to_string).unwrap_or_else(|| tr!("people-unnamed"))),
             Source::Picks => tr!("nav-picks"),
         }
     }
@@ -335,16 +358,38 @@ impl App {
                 let title_w = (wide * 0.2).clamp(110.0, 240.0);
                 ui.horizontal_centered(|ui| {
                     let shown = self.visible_count();
+                    let person = self.shown_person();
+                    let texts = person.as_ref().and_then(|(_, n)| n.as_deref()).map(|n| self.person_texts(n)).unwrap_or_default();
                     ui.allocate_ui_with_layout(egui::vec2(title_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add(egui::Label::new(RichText::new(self.source_title()).size(20.0).strong().color(t().text_strong)).truncate());
+                        let mut title = ui.add(egui::Label::new(RichText::new(self.source_title()).size(20.0).strong().color(t().text_strong)).truncate().sense(Sense::click()));
+                        if person.is_some() {
+                            // a double-click on a person's name changes it; the description is the tip
+                            if !texts.1.is_empty() {
+                                title = title.on_hover_text(texts.1.clone());
+                            }
+                            if title.double_clicked() {
+                                self.edit_shown_person();
+                            }
+                        }
                         let sub = if self.scanning {
                             tr!("scanning")
-                        } else {
+                        } else if self.source == Source::People {
+                            let n = self.people_count();
+                            tr!("count-people", n = n)
+                        } else if let Source::Faces(g) = self.source {
+                            let n = self.faces_of(g).len();
+                            tr!("count-faces", n = n)
+                        } else if texts.0.is_empty() {
                             tr!("count-pictures", n = shown)
+                        } else {
+                            format!("{} · {}", texts.0, tr!("count-pictures", n = shown))
                         };
                         ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(t().text_weak)).truncate());
                     });
+                    if person.is_some() && icon_btn(ui, icons::EDIT, &tr!("person-edit-hint")).clicked() {
+                        self.edit_shown_person();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         // copying from a card goes into this computer's folders
@@ -392,7 +437,7 @@ impl App {
                             (n, false) => format!("{}  {}", icons::STAR, tr!("filter-min", n = n)),
                             (n, true) => format!("{}  {}", icons::STAR, tr!("filter-min-no-rejects", n = n)),
                         };
-                        let resp = chip(ui, &label, f.min_rating > 0 || f.hide_rejects).on_hover_text(tr!("filter-hint"));
+                        let resp = chip(ui, &label, f.min_rating > 0 || f.hide_rejects || f.people != crate::app::PeopleFilter::Any).on_hover_text(tr!("filter-hint"));
                         egui::Popup::menu(&resp).show(|ui| {
                             for n in 0..=crate::library::MAX_RATING {
                                 let text = if n == 0 { tr!("filter-any-rating") } else { tr!("filter-or-more", rating = crate::library_view::rating_label(n)) };
@@ -402,11 +447,14 @@ impl App {
                             }
                             ui.separator();
                             ui.checkbox(&mut self.filter.hide_rejects, tr!("bar-hide-rejects"));
+                            self.people_filter_menu(ui);
                             if ui.button(tr!("menu-trash-rejects")).clicked() {
                                 self.ask_trash_rejects();
                                 ui.close();
                             }
                         });
+                        // the date filter: "Dates" or the range, a popup chooses it
+                        self.dates_chip(ui, wide);
                         // the tags: the tree in a popup, a click shows a tag's pictures
                         let tag_on = self.search_terms.iter().any(|s| matches!(s, SearchTerm::Tag(_)));
                         let label = if wide > 900.0 { format!("{}  {}", icons::TAG, tr!("bar-tags")) } else { icons::TAG.to_string() };
@@ -457,6 +505,12 @@ impl App {
                         self.tray_set = None;
                         self.list_pick = None;
                     }
+                    if nav_row(ui, icons::CALENDAR, &tr!("nav-timeline"), Some(self.photos.len()), self.source == Source::Timeline).on_hover_text(tr!("nav-timeline-hint")).clicked() {
+                        self.source = Source::Timeline;
+                        self.selection.clear();
+                        self.tray_set = None;
+                        self.list_pick = None;
+                    }
                     let counts = self.sidebar_counts();
                     let r = nav_row(ui, "", &tr!("nav-picks"), Some(counts.picks), self.source == Source::Picks);
                     paint_flag(ui.painter(), Pos2::new(r.rect.left() + 18.0, r.rect.center().y), 7.0, t().pick, t().pick);
@@ -469,17 +523,13 @@ impl App {
                         self.open_places();
                     }
 
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr!("nav-albums").to_uppercase()).size(11.0).strong().color(t().text_weak));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_btn(ui, icons::ADD, &tr!("dialog-new-album")).clicked() {
-                                self.dialog = Some(Dialog::NewAlbum { name: String::new() });
-                            }
-                        });
+                    let albums_open = self.section_header(ui, "albums", &tr!("nav-albums"), |app, ui| {
+                        if icon_btn(ui, icons::ADD, &tr!("dialog-new-album")).clicked() {
+                            app.dialog = Some(Dialog::NewAlbum { name: String::new() });
+                        }
                     });
                     let mut delete = None;
-                    for i in 0..self.store.albums.len() {
+                    for i in (0..self.store.albums.len()).filter(|_| albums_open) {
                         let n = counts.albums.get(i).copied().unwrap_or(0);
                         let name = self.store.albums[i].name.clone();
                         let r = nav_row(ui, icons::ALBUM, &name, Some(n), self.source == Source::Album(i));
@@ -531,26 +581,35 @@ impl App {
                         self.undoable(tr!("album-deleted", name = album.name.as_str()), Undo::Album { at: i, album });
                     }
 
-                    caption(ui, &tr!("nav-people"));
-                    let people = &counts.people;
-                    if people.is_empty() {
-                        ui.label(RichText::new(tr!("people-hint")).size(12.0).color(t().text_weak));
+                    if self.section_header(ui, "people", &tr!("nav-people"), |_, _| {}) {
+                        self.people_sidebar(ui, &counts.people);
                     }
-                    for (name, n) in people {
-                        let sel = self.source == Source::Person(name.clone());
-                        if nav_row(ui, icons::PERSON, name, Some(*n), sel).clicked() {
-                            self.source = Source::Person(name.clone());
-                            self.pick_set(TraySet::Person(name.clone()));
+
+                    let tag_nodes = self.tag_tree();
+                    if !tag_nodes.is_empty() {
+                        let manage = tr!("tags-manage");
+                        let open = self.section_header(ui, "tags", &tr!("nav-tags"), |app, ui| {
+                            if icon_btn(ui, icons::TAG, &manage).clicked() {
+                                app.open_tag_manager(None);
+                            }
+                        });
+                        if open {
+                            ui.scope(|ui| {
+                                ui.spacing_mut().indent = 10.0;
+                                for node in tag_nodes.iter() {
+                                    self.tag_row(ui, node, 0);
+                                }
+                            });
                         }
                     }
 
-                    self.folders_caption(ui);
+                    let folders_open = self.folders_caption(ui);
                     let current_folder = match &self.list_pick {
                         Some(TraySet::Folder(fi)) if self.selection.is_empty() => Some(*fi),
                         _ => self.selection.iter().next().map(|&id| self.photos[id].folder),
                     };
                     let tree = self.store.folder_view == "tree";
-                    if tree {
+                    if tree && folders_open {
                         ui.scope(|ui| {
                             // a narrow step per level: names stay on one line in a narrow sidebar
                             ui.spacing_mut().indent = 10.0;
@@ -559,7 +618,7 @@ impl App {
                             }
                         });
                     }
-                    for (year, fis) in counts.by_year.iter().filter(|_| !tree) {
+                    for (year, fis) in counts.by_year.iter().filter(|_| !tree && folders_open) {
                         let year = *year;
                         egui::CollapsingHeader::new(RichText::new(year.to_string()).size(13.0).strong().color(t().text))
                             .id_salt(("year", year))
@@ -583,20 +642,88 @@ impl App {
             });
     }
 
-    /// The Folders heading, with the choice of how they are listed: by year or as on disk.
-    fn folders_caption(&mut self, ui: &mut egui::Ui) {
+    /// The heading of a sidebar section: a triangle and the name, a click on either folds the
+    /// section away (remembered in `Store.closed_sections`), `extra` is drawn at the right.
+    /// Returns whether the section is open.
+    fn section_header(&mut self, ui: &mut egui::Ui, key: &str, title: &str, extra: impl FnOnce(&mut App, &mut egui::Ui)) -> bool {
+        let open = !self.store.closed_sections.iter().any(|k| k == key);
         ui.add_space(14.0);
+        let mut toggled = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!("nav-folders").to_uppercase()).size(11.0).strong().color(t().text_weak));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let tree = self.store.folder_view == "tree";
-                if let Some(tree) = view_toggle(ui, tree) {
-                    self.store.folder_view = if tree { "tree" } else { "years" }.into();
-                    self.dirty = true;
-                }
-            });
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), Sense::click());
+            let c = rect.center();
+            let pts = if open {
+                vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(4.0, -2.0), c + egui::vec2(0.0, 3.0)]
+            } else {
+                vec![c + egui::vec2(-2.0, -4.0), c + egui::vec2(3.0, 0.0), c + egui::vec2(-2.0, 4.0)]
+            };
+            ui.painter().add(egui::Shape::convex_polygon(pts, t().text_weak, Stroke::NONE));
+            let label = ui.add(egui::Label::new(RichText::new(title.to_uppercase()).size(11.0).strong().color(t().text_weak)).sense(Sense::click()));
+            if resp.clicked() || label.clicked() {
+                toggled = true;
+            }
+            if resp.hovered() || label.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| extra(self, ui));
         });
         ui.add_space(2.0);
+        if toggled {
+            if open {
+                self.store.closed_sections.push(key.to_string());
+            } else {
+                self.store.closed_sections.retain(|k| k != key);
+            }
+            self.dirty = true;
+        }
+        open && !toggled
+    }
+
+    /// The Folders heading, with the choice of how they are listed: by year or as on disk.
+    /// Returns whether the section is open.
+    fn folders_caption(&mut self, ui: &mut egui::Ui) -> bool {
+        self.section_header(ui, "folders", &tr!("nav-folders"), |app, ui| {
+            let tree = app.store.folder_view == "tree";
+            if let Some(tree) = view_toggle(ui, tree) {
+                app.store.folder_view = if tree { "tree" } else { "years" }.into();
+                app.dirty = true;
+            }
+        })
+    }
+
+    /// A tag of the sidebar's tag tree and, when it is open, the tags under it. A click shows
+    /// the pictures with that tag (and those of the tags under it), a second one lets go.
+    fn tag_row(&mut self, ui: &mut egui::Ui, node: &crate::tags::Node, depth: usize) {
+        let key = crate::tags::key(&node.name);
+        let is_current = self.search_terms.iter().any(|s| matches!(s, SearchTerm::Tag(t) if crate::tags::key(t) == key));
+        let draw = |app: &mut App, ui: &mut egui::Ui| {
+            let r = nav_row(ui, icons::TAG, &node.name, Some(node.total), is_current);
+            if r.clicked() {
+                app.search_terms.retain(|s| !matches!(s, SearchTerm::Tag(_)));
+                if !is_current {
+                    app.search_terms.push(SearchTerm::Tag(node.name.clone()));
+                    app.source = Source::Library;
+                    app.selection.clear();
+                    app.tray_set = None;
+                    app.list_pick = None;
+                }
+            }
+        };
+        if node.children.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space((16.0 - ui.spacing().item_spacing.x).max(0.0));
+                draw(self, ui);
+            });
+            return;
+        }
+        let id = ui.make_persistent_id(("tag-tree", &key));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < OPEN_LEVELS)
+            .show_header(ui, |ui| draw(self, ui))
+            .body(|ui| {
+                for child in &node.children {
+                    self.tag_row(ui, child, depth + 1);
+                }
+            });
     }
 
     /// A folder of the tree and, when it is open, the folders in it (the first `OPEN_LEVELS`
@@ -832,8 +959,52 @@ impl App {
         }
     }
 
+    /// The scroll bar's Speed mode: a handle that rests in the middle of the track at the right
+    /// edge; how far it is dragged up or down sets how fast the grid scrolls (`grid_rate`, used
+    /// by the scroll area on the next frame), and it springs back when let go.
+    fn speed_handle(&mut self, ui: &mut egui::Ui, panel: Rect) {
+        let track = Rect::from_min_max(Pos2::new(panel.right() - BAR_W, panel.top()), panel.max);
+        let half = (track.height() / 2.0 - HANDLE_MIN / 2.0).max(1.0);
+        let r = ui.interact(track, egui::Id::new("grid_speed_handle"), Sense::drag());
+        if r.dragged()
+            && let Some(p) = ui.ctx().pointer_latest_pos()
+        {
+            self.grid_handle = (p.y - track.center().y).clamp(-half, half);
+        } else {
+            self.grid_handle = 0.0;
+        }
+        // squared, so that small drags are fine and the far end is fast
+        let x = self.grid_handle / half;
+        self.grid_rate = -x.signum() * x * x * track.height() * 5.0;
+        let hovered = r.hovered() || r.dragged();
+        let handle = Rect::from_center_size(Pos2::new(track.center().x, track.center().y + self.grid_handle), egui::vec2(BAR_W, HANDLE_MIN));
+        let p = ui.painter();
+        p.rect_filled(track, 0, t().accent.gamma_multiply(if hovered { 0.12 } else { 0.06 }));
+        let mid = track.center();
+        p.line_segment([Pos2::new(mid.x, track.top() + 4.0), Pos2::new(mid.x, track.bottom() - 4.0)], Stroke::new(1.0, t().accent.gamma_multiply(0.3)));
+        p.rect_filled(handle.shrink2(egui::vec2(2.0, 0.0)), 5, t().accent.gamma_multiply(if hovered { 0.9 } else { 0.65 }));
+        for dy in [-4.0, 0.0, 4.0] {
+            let y = handle.center().y + dy;
+            p.line_segment([Pos2::new(handle.center().x - 3.0, y), Pos2::new(handle.center().x + 3.0, y)], Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.8)));
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if r.dragged() || self.grid_rate != 0.0 {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn grid(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t().lightbox_bg)).show(ui, |ui| {
+            if self.source == Source::People {
+                self.people_page(ui);
+                return;
+            }
+            if let Source::Faces(g) = self.source {
+                self.faces_page(ui, g);
+                return;
+            }
             let groups = self.groups();
             if groups.iter().all(|(_, v)| v.is_empty()) {
                 self.empty_state(ui);
@@ -846,8 +1017,33 @@ impl App {
             let mut background_click = false;
             let mut flat: Rc<Vec<usize>> = Rc::new(vec![]);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).wheel_scroll_multiplier(egui::vec2(1.0, WHEEL_GAIN)).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin { left: PAD, right: PAD, top: 8, bottom: 16 }).show(ui, |ui| {
+            let panel = ui.max_rect();
+            let speed = self.store.scroll_mode == ScrollMode::Speed;
+            {
+                let sc = &mut ui.spacing_mut().scroll;
+                *sc = egui::style::ScrollStyle::solid();
+                sc.bar_width = BAR_W;
+                sc.handle_min_length = HANDLE_MIN;
+            }
+            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).wheel_scroll_multiplier(egui::vec2(1.0, WHEEL_GAIN));
+            if speed {
+                area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            }
+            // the date scrubber: in the Timeline and the library's folders, when there are dates
+            let scrubbing = matches!(self.source, Source::Library | Source::Timeline) && groups.iter().filter(|(h, _)| h.folder().is_some() || h.is_date()).nth(1).is_some();
+            if let Some(y) = self.scrub.scroll_to.take() {
+                area = area.vertical_scroll_offset(y);
+            }
+            // hidden, only its button keeps a narrow column of its own
+            let shown = scrubbing && !self.store.scrubber_hidden;
+            let right = if shown { PAD + crate::timeline::SCRUB_W as i8 } else if scrubbing { PAD + crate::timeline::TOGGLE_W as i8 } else { PAD };
+            let out = area.show(ui, |ui| {
+                if speed && self.grid_rate != 0.0 {
+                    let dt = ui.input(|i| i.stable_dt).min(0.1);
+                    ui.scroll_with_delta(egui::vec2(0.0, self.grid_rate * dt));
+                    ui.ctx().request_repaint();
+                }
+                egui::Frame::new().inner_margin(egui::Margin { left: PAD, right, top: 8, bottom: 16 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
                     let width = ui.available_width();
                     // the background, under the pictures (they are added later and win the
@@ -896,16 +1092,38 @@ impl App {
                     // reached with the keys: scrolled only as far as needed to be in view
                     let reveal = self.reveal.take();
                     let to_folder = self.scroll_to_folder.take();
+                    // the folders' order changed (dates taken arrived): the folder that was at
+                    // the top stays there
+                    let order_rev = self.folder_order_rev.get();
+                    let keep = self.grid_anchor.filter(|a| a.2 != order_rev && self.source == Source::Library);
+                    let mut anchor: Option<(usize, f32, u64)> = None;
+                    let dates = self.folder_dates();
+                    let mut marks = Vec::with_capacity(groups.len());
                     for (gi, (folder, ids)) in groups.iter().enumerate() {
                         let Some(rows) = cache.layout.get(gi) else { break };
                         let (left, top) = (ui.cursor().left(), ui.cursor().top());
                         // a header not drawn yet is taken to be one line high
                         let head = match folder {
-                            Head::Folder(fi) => cache.header_h.get(fi).copied().unwrap_or(HEADER_H) + GAP,
-                            Head::LooksLike => cache.header_h.get(&LOOKS_LIKE_HEADER).copied().unwrap_or(HEADER_H) + GAP,
                             Head::Plain => 0.0,
+                            h => cache.header_h.get(h).copied().unwrap_or(HEADER_H) + GAP,
                         };
                         let total = head + rows.height + 14.0;
+                        marks.push((self.head_month(*folder, &dates), top - origin.y, total));
+                        if let Some(fi) = folder.folder() {
+                            if anchor.is_none() && top + total >= clip.top() {
+                                anchor = Some((fi, clip.top() - top, order_rev));
+                            }
+                            if let Some((kf, above, _)) = keep
+                                && kf == fi
+                                && to_folder.is_none()
+                            {
+                                let moved = top - (clip.top() - above);
+                                if moved.abs() > 0.5 {
+                                    ui.scroll_with_delta(egui::vec2(0.0, -moved));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                        }
                         if folder.folder().is_some() && to_folder == folder.folder() {
                             ui.scroll_to_rect(Rect::from_min_size(Pos2::new(left, top), egui::vec2(width, head.max(1.0))), Some(egui::Align::TOP));
                         }
@@ -927,13 +1145,18 @@ impl App {
                         }
                         match folder {
                             Head::Folder(fi) => {
-                                let h = cache.header_h.get(fi).copied().unwrap_or(HEADER_H);
+                                let h = cache.header_h.get(folder).copied().unwrap_or(HEADER_H);
                                 let r = self.group_header(ui, *fi, ids, h);
-                                cache.header_h.insert(*fi, r.rect.height());
+                                cache.header_h.insert(*folder, r.rect.height());
                             }
                             Head::LooksLike => {
                                 let r = self.looks_like_header(ui, ids);
-                                cache.header_h.insert(LOOKS_LIKE_HEADER, r.rect.height());
+                                cache.header_h.insert(*folder, r.rect.height());
+                            }
+                            Head::Month { .. } | Head::YearOnly(_) | Head::Undated => {
+                                let h = cache.header_h.get(folder).copied().unwrap_or(HEADER_H);
+                                let r = self.month_header(ui, *folder, ids, h);
+                                cache.header_h.insert(*folder, r.rect.height());
                             }
                             Head::Plain => {}
                         }
@@ -995,7 +1218,14 @@ impl App {
                         let drawn = if last < n { rows.tops[last] } else { rows.height };
                         ui.add_space(rows.height - drawn + 14.0);
                     }
+                    // when the grid was just moved to keep a folder in place, that folder is
+                    // the one at the top (the move shows at the next frame)
+                    self.grid_anchor = match keep {
+                        Some((fi, above, _)) if groups.iter().any(|(h, _)| h.folder() == Some(fi)) => Some((fi, above, order_rev)),
+                        _ => anchor,
+                    };
                     self.grid_cache = Some(cache);
+                    self.scrub.marks = marks;
                     if let (Some(b), Some(area)) = (self.box_select.as_ref(), boxed) {
                         self.selection = b.base.iter().chain(b.inside.iter()).copied().collect();
                         self.tray_set = None;
@@ -1005,6 +1235,17 @@ impl App {
                     }
                 });
             });
+            if speed {
+                self.speed_handle(ui, panel);
+            }
+            if scrubbing {
+                let top = self.scrubber_toggle(ui, Pos2::new(panel.right() - BAR_W - 2.0, panel.top() + 6.0));
+                if shown {
+                    let strip = Rect::from_min_max(Pos2::new(panel.right() - BAR_W - crate::timeline::SCRUB_W, top), Pos2::new(panel.right() - BAR_W - 2.0, panel.bottom() - 8.0));
+                    // the marks are measured from the top of the frame inside the scroll area
+                    self.scrubber(ui, strip, out.content_size.y, out.state.offset().y - 8.0, out.inner_rect.height());
+                }
+            }
 
             if let Some((id, m)) = clicked {
                 if m.shift {
@@ -1059,12 +1300,12 @@ impl App {
             } else {
                 match self.source {
                     Source::Album(_) => (icons::ALBUM, tr!("empty-album")),
-                    Source::Person(_) => (icons::PERSON, tr!("empty-person")),
+                    Source::Person(_) | Source::Group(_) | Source::People | Source::Faces(_) => (icons::PERSON, tr!("empty-person")),
                     Source::Picks => (icons::FLAG, tr!("empty-picks")),
                     Source::Library if !self.store.roots.is_empty() => {
                         (icons::FOLDER, tr!("empty-unreachable"))
                     }
-                    Source::Library => (icons::PHOTOS, tr!("empty-library")),
+                    Source::Library | Source::Timeline => (icons::PHOTOS, tr!("empty-library")),
                 }
             };
             let unreachable = matches!(self.source, Source::Library) && !self.store.roots.is_empty() && self.photos.is_empty() && !self.scanning;
@@ -1117,9 +1358,9 @@ impl App {
         back.context_menu(|ui| self.folder_menu(ui, fi));
         let inner = ui.vertical(|ui| {
             ui.add_space(10.0);
+            let info = format!("{}  ·  {}", self.folder_date_text(fi), ids.len());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&f.name).size(19.0).strong().color(t().text_strong));
-                ui.label(RichText::new(format!("{}  ·  {}", fmt_date(f.date), ids.len())).size(12.5).color(t().text_weak));
+                // from the right: the buttons take their room first, a long name what is left
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_btn(ui, icons::PLAY, &tr!("folder-play-hint")).clicked() {
                         self.start_slideshow(ids.to_vec(), ids[0]);
@@ -1130,6 +1371,16 @@ impl App {
                     if icon_btn(ui, icons::MAP, &tr!("folder-map-hint")).clicked() {
                         self.show_set_on_map(f.name.clone(), ids);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let info_w = ui.painter().layout_no_wrap(info.clone(), egui::FontId::proportional(12.5), t().text_weak).size().x;
+                        let room = (ui.available_width() - info_w - ui.spacing().item_spacing.x).max(0.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            // cut short on one line; pointed at, it is shown whole
+                            ui.add(egui::Label::new(RichText::new(&f.name).size(19.0).strong().color(t().text_strong)).truncate());
+                        });
+                        ui.label(RichText::new(info).size(12.5).color(t().text_weak));
+                    });
                 });
             });
             if let Some(c) = &cap {

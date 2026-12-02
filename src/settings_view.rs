@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::i18n::{self, tr};
 use crate::icons;
-use crate::library::{BarStyle, Cache, fmt_bytes};
+use crate::library::{BarStyle, Cache, ScrollMode, fmt_bytes};
 use crate::theme::{Mode, t};
 use eframe::egui::{self, RichText};
 
@@ -188,6 +188,12 @@ impl App {
         changed |= ui.radio_value(b, BarStyle::Tray, tr!("settings-bar-tray")).changed();
         note(ui, &tr!("settings-bar-note"));
 
+        group(ui, &tr!("settings-scroll"));
+        let m = &mut self.store.scroll_mode;
+        changed |= ui.radio_value(m, ScrollMode::Position, tr!("settings-scroll-position")).changed();
+        changed |= ui.radio_value(m, ScrollMode::Speed, tr!("settings-scroll-speed")).changed();
+        note(ui, &tr!("settings-scroll-note"));
+
         group(ui, &tr!("settings-thumb-size"));
         changed |= ui.add(egui::Slider::new(&mut self.store.thumb_size, 64.0..=256.0).show_value(false)).changed();
 
@@ -246,6 +252,14 @@ impl App {
             self.dirty = true;
         }
         ui.add_space(14.0);
+        group(ui, &tr!("settings-timeline-order"));
+        let before = self.store.timeline_oldest_first;
+        ui.radio_value(&mut self.store.timeline_oldest_first, false, tr!("timeline-newest-first"));
+        ui.radio_value(&mut self.store.timeline_oldest_first, true, tr!("timeline-oldest-first"));
+        if self.store.timeline_oldest_first != before {
+            self.dirty = true;
+        }
+        ui.add_space(14.0);
         group(ui, &tr!("settings-excluded-title"));
         note(ui, &tr!("settings-excluded-intro"));
         ui.add_space(6.0);
@@ -271,6 +285,13 @@ impl App {
         if ui.add_enabled(!self.store.roots.is_empty(), egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::ADD, tr!("settings-excluded-add")), 13.5))).clicked() {
             self.add_excluded_folder();
         }
+        ui.add_space(14.0);
+        group(ui, &tr!("settings-xmp-title"));
+        note(ui, &tr!("settings-xmp-intro"));
+        ui.add_space(4.0);
+        if ui.checkbox(&mut self.store.xmp_embedded, tr!("settings-xmp-embedded")).on_hover_text(tr!("settings-xmp-embedded-hint")).changed() {
+            self.dirty = true;
+        }
     }
 
     fn settings_editing(&mut self, ui: &mut egui::Ui) {
@@ -288,6 +309,7 @@ impl App {
     fn settings_slideshow(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.store.slideshow;
         let mut changed = false;
+        let mut pick_music = false;
         group(ui, &tr!("settings-timing"));
         ui.horizontal(|ui| {
             changed |= ui.checkbox(&mut s.auto_advance, tr!("settings-next-after")).changed();
@@ -322,7 +344,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(format!("{} {name}", icons::MUSIC)).on_hover_text(&path);
                     if ui.button(tr!("settings-music-another")).clicked() {
-                        changed |= crate::slideshow_view::pick_music(s);
+                        pick_music = true;
                     }
                     if ui.button(tr!("button-remove")).clicked() {
                         s.music = None;
@@ -333,7 +355,7 @@ impl App {
             }
             None => {
                 if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::MUSIC, tr!("settings-music-choose")), 13.5))).clicked() {
-                    changed |= crate::slideshow_view::pick_music(s);
+                    pick_music = true;
                 }
             }
         }
@@ -341,6 +363,9 @@ impl App {
         note(ui, &tr!("settings-movies-note"));
         if changed {
             self.dirty = true;
+        }
+        if pick_music {
+            self.ask_file(crate::slideshow_view::music_dialog(), crate::file_dialogs::FileJob::Music(crate::file_dialogs::MusicFor::Saved));
         }
     }
 
@@ -361,6 +386,10 @@ impl App {
         changed |= ui
             .checkbox(&mut self.store.export_exif, tr!("settings-export-exif"))
             .on_hover_text(tr!("settings-export-exif-hint"))
+            .changed();
+        changed |= ui
+            .checkbox(&mut self.store.export_notes, tr!("settings-export-notes"))
+            .on_hover_text(tr!("settings-export-notes-hint"))
             .changed();
         ui.add_space(6.0);
         egui::Grid::new("settings_credit").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -407,10 +436,8 @@ impl App {
         let custom = crate::library::library_folder().is_some();
         ui.horizontal(|ui| {
             // not while the library must not be saved (it could not be read, or a screenshot)
-            if ui.add_enabled(self.persist, egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::FOLDER, tr!("settings-library-change")), 13.5))).on_hover_text(tr!("settings-library-change-hint")).clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_title(tr!("choose-folder-dialog")).pick_folder()
-            {
-                self.relocate_library(Some(dir));
+            if ui.add_enabled(self.persist, egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::FOLDER, tr!("settings-library-change")), 13.5))).on_hover_text(tr!("settings-library-change-hint")).clicked() {
+                self.ask_file(craft_dialogs::FileDialog::folder().title(tr!("choose-folder-dialog")), crate::file_dialogs::FileJob::LibraryLocation);
             }
             // also when the chosen folder can't be reached (then this library is not saved): the
             // way back to the library in the app's data folder
@@ -430,7 +457,7 @@ impl App {
 
     /// Save the library in `folder` from now on (None: the app's data folder). When a library is
     /// there already, ask whether to open it instead (`Dialog::LibraryThere`).
-    fn relocate_library(&mut self, folder: Option<std::path::PathBuf>) {
+    pub(crate) fn relocate_library(&mut self, folder: Option<std::path::PathBuf>) {
         match self.lib.relocate(&mut self.store, folder.clone()) {
             Ok(crate::library::Relocated::Moved(path)) => {
                 self.dirty = false;
@@ -554,7 +581,7 @@ impl App {
             }
         }
         let downloading = |id: &str, tasks: &[RunningTask]| tasks.iter().any(|t| t.label == download_label(id));
-        let (mut download, mut remove) = (None, None);
+        let (mut download, mut remove, mut turn_faces_on, mut delete_faces) = (None, None, false, false);
         // smart search: one network, picked from the list (Multilingual unless another is chosen)
         let search: Vec<&crate::analysis::PackState> = self.packs.iter().filter(|p| p.pack.search.is_some()).collect();
         let chosen = crate::smart_search::chosen(&self.store.search_pack).map(|p| p.id.clone()).unwrap_or_default();
@@ -606,8 +633,81 @@ impl App {
             }
             ui.add_space(6.0);
         }
-        // other packs (none yet besides search; faces will come)
-        for p in self.packs.iter().filter(|p| p.pack.search.is_none()) {
+        // faces: asked once, changed here; the Faces pack gives the vectors that group them
+        if let Some(p) = self.packs.iter().find(|p| p.pack.faces.is_some()) {
+            let pack = &p.pack;
+            let mut on = self.store.faces_enabled == Some(true);
+            if ui.checkbox(&mut on, RichText::new(tr!("settings-faces-enable")).strong()).on_hover_text(tr!("settings-faces-enable-hint")).changed() {
+                if on {
+                    turn_faces_on = true;
+                } else {
+                    self.store.faces_enabled = Some(false);
+                    self.dirty = true;
+                    self.smart.recheck();
+                }
+            }
+            note(ui, &tr!("settings-faces-privacy"));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&pack.title).strong());
+                ui.label(RichText::new(tr!("settings-ai-pack-size", size = fmt_bytes(pack.bytes()), licence = pack.licence.as_str())).size(12.0).weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if p.installed {
+                        if ui.button(tr!("settings-ai-remove")).on_hover_text(tr!("settings-ai-remove-hint")).clicked() {
+                            remove = Some(pack.id.clone());
+                        }
+                        ui.label(RichText::new(format!("{} {}", icons::CHECK, tr!("settings-ai-downloaded"))).size(12.0).color(t().good));
+                    } else if downloading(&pack.id, &self.tasks) {
+                        ui.spinner();
+                        ui.label(RichText::new(tr!("settings-ai-downloading")).size(12.0).weak());
+                    } else if ui.add_enabled(crate::ai::runtime::available(), egui::Button::new(tr!("settings-ai-download"))).clicked() {
+                        download = Some(pack.id.clone());
+                    }
+                });
+            });
+            if !pack.about.is_empty() {
+                note(ui, &pack.about);
+            }
+            if on && !p.installed {
+                note(ui, &tr!("settings-faces-without-pack"));
+            }
+            if on {
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr!("settings-faces-excluded")).strong());
+                if self.store.faces_excluded.is_empty() {
+                    note(ui, &tr!("settings-faces-excluded-none"));
+                }
+                let mut look_again = None;
+                for (i, e) in self.store.faces_excluded.iter().enumerate() {
+                    // a picture, or a folder (with everything under it)
+                    let icon = if self.key_index.contains_key(e) { icons::PHOTOS } else { icons::FOLDER };
+                    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(tr!("button-remove")).on_hover_text(tr!("settings-faces-excluded-remove-hint")).clicked() {
+                            look_again = Some(i);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(format!("{icon} {e}")).truncate()).on_hover_text(e.as_str());
+                        });
+                    });
+                }
+                if let Some(i) = look_again.filter(|&i| i < self.store.faces_excluded.len()) {
+                    self.store.faces_excluded.remove(i);
+                    self.dirty = true;
+                }
+                ui.add_space(4.0);
+            }
+            if ui.button(tr!("settings-faces-delete")).on_hover_text(tr!("settings-faces-delete-hint")).clicked() {
+                delete_faces = true;
+            }
+            if let Some(index) = self.face_groups.index.as_ref().filter(|_| on) {
+                let (found, grouped) = index.counts();
+                let groups = index.groups.iter().filter(|g| g.faces.len() >= crate::faces::MIN_GROUP).count();
+                note(ui, &tr!("settings-faces-count", faces = fmt_count(found), grouped = fmt_count(grouped), groups = fmt_count(groups)));
+            }
+            ui.add_space(6.0);
+        }
+        // other packs (none yet besides search and faces)
+        for p in self.packs.iter().filter(|p| p.pack.search.is_none() && p.pack.faces.is_none()) {
             let pack = &p.pack;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&pack.title).strong());
@@ -630,6 +730,12 @@ impl App {
                 note(ui, &pack.about);
             }
             ui.add_space(6.0);
+        }
+        if delete_faces {
+            self.dialog = Some(crate::app::Dialog::DeleteFaces);
+        }
+        if turn_faces_on {
+            self.turn_faces_on();
         }
         if let Some(id) = download {
             self.download_pack(&id);
@@ -656,6 +762,11 @@ impl App {
         if ui.checkbox(&mut self.store.analysis_paused, tr!("settings-ai-pause")).changed() {
             self.dirty = true;
         }
+    }
+
+    /// A pack's download is running.
+    pub fn downloading_pack(&self, id: &str) -> bool {
+        self.tasks.iter().any(|t| t.label == download_label(id))
     }
 
     /// Download a pack of networks, as a task in the status bar.

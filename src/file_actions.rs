@@ -4,16 +4,12 @@
 //! folder's context menu (sidebar row and grid header) and the dialogs these open.
 
 use crate::app::*;
+use crate::files::name_of;
 use crate::i18n::tr;
 use crate::icons;
 use crate::library_view::{open_with_system, reveal_in_file_manager};
 use eframe::egui::{self, RichText};
 use std::path::Path;
-
-/// The last part of a path (file or folder name).
-fn name_of(path: &str) -> String {
-    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
-}
 
 /// "Renamed a to b." / "Moved 3 pictures to Trip."
 fn moved_text(done: &[(String, String)], renamed: bool) -> String {
@@ -137,6 +133,10 @@ impl App {
                 self.show_set_on_map(f.name.clone(), &ids);
                 ui.close();
             }
+            if !self.using_samples && ui.button(tr!("ctx-geotag")).on_hover_text(tr!("ctx-geotag-hint")).clicked() {
+                self.ask_geotag(&ids);
+                ui.close();
+            }
             self.album_menu(ui, format!("{} {}", icons::ALBUM, tr!("ctx-add-to-album")), &ids);
             if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::EXPORT, tr!("ctx-export")), 13.5))).clicked() {
                 self.open_export(ids.clone());
@@ -173,6 +173,7 @@ impl App {
             self.toast(tr!("notice-copied-path", n = 1));
             ui.close();
         }
+        self.no_faces_menu(ui, std::slice::from_ref(&f.path));
         if ui.button(format!("{} {}", icons::REFRESH, tr!("folder-refresh"))).on_hover_text(tr!("folder-refresh-hint")).clicked() {
             self.refresh_thumbs(&ids);
             self.toast(tr!("folder-refreshing", name = f.name.as_str()));
@@ -279,6 +280,11 @@ impl App {
             if let Some(n) = new_path(&f.path) {
                 f.name = name_of(&n);
                 f.path = n;
+            }
+        }
+        for key in &mut self.file_export_keys {
+            if let Some(n) = new_path(key) {
+                *key = n;
             }
         }
         self.list_rev += 1;
@@ -449,23 +455,29 @@ impl App {
         let mut close = false;
         ui.horizontal(|ui| {
             if ui.button(tr!("move-other")).clicked() {
-                let start = self.store.roots.first().cloned().unwrap_or_default();
-                if let Some(dir) = rfd::FileDialog::new().set_title(tr!("choose-folder-dialog")).set_directory(start).pick_folder() {
-                    chosen = Some(dir.to_string_lossy().into_owned());
+                let mut dialog = craft_dialogs::FileDialog::folder().title(tr!("choose-folder-dialog"));
+                if let Some(start) = self.store.roots.first() {
+                    dialog = dialog.directory(start);
                 }
+                self.ask_file(dialog, crate::file_dialogs::FileJob::MoveTo);
             }
             if ui.button(tr!("button-cancel")).clicked() {
                 close = true;
             }
         });
         if let Some(dir) = chosen {
-            let pairs = crate::commands::library_folder(&self.store, &dir)
-                .and_then(|()| sources.iter().map(|s| crate::files::moved_into(s, &dir).map(|to| (s.clone(), to))).collect::<Result<Vec<_>, _>>());
-            match pairs.and_then(|pairs| self.move_files(pairs, false)) {
+            match self.move_into(&sources, &dir) {
                 Ok(()) => close = true,
                 Err(e) => *error = e,
             }
         }
         close
+    }
+
+    /// Move these files or folders into `dir`, a folder of the library.
+    pub(crate) fn move_into(&mut self, sources: &[String], dir: &str) -> Result<(), String> {
+        let pairs = crate::commands::library_folder(&self.store, dir)
+            .and_then(|()| sources.iter().map(|s| crate::files::moved_into(s, dir).map(|to| (s.clone(), to))).collect::<Result<Vec<_>, _>>())?;
+        self.move_files(pairs, false)
     }
 }

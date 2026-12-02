@@ -333,6 +333,40 @@ impl Library for ImmichLibrary {
         self.local.propose_tags(pack, asked, examples, targets);
     }
 
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: std::collections::HashMap<String, (crate::xmp_sync::Stamp, Option<crate::xmp_sync::Stamp>)>, stop: Arc<AtomicBool>) {
+        // a server's pictures have no sidecar files on this computer
+        if self.server.is_none() {
+            self.local.index_xmp(files, seen, stop);
+        }
+    }
+
+    fn write_xmp(&self, task: Task, jobs: Vec<(String, crate::xmp::XmpNotes)>, embedded_ok: bool) {
+        if self.server.is_some() {
+            return self.not_here(task);
+        }
+        self.local.write_xmp(task, jobs, embedded_ok);
+    }
+
+    fn use_faces(&self, on: bool) {
+        self.local.use_faces(on);
+    }
+
+    fn exclude_from_faces(&self, excluded: Vec<String>) {
+        self.local.exclude_from_faces(excluded);
+    }
+
+    fn delete_face_data(&self) -> Result<(), String> {
+        self.local.delete_face_data()
+    }
+
+    fn group_faces(&self, decided: crate::faces::Decided, named: std::collections::HashSet<u32>) {
+        self.local.group_faces(decided, named);
+    }
+
+    fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>) {
+        self.local.read_geotag(asked, gpx, photos);
+    }
+
     fn remote_status(&self) -> Option<Status> {
         self.server.as_ref().map(|s| s.engine.status())
     }

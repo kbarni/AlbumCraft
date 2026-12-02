@@ -19,6 +19,7 @@ onnx = ["dep:ort"]
 onnx-dynamic = ["onnx", "ort?/load-dynamic"]
 
 [dependencies]
+craft-atomic.workspace = true
 dirs.workspace = true
 image.workspace = true
 serde.workspace = true
@@ -33,3 +34,7 @@ tokenizers = { version = "0.22", default-features = false, features = ["fancy-re
 # building (none exist for Windows with the GNU toolchain: the feature does nothing there).
 [target.'cfg(not(all(windows, target_env = "gnu")))'.dependencies]
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+
+[dev-dependencies]
+# the real-picture check reads the PNG pictures written by networks/reference_faces.py
+image = { workspace = true, features = ["png"] }

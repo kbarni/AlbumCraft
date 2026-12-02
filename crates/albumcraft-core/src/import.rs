@@ -6,6 +6,7 @@
 //! Each copy is written to a temporary file first and renamed when complete, so a full disk or
 //! a pulled card leaves no half-written picture behind.
 
+use crate::files::name_of;
 use crate::library::{self, ScannedFolder};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -47,16 +48,12 @@ fn candidates(folders: Vec<ScannedFolder>) -> Vec<Candidate> {
         .flat_map(|(_, files)| files)
         .map(|(path, modified, bytes)| {
             let taken = date_taken(&path).unwrap_or(modified);
-            let name = file_name(&path);
+            let name = name_of(&path);
             Candidate { path, name, taken, bytes, duplicate: false }
         })
         .collect();
     out.sort_by(|a, b| a.taken.cmp(&b.taken).then_with(|| a.name.cmp(&b.name)));
     out
-}
-
-fn file_name(path: &str) -> String {
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 /// The EXIF "taken" time as Unix seconds (it is recorded in the camera's local time).
@@ -66,18 +63,15 @@ pub(crate) fn date_taken(path: &str) -> Option<i64> {
     }
     // JPEG: from the header only; other files (TIFF, raw): the EXIF reader
     match crate::imaging::jpeg_head(path) {
-        Some(head) => exif_date_of(&head.exif()?),
-        None => parse_exif_date(&crate::exifinfo::read(path)?.date_taken?),
+        Some(head) => taken_of(&head.metadata()?),
+        None => taken_of(&crate::filemeta::exif(Path::new(path))?),
     }
 }
 
-/// The "taken" time of an EXIF block, as Unix seconds.
-pub(crate) fn exif_date_of(exif: &exif::Exif) -> Option<i64> {
-    let field = exif.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)?;
-    match &field.value {
-        exif::Value::Ascii(v) => parse_exif_date(&String::from_utf8_lossy(v.first()?)),
-        _ => None,
-    }
+/// The "taken" time of read EXIF, as Unix seconds (`craft-metadata`'s capture time: the
+/// original's date, else the digitized one, else the file's).
+pub(crate) fn taken_of(m: &craft_metadata::Metadata) -> Option<i64> {
+    crate::filemeta::local_seconds(m.capture_time.as_ref().filter(|d| d.is_full())?)
 }
 
 /// An EXIF date ("2006:08:18 10:34:25", the camera's local time) as Unix seconds.
@@ -234,7 +228,7 @@ impl Report {
         if !self.failed.is_empty() {
             s += &format!("\n\n{} could not be copied:", self.failed.len());
             for (f, why) in self.failed.iter().take(8) {
-                s += &format!("\n{}: {why}", file_name(f));
+                s += &format!("\n{}: {why}", name_of(f));
             }
             if self.failed.len() > 8 {
                 s += "\n…";
@@ -284,26 +278,30 @@ fn copy_one(src: &Path, dest: &Path) -> Result<Option<PathBuf>, String> {
         }
         target = dest.join(format!("{stem} ({n}){ext}"));
     }
-    let temp = dest.join(format!(".{name}.albumcraft-part"));
-    let result = (|| -> std::io::Result<()> {
-        std::fs::copy(src, &temp)?;
+    // copied under a temporary name, flushed to disk, then given the name only if it is still
+    // free (`craft-atomic`): a crash, a full card or a name taken meanwhile never leaves half a
+    // picture or replaces one
+    let modified = meta.modified().ok();
+    let result = craft_atomic::write_new_with(&target, |f| {
+        std::io::copy(&mut std::fs::File::open(src)?, f)?;
         // keep the original's date: the library sorts and groups by it
-        if let Ok(modified) = meta.modified() {
-            let f = std::fs::OpenOptions::new().write(true).open(&temp)?;
-            let _ = f.set_modified(modified);
+        if let Some(t) = modified {
+            let _ = f.set_modified(t);
         }
-        // the name was free a moment ago; nothing else writes into this new folder meanwhile
-        if target.exists() {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, crate::msg!("import-appeared", "a file with this name appeared during the copy").to_string()));
-        }
-        std::fs::rename(&temp, &target)
-    })();
+        Ok(())
+    });
     match result {
-        Ok(()) => Ok(Some(target)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&temp);
-            Err(e.to_string())
+        Ok(()) => {
+            // on disks without hard links the file was copied once more, with today's date
+            if let Some(t) = modified
+                && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target)
+            {
+                let _ = f.set_modified(t);
+            }
+            Ok(Some(target))
         }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(crate::msg!("import-appeared", "a file with this name appeared during the copy").into()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -320,6 +318,28 @@ mod tests {
 
     fn cand(taken: i64) -> Candidate {
         Candidate { path: String::new(), name: String::new(), taken, bytes: 1, duplicate: false }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_keeps_native_file_names() {
+        let src = temp_dir("native-name-src");
+        let dest = temp_dir("native-name-dest");
+        let name = r"first\second.jpg";
+        let file = src.join(name);
+        std::fs::write(&file, b"photo").unwrap();
+        let (found, truncated) = list(&src, &[]);
+        assert!(!truncated);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, name);
+        assert_eq!(Path::new(&found[0].path), file);
+        let report = copy_into(&[found[0].path.clone()], &dest, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.copied, [dest.join(name)]);
+        assert_eq!(std::fs::read(dest.join(name)).unwrap(), b"photo");
+        let failed = Report { failed: vec![(found[0].path.clone(), "failed".into())], ..Default::default() };
+        assert!(failed.summary(&dest).contains(name));
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&dest).unwrap();
     }
 
     #[test]
@@ -378,7 +398,7 @@ mod tests {
         assert_eq!(copies, vec![b"first picture".to_vec(), b"second picture".to_vec()]);
         assert_eq!(std::fs::read(src.join("100CAM/IMG_1.JPG")).unwrap(), b"first picture");
         // no temporary files left
-        assert!(std::fs::read_dir(&dest).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with("albumcraft-part")));
+        assert!(std::fs::read_dir(&dest).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".craft_tmp")));
 
         // importing the same card again copies nothing
         let again = copy_into(&files, &dest, &|_, _| {}, &AtomicBool::new(false)).unwrap();

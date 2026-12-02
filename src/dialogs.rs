@@ -27,8 +27,19 @@ impl App {
             self.tag_manager_dialog(ctx, st);
             return;
         }
+        if let Some(Dialog::Geotag(_)) = &self.dialog {
+            let Some(Dialog::Geotag(st)) = self.dialog.take() else { return };
+            self.geotag_dialog(ctx, st);
+            return;
+        }
+        if let Some(Dialog::DateTaken(_)) = &self.dialog {
+            let Some(Dialog::DateTaken(st)) = self.dialog.take() else { return };
+            self.date_dialog(ctx, st);
+            return;
+        }
         let Some(mut dialog) = self.dialog.take() else { return };
         let mut close = false;
+        let mut pick_music = false;
         // Enter presses the main button of the dialogs that only ask for a name or an OK
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         let title = match &dialog {
@@ -38,12 +49,15 @@ impl App {
             Dialog::Tag { .. } => tr!("dialog-tags"),
             Dialog::Gallery { .. } => tr!("dialog-gallery"),
             Dialog::FolderNote { .. } => tr!("dialog-folder-texts"),
+            Dialog::Person { .. } => tr!("dialog-person"),
+            Dialog::DeleteFaces => tr!("dialog-delete-faces"),
             Dialog::Rename { folder: true, .. } => tr!("dialog-rename-folder"),
             Dialog::Rename { .. } => tr!("dialog-rename-picture"),
             Dialog::MoveTo { .. } => tr!("dialog-move"),
             Dialog::Movie { .. } => tr!("dialog-movie"),
             Dialog::About => tr!("dialog-about"),
             Dialog::OnlineMaps => tr!("dialog-online-maps"),
+            Dialog::Faces => tr!("dialog-faces"),
             Dialog::PrintReview { .. } => tr!("dialog-print-review"),
             Dialog::Trash { .. } | Dialog::TrashFolder { .. } => tr!("dialog-trash"),
             Dialog::DeleteForever { .. } => tr!("dialog-delete-forever"),
@@ -51,6 +65,8 @@ impl App {
             Dialog::Settings { .. } => tr!("settings-title"),
             Dialog::ManageTags(_) => tr!("tags-manage-title"),
             Dialog::Immich(_) => tr!("immich-title"),
+            Dialog::DateTaken(_) => tr!("date-title"),
+            Dialog::Geotag(_) => tr!("geotag-title"),
         };
         let targets = self.targets();
         #[allow(deprecated)]
@@ -236,6 +252,30 @@ impl App {
                         }
                     });
                 }
+                Dialog::Person { old, group, name, caption, text, error } => {
+                    ui.label(tr!("person-name-label"));
+                    ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    ui.add_space(4.0);
+                    ui.label(tr!("folder-caption-label"));
+                    ui.add(egui::TextEdit::singleline(caption).desired_width(f32::INFINITY));
+                    ui.add_space(4.0);
+                    ui.label(tr!("folder-description-label"));
+                    ui.add(egui::TextEdit::multiline(text).desired_width(f32::INFINITY));
+                    if !error.is_empty() {
+                        ui.label(egui::RichText::new(error.as_str()).color(egui::Color32::from_rgb(200, 70, 70)));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(tr!("button-save")).clicked() {
+                            match self.save_person(old.as_deref(), *group, name, caption, text) {
+                                Ok(()) => close = true,
+                                Err(e) => *error = e,
+                            }
+                        }
+                        if ui.button(tr!("button-cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Rename { path, folder, name, error } => {
                     let path = path.clone();
                     close = self.rename_dialog(ui, &path, *folder, name, error, enter);
@@ -246,7 +286,7 @@ impl App {
                 }
                 Dialog::Movie { hd } => {
                     let list = if targets.len() > 1 { targets.clone() } else { self.visible_flat() };
-                    let ffmpeg = *self.ffmpeg.get_or_insert_with(crate::movie::ffmpeg_available);
+                    let ffmpeg = *self.ffmpeg.get_or_insert_with(crate::movie::available);
                     let st = self.store.slideshow.clone();
                     let yes_no = |b: bool| if b { "yes" } else { "no" };
                     ui.label(tr!("movie-intro", n = list.len(), seconds = st.interval.round(), fade = yes_no(st.fade), motion = yes_no(st.motion)));
@@ -263,15 +303,13 @@ impl App {
                             let name = s.music.as_deref().and_then(|m| std::path::Path::new(m).file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                             ui.label(egui::RichText::new(name).weak());
                         }
-                        if ui.button(if s.music.is_some() { tr!("movie-other-music") } else { tr!("movie-add-music") }).clicked() && crate::slideshow_view::pick_music(s) {
-                            self.dirty = true;
+                        if ui.button(if s.music.is_some() { tr!("movie-other-music") } else { tr!("movie-add-music") }).clicked() {
+                            pick_music = true;
                         }
                     });
                     if !ffmpeg {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new(tr!("movie-no-ffmpeg")).color(crate::theme::t().reject));
-                        ui.label(tr!("movie-install-ffmpeg"));
-                        ui.hyperlink_to("ffmpeg.org/download", "https://ffmpeg.org/download.html");
                     }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(ffmpeg && !list.is_empty(), egui::Button::new(tr!("movie-make"))).clicked() {
@@ -300,6 +338,23 @@ impl App {
                         if ui.button(tr!("trash-move")).clicked() {
                             let keys = std::mem::take(keys);
                             self.trash_files(keys);
+                            close = true;
+                        }
+                        if ui.button(tr!("button-cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::DeleteFaces => {
+                    ui.label(tr!("delete-faces-question"));
+                    ui.add_space(8.0);
+                    // no Enter here: this one deletes
+                    ui.horizontal(|ui| {
+                        if ui.button(tr!("delete-faces-yes")).clicked() {
+                            match self.delete_all_face_data() {
+                                Ok(()) => self.toast(tr!("delete-faces-done")),
+                                Err(e) => self.error(tr!("faces-failed", error = e)),
+                            }
                             close = true;
                         }
                         if ui.button(tr!("button-cancel")).clicked() {
@@ -420,6 +475,30 @@ impl App {
                         }
                     });
                 }
+                Dialog::Faces => {
+                    ui.label(egui::RichText::new(tr!("faces-question")).strong().size(15.0));
+                    ui.add_space(4.0);
+                    ui.label(tr!("faces-what"));
+                    ui.add_space(4.0);
+                    ui.label(tr!("faces-privacy"));
+                    ui.add_space(4.0);
+                    let size = crate::faces::pack().map(|p| crate::library::fmt_bytes(p.bytes())).unwrap_or_default();
+                    ui.label(tr!("faces-download", size = size));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(tr!("faces-later")).size(12.0).weak());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new(tr!("faces-yes")).color(Color32::WHITE).strong()).fill(t().accent)).clicked() {
+                            self.turn_faces_on();
+                            close = true;
+                        }
+                        if ui.button(tr!("faces-not-now")).clicked() {
+                            self.store.faces_enabled = Some(false);
+                            self.dirty = true;
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::LibraryThere { folder, path } => {
                     ui.label(tr!("library-there-text", path = path.as_str()));
                     ui.add_space(4.0);
@@ -437,10 +516,13 @@ impl App {
                     });
                 }
                 // drawn by `settings_dialog` and `tag_manager_dialog`, before this one
-                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) => close = true,
+                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) => close = true,
             }
         });
         // Esc, or a click beside the dialog: the same as Cancel
+        if pick_music {
+            self.ask_file(crate::slideshow_view::music_dialog(), crate::file_dialogs::FileJob::Music(crate::file_dialogs::MusicFor::Saved));
+        }
         if !close && !modal.should_close() {
             self.dialog = Some(dialog);
         }

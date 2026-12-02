@@ -500,6 +500,7 @@ impl App {
             Some(TraySet::Folder(fi)) => tr!("selected-set", name = self.folders.get(*fi).map(|f| f.name.clone()).unwrap_or_else(|| tr!("fallback-folder")), pictures = pictures),
             Some(TraySet::Album(i)) => tr!("selected-set", name = self.store.albums.get(*i).map(|a| a.name.clone()).unwrap_or_else(|| tr!("fallback-album")), pictures = pictures),
             Some(TraySet::Person(name)) => tr!("selected-set", name = name.as_str(), pictures = pictures),
+            Some(TraySet::Group(_)) => tr!("selected-set", name = tr!("people-unnamed"), pictures = pictures),
             Some(TraySet::Picks) => tr!("selected-set", name = tr!("nav-picks"), pictures = pictures),
             None => tr!("selected-all", n = n, pictures = pictures),
         }
@@ -783,6 +784,9 @@ impl App {
                     self.selection.clear();
                     ui.close();
                 }
+            self.person_menu(ui, &tray);
+            let keys: Vec<String> = tray.iter().filter_map(|&t| self.photos.get(t)).filter(|p| !p.is_sample()).map(|p| p.key.clone()).collect();
+            self.no_faces_menu(ui, &keys);
             if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::TAG, tr!("ctx-tags")), 13.5))).clicked() {
                 self.dialog = Some(Dialog::Tag { tags: String::new(), people: String::new() });
                 ui.close();
@@ -791,8 +795,20 @@ impl App {
                 self.start_placing(tray.clone());
                 ui.close();
             }
+            if !self.photos[id].is_sample() && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::CALENDAR, tr!("ctx-date")), 13.5))).clicked() {
+                self.ask_date(&tray);
+                ui.close();
+            }
+            if !self.photos[id].is_sample() && ui.button(tr!("ctx-geotag")).on_hover_text(tr!("ctx-geotag-hint")).clicked() {
+                self.ask_geotag(&tray);
+                ui.close();
+            }
             if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::EXPORT, tr!("ctx-export")), 13.5))).clicked() {
                 self.open_export(tray.clone());
+                ui.close();
+            }
+            if !self.photos[id].is_sample() && ui.button(tr!("ctx-write-xmp")).on_hover_text(tr!("ctx-write-xmp-hint")).clicked() {
+                self.write_xmp(&tray);
                 ui.close();
             }
             self.picture_file_menu(ui, id, &tray);

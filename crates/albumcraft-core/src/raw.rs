@@ -67,9 +67,8 @@ fn read_file(path: &str) -> Option<Vec<u8>> {
 
 /// The raw file's own "this way up", if it records one (from the file already read).
 fn raw_orientation(data: &[u8]) -> Option<Orientation> {
-    let exif = exif::Reader::new().read_from_container(&mut Cursor::new(data)).ok()?;
-    let v = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?.value.get_uint(0)?;
-    Orientation::from_exif(u8::try_from(v).ok()?)
+    let o = craft_metadata::try_read_exif(data).ok()?.orientation?;
+    Orientation::from_exif(u8::try_from(o.to_exif()).ok()?)
 }
 
 /// The largest embedded preview, at most `max_dim` pixels, decoded at a reduced scale when it is
@@ -104,8 +103,15 @@ pub fn preview(path: &str) -> Option<DynamicImage> {
         let Some(stream) = data.get(off..) else { continue };
         let Ok(mut dec) = image::codecs::jpeg::JpegDecoder::new(Cursor::new(stream)) else { continue };
         let own = dec.orientation().unwrap_or(Orientation::NoTransforms);
+        let icc = dec.icc_profile().ok().flatten();
         if let Ok(mut img) = DynamicImage::from_decoder(dec) {
             img.apply_orientation(orientation.unwrap_or(own));
+            if let Some(t) = icc.as_deref().and_then(|p| crate::cms::to_srgb(crate::cms::Source::Icc(p))) {
+                // some cameras write the preview in Adobe RGB, with its profile
+                let mut rgba = img.to_rgba8();
+                crate::cms::convert_rgba8(&mut rgba, &t);
+                return Some(DynamicImage::ImageRgba8(rgba));
+            }
             return Some(img);
         }
     }

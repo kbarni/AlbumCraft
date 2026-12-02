@@ -14,6 +14,8 @@ use crate::geo::{self, FileStamp, LatLon};
 use crate::imaging::{self, EditOp};
 use crate::library::{self, Done, IniFolder, Job, Loaded, Pool, Report, Store, Wake};
 use crate::slides::SlideSettings;
+use crate::xmp_sync;
+use std::collections::HashMap;
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -77,6 +79,12 @@ pub trait Library {
     fn file_gps(&self, key: &str) -> Option<LatLon>;
     /// Start reading the GPS positions of these pictures in the background, until `stop`.
     fn index_gps(&self, files: Vec<FileStamp>, stop: Arc<AtomicBool>) -> GpsBatches;
+    /// Read the XMP of these pictures where it may have changed since `seen` (stamps by key),
+    /// in the background until `stop`; batches arrive as `Done::Xmp`.
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: HashMap<String, (xmp_sync::Stamp, Option<xmp_sync::Stamp>)>, stop: Arc<AtomicBool>);
+    /// Write these notes into the pictures' XMP (`xmp_sync::write`), as a task; each picture
+    /// written arrives as `Done::XmpWritten`, the end as `Done::Report`.
+    fn write_xmp(&self, task: Task, jobs: Vec<(String, crate::xmp::XmpNotes)>, embedded_ok: bool);
     /// Reads pictures for output made by the window (print pages, collages).
     fn pictures(&self) -> Pictures;
 
@@ -142,6 +150,17 @@ pub trait Library {
     /// Smart search uses this pack from now on (None: none is downloaded): the background
     /// analysis makes the library's vectors with it. Called when the active pack changes.
     fn use_search_pack(&self, pack: Option<String>);
+    /// Look for faces in the library's pictures (`on`), with vectors when the Faces pack is
+    /// downloaded, or stop looking (`faces::use_faces`).
+    fn use_faces(&self, on: bool);
+    /// Leave these pictures and folders out of face detection (`faces::exclude`).
+    fn exclude_from_faces(&self, excluded: Vec<String>);
+    /// Remove the faces found, the groups, the reference faces and the face crops (names and
+    /// corrections stay in the library).
+    fn delete_face_data(&self) -> Result<(), String>;
+    /// Group the faces found so far, off the window's thread (`faces::group`); the answer is
+    /// `Done::Faces`. Asked again while a grouping runs, it runs once more after it.
+    fn group_faces(&self, decided: crate::faces::Decided, named: std::collections::HashSet<u32>);
     /// Rank the library's pictures for a smart search with `pack`, off the window's thread;
     /// the answer is `Done::LooksLike` (the query with it, to tell stale answers apart).
     fn looks_like(&self, pack: String, query: crate::smart_search::Query);
@@ -159,7 +178,15 @@ pub trait Library {
     fn show_server(&mut self, _store: &mut Store, _account: Option<crate::immich::Account>) -> Result<(), String> {
         Err("this library can't show a server".into())
     }
+    /// Read GPX track logs and when these pictures were taken (`geotag::read`), off the
+    /// window's thread; the answer is `Done::Geotag(asked, …)`.
+    fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>);
 }
+
+/// `LocalLibrary::grouping`: no grouping, one running, one running and asked for again.
+const IDLE: u8 = 1;
+const RUNNING: u8 = 0;
+const AGAIN: u8 = 2;
 
 /// The pictures in folders on this computer, notes in `library.json` (`library::store_path`).
 pub struct LocalLibrary {
@@ -167,6 +194,11 @@ pub struct LocalLibrary {
     tx: Sender<Done>,
     wake: Wake,
     analysis: crate::analysis::Analysis,
+    /// A grouping of the faces is running (0), or running and asked again (2), or not (1).
+    grouping: Arc<std::sync::atomic::AtomicU8>,
+    /// The newest request for a grouping, taken by the round that runs it (a round asked for
+    /// while another runs must not use the decisions of the first).
+    next_grouping: Arc<std::sync::Mutex<Option<(crate::faces::Decided, std::collections::HashSet<u32>)>>>,
     saving: Option<JoinHandle<Result<(), String>>>,
     /// A save that finished (or failed) before it could go to another thread.
     saved: Option<Result<(), String>>,
@@ -187,7 +219,7 @@ impl LocalLibrary {
         // No analyser yet: each feature adds its own when its pack of networks is there (the
         // window tells which search pack to use, `use_search_pack`).
         let analysis = crate::analysis::Analysis::new(pool.clone(), send, crate::ai::store::analysis_dir());
-        LocalLibrary { pool, tx, wake, analysis, saving: None, saved: None }
+        LocalLibrary { pool, tx, wake, analysis, grouping: Arc::new(std::sync::atomic::AtomicU8::new(IDLE)), next_grouping: Default::default(), saving: None, saved: None }
     }
 
     /// Sends an answer to the window and wakes it; for use on any thread.
@@ -365,6 +397,60 @@ impl Library for LocalLibrary {
         rx
     }
 
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: HashMap<String, (xmp_sync::Stamp, Option<xmp_sync::Stamp>)>, stop: Arc<AtomicBool>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            xmp_sync::index(files, seen, xmp_sync::none_cache_path(), &|batch| {
+                send(Done::Xmp(batch));
+                true
+            }, stop);
+        });
+    }
+
+    fn write_xmp(&self, task: Task, jobs: Vec<(String, crate::xmp::XmpNotes)>, embedded_ok: bool) {
+        let send = self.sender();
+        self.run_task(task, tr!("fail-xmp"), move |step| {
+            let (mut sidecars, mut inside) = (0, 0);
+            let mut failed: Vec<String> = vec![];
+            let mut stopped = false;
+            for (i, (key, notes)) in jobs.iter().enumerate() {
+                if !step(i, jobs.len()) {
+                    stopped = true;
+                    break;
+                }
+                let name = crate::files::name_of(key);
+                match std::panic::catch_unwind(|| xmp_sync::write(key, notes, embedded_ok)).unwrap_or_else(|_| Err("unexpected error".into())) {
+                    Ok((written, seen)) => {
+                        if written == crate::xmp::Written::Embedded {
+                            inside += 1;
+                        } else {
+                            sidecars += 1;
+                        }
+                        send(Done::XmpWritten(key.clone(), seen));
+                    }
+                    Err(e) => failed.push(format!("{name}: {e}")),
+                }
+            }
+            let ok = sidecars + inside;
+            let mut msg = tr!("xmp-result", ok = ok, total = jobs.len(), sidecars = sidecars, inside = inside);
+            if stopped {
+                msg.push_str(&format!("\n{}", tr!("xmp-stopped")));
+            }
+            if !failed.is_empty() {
+                msg.push_str(&format!("\n\n{}", tr!("xmp-failed-list")));
+                for f in failed.iter().take(10) {
+                    msg.push_str("\n• ");
+                    msg.push_str(f);
+                }
+                if failed.len() > 10 {
+                    let more = failed.len() - 10;
+                    msg.push_str(&format!("\n{}", tr!("export-more", n = more)));
+                }
+            }
+            if failed.is_empty() { Report::done(msg) } else { Report::failed(msg) }
+        });
+    }
+
     fn pictures(&self) -> Pictures {
         Arc::new(imaging::load_source)
     }
@@ -382,20 +468,18 @@ impl Library for LocalLibrary {
             let mut ok = 0;
             let mut failed: Vec<String> = vec![];
             let mut stopped = false;
-            for (i, (key, name, edits, place)) in jobs.iter().enumerate() {
+            for (i, job) in jobs.iter().enumerate() {
                 if !step(i, jobs.len()) {
                     stopped = true;
                     break;
                 }
-                let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let gps = if with_location { geo::effective(place.as_ref(), geo::file_gps(key)) } else { None };
-                    crate::export::export_one(key, edits, &dir, stem, &opts, gps, logo.as_ref())
+                    crate::export::export_one(&job.key, &job.edits, &dir, job.stem(), &opts, &job.carried(with_location), logo.as_ref())
                 }))
                 .unwrap_or_else(|_| Err("unexpected error".into()));
                 match result {
                     Ok(_) => ok += 1,
-                    Err(e) => failed.push(format!("{name}: {e}")),
+                    Err(e) => failed.push(format!("{}: {e}", job.name)),
                 }
             }
             let mut msg = tr!("export-result", ok = ok, total = jobs.len(), path = dir.display().to_string());
@@ -592,6 +676,56 @@ impl Library for LocalLibrary {
         }
     }
 
+    fn delete_face_data(&self) -> Result<(), String> {
+        crate::faces::delete_face_data(&self.analysis)
+    }
+
+    fn use_faces(&self, on: bool) {
+        if let Err(e) = crate::faces::use_faces(&self.analysis, on) {
+            self.sender()(Done::Report(Report::failed(tr!("faces-failed", error = e))));
+        }
+    }
+
+    fn exclude_from_faces(&self, excluded: Vec<String>) {
+        crate::faces::exclude(&self.analysis, excluded);
+    }
+
+    fn group_faces(&self, decided: crate::faces::Decided, named: std::collections::HashSet<u32>) {
+        use std::sync::atomic::Ordering;
+        {
+            // faces to look at again are not forgotten when a newer request replaces theirs
+            let mut next = self.next_grouping.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut decided = decided;
+            if let Some((old, _)) = next.take() {
+                decided.recheck.extend(old.recheck);
+            }
+            *next = Some((decided, named));
+        }
+        // running: ask for one more round after it
+        if self.grouping.compare_exchange(IDLE, RUNNING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            let _ = self.grouping.compare_exchange(RUNNING, AGAIN, Ordering::AcqRel, Ordering::Acquire);
+            return;
+        }
+        let (analysis, state, send, next) = (self.analysis.clone(), self.grouping.clone(), self.sender(), self.next_grouping.clone());
+        std::thread::spawn(move || {
+            loop {
+                let Some((decided, named)) = next.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { break };
+                let files = analysis.files();
+                let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::faces::group(&analysis, &files, &decided, &named)));
+                match found {
+                    Ok(Ok(Some(index))) => send(Done::Faces(Arc::new(index))),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => send(Done::Report(Report::failed(tr!("faces-failed", error = e)))),
+                    Err(_) => send(Done::Report(Report::failed(tr!("faces-failed", error = "unexpected error")))),
+                }
+                if state.compare_exchange(AGAIN, RUNNING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                    state.store(IDLE, Ordering::Release);
+                    break;
+                }
+            }
+        });
+    }
+
     fn looks_like(&self, pack: String, query: crate::smart_search::Query) {
         let (send, files, dir) = (self.sender(), self.analysis.files(), self.analysis.dir().map(PathBuf::from));
         std::thread::spawn(move || {
@@ -613,6 +747,14 @@ impl Library for LocalLibrary {
                 crate::tag_proposals::propose(pack, &files, &dir, &examples, &targets)
             }));
             send(Done::TagProposals(asked, found.unwrap_or_else(|_| Err(tr!("search-failed")))));
+        });
+    }
+
+    fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let read = std::panic::catch_unwind(|| crate::geotag::read(&gpx, &photos).map(Arc::new));
+            send(Done::Geotag(asked, read.unwrap_or_else(|_| Err(tr!("geotag-read-failed")))));
         });
     }
 }

@@ -168,7 +168,7 @@ impl App {
             let k = self.photos[4].key.clone();
             let m = self.store.meta.entry(k).or_default();
             m.edits.push(EditOp::Decor(crate::decor::Decor::Border { width: 0.05, bottom: 0.15, color: [250, 248, 242] }));
-            m.edits.push(EditOp::Decor(crate::decor::Decor::Text(crate::decor::TextOverlay { text: "Summer 2009".into(), anchor: 7, size: 0.07, color: [40, 40, 40], halo: false })));
+            m.edits.push(EditOp::Decor(crate::decor::Decor::Text(crate::decor::TextOverlay { text: "Summer 2009".into(), anchor: 7, pos: Some([0.5, 0.9]), angle: -4.0, italic: true, size: 0.07, color: [40, 40, 40], halo: false, ..Default::default() })));
             self.open_editor(4);
             self.edit.tab = Tab::Effects;
             self.edit.decor = Some(crate::steps::Slot::Text(0));
@@ -353,6 +353,67 @@ impl App {
                 && groups.first().and_then(|(_, ids)| ids.first()).is_some_and(|&id| rating(self, id) == 5);
             eprintln!("sort check: {}", if ok { "ok" } else { "WRONG" });
         }
+        if shot_view == "folderdates" {
+            // Mountain walk's pictures taken over three days in 2010, one with a camera clock
+            // never set (1970): the folder shows the range, comes first and is listed in 2010
+            let mountain = self.folders.iter().position(|f| f.name == "Mountain walk");
+            if let Some(fi) = mountain {
+                let start = 1_281_600_000; // Aug 12, 2010
+                for (k, &id) in self.folders[fi].photos.clone().iter().enumerate() {
+                    let t = if k == 0 { 86_400 } else { start + (k as i64 % 3) * 86_400 };
+                    self.taken.insert(id, t);
+                    // known shape too, so the header reading doesn't bring the real dates back
+                    if let Some(dims) = self.photos.get(id).and_then(|p| self.lib.source_dims(&p.key)) {
+                        self.real_dims.insert(id, dims);
+                    }
+                }
+                self.taken_rev += 1;
+            }
+            let first = self.groups().first().and_then(|(h, _)| h.folder());
+            let ok = mountain.is_some() && first == mountain && mountain.is_some_and(|fi| self.folder_year(fi) == 2010);
+            eprintln!("folder dates check: {}", if ok { "ok" } else { "WRONG" });
+        }
+        if shot_view == "timeline" || shot_view == "dates" {
+            // ALBUMCRAFT_SHOT_SCRUBBER=hidden: the scrubber hidden, only its button shown
+            self.store.scrubber_hidden = std::env::var("ALBUMCRAFT_SHOT_SCRUBBER").is_ok_and(|v| v == "hidden");
+            // the samples spread over a few months of 2019 and 2018, one scanned print known only
+            // to the year 1978 and one without a usable date: months newest first, then 1978, then
+            // No date
+            let n = self.photos.len();
+            let base = 1_546_300_800; // Jan 1, 2019
+            for id in 0..n {
+                let t = match id % 7 {
+                    6 => 86_400,
+                    k => base + (k as i64 - 2) * 31 * 86_400 + id as i64 * 3600,
+                };
+                self.taken.insert(id, t);
+                if let Some(dims) = self.photos.get(id).and_then(|p| self.lib.source_dims(&p.key)) {
+                    self.real_dims.insert(id, dims);
+                }
+            }
+            if let Some(p) = self.photos.get(n.saturating_sub(1)) {
+                self.store.meta.entry(p.key.clone()).or_default().taken = crate::taken::parse("1978").ok();
+            }
+            self.taken_rev += 1;
+            self.list_rev += 1;
+            self.source = Source::Timeline;
+            let heads: Vec<Head> = self.groups().iter().map(|(h, _)| *h).collect();
+            let months: Vec<(i32, u8)> = heads.iter().filter_map(|h| if let Head::Month { year, month } = h { Some((*year, *month)) } else { None }).collect();
+            let ok = months.windows(2).all(|w| w[0] > w[1]) && heads.last() == Some(&Head::Undated) && heads.contains(&Head::YearOnly(1978));
+            eprintln!("timeline check: {} {heads:?}", if ok { "ok" } else { "WRONG" });
+            if shot_view == "dates" {
+                // February to March 2019 chosen in the Dates popup (kept open): only those months
+                let range = (crate::timeline::month_index(2019, 2), crate::timeline::month_index(2019, 3));
+                self.filter.dates = Some(range);
+                self.scrub.show_popup = true;
+                let heads: Vec<Head> = self.groups().iter().map(|(h, _)| *h).collect();
+                let ok = heads == vec![Head::Month { year: 2019, month: 3 }, Head::Month { year: 2019, month: 2 }]
+                    && self.date_counts().len() == 7
+                    && crate::timeline::range_title(range) == "February 2019 – March 2019"
+                    && crate::timeline::range_short(range) == "Feb 2019 – Mar 2019";
+                eprintln!("dates check: {} {heads:?}", if ok { "ok" } else { "WRONG" });
+            }
+        }
         if shot_view == "cached" {
             // the catalogue cache is shown until the first scan's result, never after it
             let folders = library::sample_folders();
@@ -399,11 +460,15 @@ impl App {
                 release: "models-1".into(),
                 files: vec![ModelFile { name: format!("{id}.onnx"), size, sha256: "0".repeat(64) }],
                 search: None,
+                faces: None,
             };
             // the search packs as built in (their search section makes them a choice of one)
             let search = |id: &str, title: &str, about: &str, licence: &str, size: u64| crate::ai::models::manifest().pack(id).cloned().unwrap_or_else(|| pack(id, title, about, licence, size));
+            // faces on, with a folder and a picture left out of face detection
+            self.store.faces_enabled = Some(true);
+            self.store.faces_excluded = vec!["/home/me/Pictures/Museum of Fine Arts".into(), "/home/me/Pictures/Screenshots/game-01.png".into()];
             self.packs = vec![
-                crate::analysis::PackState { pack: pack("faces", "Faces", "Finds faces and groups them by person; you name the groups.", "Apache 2.0", 9 << 20), installed: true },
+                crate::analysis::PackState { pack: crate::faces::pack().cloned().unwrap_or_else(|| pack("faces", "Faces", "Finds faces and groups them by person; you name the groups.", "Apache 2.0", 9 << 20)), installed: true },
                 crate::analysis::PackState { pack: search("search-light", "Smart search: Light", "Find pictures by describing them, in English.", "MIT", 218 << 20), installed: false },
                 crate::analysis::PackState { pack: search("search-multilingual", "Smart search: Multilingual", "Find pictures by describing them, in your language.", "Apache 2.0", 511 << 20), installed: false },
             ];
@@ -414,6 +479,26 @@ impl App {
                 self.analysis = Default::default();
             }
             self.dialog = Some(Dialog::Settings { section: crate::settings_view::SettingsSection::Ai });
+        }
+        // the Date taken dialog for three pictures: a month alone (a scanned print), or every
+        // date moved by the first one's (`dateshift`)
+        if matches!(shot_view.as_str(), "date" | "dateshift") {
+            use crate::date_view::{DateDialog, DateMode};
+            let keys: Vec<String> = self.photos.iter().take(3).map(|p| p.key.clone()).collect();
+            let at = crate::taken::seconds(&crate::taken::parse("2019-06-02T09:14:00").unwrap_or_default()).unwrap_or(0);
+            let mut st = DateDialog { keys, mode: DateMode::Set, year: "1978".into(), month: 7, day: String::new(), time: String::new(), reference: None, error: String::new() };
+            if shot_view == "dateshift" {
+                st.reference = st.keys.first().map(|k| (k.clone(), at));
+                st.mode = DateMode::Shift;
+                (st.year, st.month, st.day, st.time) = ("2019".into(), 6, "3".into(), "10:14".into());
+            } else {
+                st.reference = st.keys.first().map(|k| (k.clone(), at));
+            }
+            self.dialog = Some(Dialog::DateTaken(st));
+        }
+        if shot_view == "geotag" {
+            let keys: Vec<String> = self.photos.iter().take(10).map(|p| p.key.clone()).collect();
+            self.dialog = Some(Dialog::Geotag(Box::new(crate::geotag_view::GeotagDialog::demo(keys))));
         }
         if matches!(shot_view.as_str(), "tags" | "managetags" | "tagged") {
             // tags on the samples, two near-duplicates (Church / Cathedral) and a small hierarchy
@@ -449,6 +534,9 @@ impl App {
         }
         if shot_view == "maps" {
             self.dialog = Some(Dialog::OnlineMaps);
+        }
+        if shot_view == "faces" {
+            self.dialog = Some(Dialog::Faces);
         }
         if shot_view == "update" {
             self.offer_demo_update();

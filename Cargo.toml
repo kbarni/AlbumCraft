@@ -6,7 +6,7 @@ default-members = [".", "crates/albumcraft-edit", "crates/albumcraft-core", "cra
 resolver = "3"
 
 [workspace.package]
-version = "0.8.0"
+version = "0.12.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kbarni/AlbumCraft"
@@ -17,6 +17,27 @@ albumcraft-core = { path = "crates/albumcraft-core", default-features = false }
 albumcraft-edit = { path = "crates/albumcraft-edit" }
 albumcraft-immich = { path = "crates/albumcraft-immich" }
 ab_glyph = "0.2"
+# the fonts installed on this computer, for the editor's text (crates/albumcraft-core: fonts)
+fontdb = "0.23"
+# crash-safe saving (flushed temporary file, renamed over the old one, folder synced; retries on
+# Windows while an antivirus holds the file), shared with the other Craft apps.
+# craft-libs is pinned in two groups, each to one rev: the data crates (atomic, metadata, tiff,
+# cms, heif, image-codecs, ipp) and the window's (dialogs, quit, update, print, below), which stay
+# behind: their newer versions need the suite's egui fork and UI crates, and craft-update asks
+# getartcraft.com before GitHub. Move a group's pins together.
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+# picture metadata (EXIF, IPTC, XMP) and the TIFF structure EXIF is stored in, shared with the
+# other Craft apps (crates/albumcraft-core: filemeta, exifinfo, xmp, geo, export). Data crates.
+craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+# Colour management: pictures turned into sRGB from their ICC profile or HEIF / AVIF colour
+# description, exported JPEGs tagged sRGB (crates/albumcraft-core: cms). Data crates.
+craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+# HEIF / HEIC photos (iPhone, Mac): craft-heif (heic-rs, pure Rust); its box reader also gives the
+# EXIF and XMP of HEIF and AVIF files. AVIF pictures: craft-image-codecs' AV1 decoder (craft-video,
+# pure Rust). Data crates (crates/albumcraft-core: heif).
+craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d", default-features = false, features = ["metadata"] }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 epaint_default_fonts = "0.37.0"
@@ -40,7 +61,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["onnx", "video"]
+default = ["onnx", "video", "heif", "avif"]
 # ONNX Runtime linked in, to run the networks of the AI features (see crates/albumcraft-ai).
 # `cargo build --no-default-features` builds the app without it.
 onnx = ["albumcraft-core/onnx"]
@@ -50,6 +71,11 @@ onnx-dynamic = ["onnx", "albumcraft-core/onnx-dynamic"]
 # Videos in the library, the editor and slideshows, through the FFmpeg libraries (packaging/ffmpeg/build.sh).
 # Without it, video files are left out as before.
 video = ["albumcraft-core/video"]
+# HEIF / HEIC photos (HEVC: whether to ship the decoder is the distributor's call). Without it, they
+# are left out of the library.
+heif = ["albumcraft-core/heif"]
+# AVIF photos (AV1). Without it, they are left out of the library.
+avif = ["albumcraft-core/avif"]
 
 [dependencies]
 albumcraft-core.workspace = true
@@ -61,6 +87,8 @@ epaint_default_fonts.workspace = true
 image = { workspace = true, features = ["png"] }
 miniz_oxide.workspace = true
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "flac", "vorbis", "wav", "mp4"] }
+# not called directly any more (the pickers go through craft-dialogs, which uses it): kept for its
+# default `wayland` feature, so that on Wayland the desktop portal's picker belongs to the window
 rfd = "0.17.2"
 # draws the colour icons of the Bright style (assets/icons/, src/color_icons.rs)
 resvg = { version = "0.45.1", default-features = false }
@@ -72,7 +100,18 @@ rust-embed = "8.14.0"
 fluent-bundle = "0.16.0"
 # the check for a newer release at start (and Help > Check for Updates), its prompt and the
 # self-update, shared with the other Craft apps (src/updates.rs)
-craft-update = { git = "https://github.com/storytold/craft-libs", rev = "bc3e521bd37e53f2b5b4c55278111b55fd9a40f9", features = ["egui"] }
+# file and folder pickers that don't block the event loop (on macOS a blocking dialog can make
+# winit abort the app), and quitting the macOS way (closing the window can crash in AppKit);
+# src/file_dialogs.rs, `App::logic`
+craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144" }
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144", features = ["egui"] }
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144", features = ["egui"] }
+# printing, shared with the other Craft apps (src/print.rs, src/print_cups.rs). Same craft-libs rev as
+# craft-update. Linux / macOS: IPP straight to the CUPS socket (craft-ipp, a data crate), which also works in the
+# Flatpak, where the CUPS programs are missing; craft-print's `lp` path when no socket answers.
+# Windows: craft-print (the PDF drawn by Windows.Data.Pdf into the XPS print API, the driver's dialog).
+craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-print = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144" }
 
 [dev-dependencies]
 ab_glyph.workspace = true
@@ -82,9 +121,6 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 # embeds the app icon and version in albumcraft.exe (build.rs)
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs", "Win32_System_Memory"] }
 
 # the X11 fallback when WAYLAND_DISPLAY is stale (src/display.rs); the same winit eframe uses
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]

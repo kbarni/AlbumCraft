@@ -50,6 +50,7 @@ dialog-gallery = Galerie web
 dialog-movie = Film
 dialog-about = À propos d'AlbumCraft
 dialog-online-maps = Cartes
+dialog-faces = Visages
 dialog-print-review = Vérification
 dialog-trash = Mettre à la corbeille
 
@@ -161,8 +162,7 @@ movie-length = Durée : environ { $seconds } s. Modifiez le minutage et les effe
 movie-music = Musique
 movie-other-music = Autre musique…
 movie-add-music = Ajouter une musique…
-movie-no-ffmpeg = La création de films nécessite le logiciel libre FFmpeg, qui n'a pas été trouvé.
-movie-install-ffmpeg = Installez-le depuis ffmpeg.org (ou le gestionnaire de paquets de votre système), puis rouvrez cette fenêtre.
+movie-no-ffmpeg = Cette version d'AlbumCraft a été construite sans prise en charge des vidéos : elle ne peut pas faire de films.
 movie-make = Choisir le fichier et créer…
 movie-preview = Aperçu en diaporama
 
@@ -188,6 +188,13 @@ online-maps-offline = Sans les cartes en ligne, AlbumCraft utilise sa carte du m
 online-maps-later = Vous pourrez changer cela plus tard sur la carte, ou dans les Paramètres (menu principal) : Cartes.
 online-maps-use = Utiliser les cartes en ligne
 online-maps-builtin = Carte intégrée seulement
+faces-question = Retrouver les personnes sur vos photos ?
+faces-what = AlbumCraft peut trouver les visages sur vos photos et les regrouper par personne : vous n'avez plus qu'à nommer chaque groupe.
+faces-privacy = Tout se fait sur cet ordinateur : aucune photo ni aucun visage n'est envoyé, et ce qui décrit les visages n'est enregistré ni dans le fichier de la bibliothèque ni dans les copies exportées.
+faces-download = Il faut télécharger { $size } (le réseau de reconnaissance des visages) ; la bibliothèque est ensuite analysée en arrière-plan.
+faces-later = Vous pourrez changer cela plus tard dans les Paramètres (menu principal) : Fonctions d'IA.
+faces-yes = Trouver les visages
+faces-not-now = Pas maintenant
 
 ## Notices at the bottom of the window
 
@@ -207,6 +214,10 @@ settings-bar = Barre en bas de la bibliothèque
 settings-bar-compact = Compacte : une seule ligne, affichée quand des photos sont sélectionnées
 settings-bar-tray = Plateau : miniatures des photos sélectionnées et grands boutons
 settings-bar-note = Dans la barre compacte, les boutons perdent leur nom quand la fenêtre est étroite. Quand les boutons ne tiennent pas, la barre défile sur le côté.
+settings-scroll = Barre de défilement de la bibliothèque
+settings-scroll-position = Position : la place de la poignée est la place dans la bibliothèque
+settings-scroll-speed = Vitesse : la poignée reste au milieu ; plus on la tire vers le haut ou le bas, plus la bibliothèque défile vite
+settings-scroll-note = La poignée est toujours assez haute pour être saisie. En mode Vitesse, elle revient au milieu quand on la lâche ; la molette et les touches fonctionnent comme d'habitude.
 settings-thumb-size = Taille des photos dans la bibliothèque
 settings-updates = Mises à jour
 settings-updates-at-start = Rechercher des mises à jour au démarrage d'AlbumCraft
@@ -328,6 +339,11 @@ settings-ai-progress-paused = { $n ->
 settings-ai-all-analysed = Toutes les photos sont analysées.
 settings-ai-nothing = Rien à analyser : aucun réseau n'est téléchargé.
 settings-ai-pause = Mettre l'analyse en pause
+settings-faces-enable = Trouver les visages et les regrouper par personne
+settings-faces-enable-hint = Les visages sont trouvés par l'analyse en arrière-plan ; le réseau Visages les regroupe par personne
+settings-faces-privacy = Les données des visages restent sur cet ordinateur, hors du fichier de la bibliothèque, des fichiers annexes et des copies exportées.
+settings-faces-without-pack = Sans le réseau Visages, les visages sont trouvés mais pas regroupés par personne.
+settings-faces-count = Visages trouvés : { $faces }. Dans un groupe : { $grouped }. Groupes d'au moins trois visages : { $groups }.
 
 export-size-original = Taille d'origine
 export-size-very-large = Très grande (2560 pixels)
@@ -404,15 +420,109 @@ export-leave-out = Cliquez pour exclure cette photo
 
 nav-all = Toutes les photos
 nav-picks = Choisies
+nav-timeline = Chronologie
+nav-timeline-hint = Toutes les images par mois
+timeline-year-only = { $year } · mois inconnu
+timeline-no-date = Sans date
+timeline-select = Sélectionner ces images
+timeline-set-date = Définir la date…
+timeline-scrubber-hint = Cliquez ou faites glisser pour aller à un mois ; Maj+glisser pour ne montrer que ces dates
+timeline-scrubber-hide = Masquer les dates à côté des photos
+timeline-scrubber-show = Afficher les dates à côté des photos
+timeline-range = { $from } – { $to }
+timeline-range-hint = Seulement les images prises à cette période. Cliquez pour changer les dates.
+filter-dates = Dates
+filter-dates-hint = Ne montrer que les images prises entre deux dates
+dates-title = Prises entre
+dates-all = Toutes les dates
+dates-none = Aucune image n’a encore de date.
+dates-hint = Faites glisser sur les mois ou cliquez sur l’un d’eux ; choisissez une année (Maj ajoute des années). Maj+glisser sur la bande à côté des images fonctionne aussi.
+settings-timeline-order = Ordre de la chronologie
+timeline-newest-first = Les plus récentes d’abord
+timeline-oldest-first = Les plus anciennes d’abord
 nav-places = Lieux
 nav-places-hint = Vos photos sur une carte
 nav-albums = Albums
 nav-people = Personnes
 nav-folders = Dossiers
+nav-tags = Mots-clés
 folders-by-year = Par année
 folders-as-on-disk = Comme sur le disque
 settings-folder-view = Liste des dossiers
 people-hint = Indiquez les personnes depuis la barre de sélection.
+count-people = { $n ->
+    [one] 1 personne
+   *[other] { $n } personnes
+}
+people-all = Toutes les personnes
+people-unnamed = Personne sans nom
+people-more = { $n ->
+    [one] Une personne de plus…
+   *[other] { $n } personnes de plus…
+}
+people-page-off = Les visages sont trouvés et regroupés par personne une fois le regroupement des visages activé (Paramètres, menu principal : Fonctions d'IA).
+people-page-count = Nommées : { $named }. Pas encore nommées : { $unnamed }. Tapez un nom sous un visage ; un nom déjà donné fait des deux une seule personne.
+people-page-analysing = La bibliothèque est encore en cours d'analyse : d'autres visages et personnes vont apparaître.
+people-add-name = Ajouter un nom
+people-pictures = { $n ->
+    [one] 1 photo
+   *[other] { $n } photos
+}
+people-show-pictures = Voir les photos
+people-merge-question = { $name } existe déjà. Est-ce la même personne ?
+people-merge-yes = Oui, ajouter à { $name }
+people-is-it = Est-ce { $name } ?
+people-yes = Oui
+people-no = Non
+people-merged = Ajouté à { $name }
+filter-people = Personnes
+filter-people-any = Avec ou sans personnes
+filter-people-with = Avec des personnes
+filter-people-portrait = Une personne
+filter-people-group = Trois personnes ou plus
+filter-people-none = Sans personne
+faces-page-title = Visages de { $name }
+count-faces = { $n ->
+    [one] 1 visage
+   *[other] { $n } visages
+}
+faces-check = Vérifier les visages
+faces-check-hint = Tous les visages de cette personne, pour corriger ceux qui ne sont pas les siens
+faces-hide = Masquer
+faces-unhide = Afficher à nouveau
+faces-hide-hint = Inconnus, passants : tenus hors de la liste des personnes (leurs visages restent regroupés)
+faces-show-hidden = Afficher les groupes masqués ({ $n })
+faces-same-person = La même personne que { $name } ?
+faces-same-person-unnamed = La même personne que celle-ci ?
+faces-merge = Oui, une seule personne
+faces-move-to = Déplacer vers…
+faces-new-person = Une nouvelle personne
+faces-unnamed-n = Personne sans nom ({ $n } photos)
+faces-not-this-person = { $n ->
+    [one] Pas cette personne
+   *[other] Pas cette personne (ces { $n } visages)
+}
+faces-ignore = { $n ->
+    [one] Ignorer ce visage
+   *[other] Ignorer ces { $n } visages
+}
+faces-ignore-hint = Un inconnu, une affiche, une statue : tenu hors des groupes
+faces-not-a-face = { $n ->
+    [one] Pas un visage
+   *[other] Pas des visages ({ $n })
+}
+faces-corrected = { $n ->
+    [one] 1 visage corrigé
+   *[other] { $n } visages corrigés
+}
+faces-selected = { $n ->
+    [one] 1 visage sélectionné
+   *[other] { $n } visages sélectionnés
+}
+faces-select-all = Tout sélectionner
+faces-clear = Effacer
+faces-back = Personnes
+faces-hint = Cliquez sur des visages pour les sélectionner, clic droit pour en corriger un.
 scanning = Recherche des photos…
 
 bar-import = Importer
@@ -898,6 +1008,11 @@ edit-p-background = Fond
 edit-p-radius = Rayon
 edit-vignette-note = À gauche du milieu, les coins sont éclaircis à la place.
 edit-halo = Halo léger (lisible sur toute photo)
+edit-font-default = Police intégrée
+edit-bold = Gras
+edit-italic = Italique
+edit-text-box-hint = Faites glisser le texte pour le déplacer ; le coin carré le redimensionne, le coin rond le fait pivoter.
+edit-text-level = Remettre le texte droit
 edit-remove-effect = Retirer cet effet
 edit-caption-hint = Ajoutez une légende !
 edit-print-hint = Imprimer cette photo (Ctrl+P)
@@ -1000,8 +1115,10 @@ search-failed-because = La recherche intelligente a échoué : { $error }
 search-failed = la recherche s'est arrêtée de façon inattendue
 search-no-folder = AlbumCraft n'a pas de dossier pour ses données
 search-pack-failed = La recherche intelligente n'a pas pu démarrer : { $error }
+faces-failed = Impossible de rechercher les visages : { $error }
 search-not-analysed = Cette photo n'est pas encore analysée.
 music-dialog-title = Musique pour le diaporama
+file-dialog-failed = Impossible d’afficher le sélecteur de fichiers : { $error }
 filter-music = Musique
 ss-previous = Précédente (←)
 ss-play-pause = Lecture / pause (Espace)
@@ -1463,12 +1580,6 @@ export-unreadable = la photo n'a pas pu être lue
 gallery-too-many = trop de galeries portent ce nom ici
 gallery-none-read = aucune des photos n'a pu être lue
 movie-no-pictures = aucune photo
-movie-ffmpeg-start = FFmpeg n'a pas pu être lancé : { $error }
-movie-ffmpeg-input = FFmpeg n'a pas d'entrée
-movie-ffmpeg-stopped = FFmpeg s'est arrêté ({ $error })
-movie-ffmpeg-failed =
-    FFmpeg a échoué :
-    { $tail }
 root-already = Ce dossier est déjà dans la bibliothèque.
 root-inside = Ce dossier est déjà dans la bibliothèque, dans { $outer }.
 root-excluded = Ce dossier est dans { $folder }, qui est exclu de la bibliothèque.
@@ -1870,3 +1981,179 @@ immich-signed-out = Immich : déconnecté
 immich-reading-tags = Lecture des étiquettes { $done } / { $total }
 menu-immich-connect = Se connecter à Immich…
 menu-immich-sign-out = Se déconnecter d'Immich
+# XMP (xmp_view.rs, backend.rs, settings_view.rs)
+ctx-write-xmp = Écrire les notes en XMP
+ctx-write-xmp-hint = Mettre la note, la légende, les tags, les personnes et les retouches dans le XMP des photos, pour les autres logiciels photo
+settings-xmp-title = XMP
+settings-xmp-intro = À chaque analyse des dossiers, AlbumCraft lit les notes que d'autres logiciels photo gardent en XMP, dans la photo ou dans un fichier annexe à côté. Écrire les notes en XMP, dans le menu d'une photo, y met les notes d'AlbumCraft.
+settings-xmp-embedded = Modifier le XMP à l'intérieur des fichiers photo
+settings-xmp-embedded-hint = Quand une photo contient déjà du XMP (JPEG, PNG), y écrire les notes. Désactivé : elles vont dans un fichier annexe (photo.jpg.xmp) et le fichier photo n'est pas modifié.
+xmp-read = { $n ->
+        [one] Notes d'une photo reprises de son XMP
+       *[other] Notes de { $n } photos reprises de leur XMP
+    }
+xmp-task = { $n ->
+        [one] Écriture du XMP d'une photo
+       *[other] Écriture du XMP de { $n } photos
+    }
+xmp-result =
+    Notes écrites dans le XMP de { $ok } sur { $total ->
+        [one] { $total } photo
+       *[other] { $total } photos
+    } ({ $sidecars } dans des fichiers annexes, { $inside } dans les photos)
+xmp-stopped = L'écriture a été arrêtée avant la fin.
+xmp-failed-list = Non écrites :
+fail-xmp = Impossible d'écrire le XMP : erreur inattendue.
+settings-export-notes = Inclure les notes (XMP)
+settings-export-notes-hint = La note, la légende, les tags et les personnes, dans le XMP de la copie, pour les autres logiciels photo et les sites web. Le lieu suit le réglage ci-dessus.
+export-notes = Notes (XMP)
+export-notes-hint = La note, la légende, les tags et les personnes, dans le XMP de la copie.
+
+# folder_dates.rs: a folder's pictures were taken from one date to another
+folder-dates = { $first } – { $last }
+
+## Date taken (src/date_view.rs; taken-* are made by the core crate's taken.rs)
+
+ctx-date = Date de prise de vue…
+info-date-hint = Modifier la date de prise de vue…
+date-title = Date de prise de vue
+date-intro = { $n ->
+    [one] Quand cette photo a été prise. Le fichier lui-même n'est pas modifié.
+   *[other] Quand ces { $n } photos ont été prises. Les fichiers eux-mêmes ne sont pas modifiés.
+}
+date-mode-set = La même date pour toutes
+date-mode-shift = Décaler toutes les dates d'autant (l'horloge de l'appareil était fausse)
+date-shift-intro = Saisissez la vraie date et l'heure de { $name } (actuellement { $date }) : les autres sont décalées d'autant.
+date-shift-by = Décale chaque photo de { $by }
+date-shift-none = aucun changement
+date-shift-years = { $n ->
+    [one] { $n } an
+   *[other] { $n } ans
+}
+date-shift-days = { $n ->
+    [one] { $n } jour
+   *[other] { $n } jours
+}
+date-unknown-parts = Laissez le mois, le jour ou l'heure vides si vous ne les connaissez pas.
+date-year = Année
+date-month = Mois
+date-day = Jour
+date-time = Heure
+date-time-hint = si connue
+date-unknown = Inconnu
+date-apply = Définir la date
+date-reset = Utiliser la date du fichier
+date-reset-hint = Oublier la date définie dans AlbumCraft et reprendre celle du fichier
+date-bad-year = Saisissez une année, par exemple 1978.
+date-bad-day = Ce jour n'existe pas.
+date-bad-time = Écrivez l'heure sous la forme 10:30.
+date-shift-needs-day = Pour décaler les dates, il faut le jour exact.
+date-changed = { $n ->
+    [one] Date modifiée pour 1 photo.
+   *[other] Date modifiée pour { $n } photos.
+}
+date-left-alone = { $left ->
+    [one] 1 photo sans date exacte est restée telle quelle.
+   *[other] { $left } photos sans date exacte sont restées telles quelles.
+}
+date-month-year = { $month } { $year }
+taken-bad-date = { $text } n'est pas une date (écrivez-la 1978, 1978-07, 1978-07-14 ou 1978-07-14T10:30)
+taken-bad-year = l'année doit être entre { $first } et { $last }
+
+# Locations from a GPS track (geotag_view.rs; core geotag.rs)
+ctx-geotag = Lieux d'après une trace GPS…
+ctx-geotag-hint = Placer les photos le long d'une trace GPX, selon l'heure de chaque prise de vue
+geotag-title = Lieux d'après une trace GPS
+geotag-intro = { $n ->
+    [one] La photo reçoit la position qu'avait la trace GPS au moment de la prise de vue. Le fichier lui-même n'est pas modifié.
+   *[other] Chacune de ces { $n } photos reçoit la position qu'avait la trace GPS au moment de la prise de vue. Les fichiers eux-mêmes ne sont pas modifiés.
+}
+geotag-pick-title = Traces GPX
+geotag-filter = Traces GPX
+geotag-no-file = Aucune trace choisie.
+geotag-pick = Choisir des fichiers GPX…
+geotag-reading = Lecture de la trace et des dates des photos…
+geotag-read-failed = la trace n'a pas pu être lue
+geotag-track-span = { $points ->
+    [one] 1 point, le { $from } (heure de cet ordinateur)
+   *[other] { $points } points, du { $from } au { $to } (heure de cet ordinateur)
+}
+geotag-zone = Fuseau horaire des photos
+geotag-zone-pictures = Celui des photos, sinon celui de cet ordinateur
+geotag-clock = Horloge de l'appareil
+geotag-clock-right = Juste
+geotag-clock-slow = En retard
+geotag-clock-fast = En avance
+geotag-by = de
+geotag-gap = Au plus
+geotag-gap-hint = d'un point de la trace
+geotag-replace = Remplacer aussi les lieux que les photos ont déjà
+geotag-will-place = { $n ->
+    [one] 1 photo sera placée.
+   *[other] { $n } photos seront placées.
+}
+geotag-outside = { $n ->
+    [one] 1 prise quand rien n'était enregistré
+   *[other] { $n } prises quand rien n'était enregistré
+}
+geotag-kept = { $n ->
+    [one] 1 garde son lieu
+   *[other] { $n } gardent leur lieu
+}
+geotag-no-date = { $n ->
+    [one] 1 sans date ni heure
+   *[other] { $n } sans date ni heure
+}
+geotag-best-zone = { $n ->
+    [one] En { $zone }, 1 serait placée.
+   *[other] En { $zone }, { $n } seraient placées.
+}
+geotag-use-zone = L'utiliser
+geotag-apply = Définir les lieux
+geotag-apply-show = Définir et voir sur la carte
+geotag-done = { $n ->
+    [one] Lieu défini pour 1 photo.
+   *[other] Lieu défini pour { $n } photos.
+}
+geotag-map-title = Placées d'après la trace
+geotag-gpx-too-large = { $name } est trop gros pour être une trace GPS
+geotag-no-points = la trace n'a aucun point daté
+
+info-persons = People
+persons-show-boxes = Show faces on the picture
+persons-no-faces = No faces found in this picture.
+persons-unnamed = Unnamed person
+persons-add-face = Add a face
+persons-add-face-hint = Draw a box around a face the program missed
+persons-remove-face = Remove this face
+face-added = Face added
+
+ctx-not-person = Not { $name }
+ctx-not-this-person = Not this person
+ctx-not-person-hint = These pictures are not of this person: the faces are taken out of the group and the name typed on them is removed
+ctx-split-person = Make a new person of these
+ctx-split-person-hint = For a group of two look-alikes: the faces of the selected pictures become a person of their own, and the other faces that match them follow
+persons-use-name = Put this face with this person
+dialog-person = Person
+person-name-label = Name
+person-name-empty = Type a name.
+person-name-taken = Another person is already called { $name }. To make them one person, drag one onto the other in the sidebar.
+person-edit = Edit person…
+person-edit-hint = Name, caption and description of this person
+dialog-delete-faces = Delete all face data
+delete-faces-question = Delete every face found in your pictures, the groups and the saved face pictures from this computer? The names you gave, your corrections and the names typed on pictures stay. Finding faces is turned off; you can turn it on again in Settings, and the pictures will be looked at again.
+delete-faces-yes = Delete face data
+delete-faces-done = Face data deleted
+settings-faces-delete = Delete all face data…
+settings-faces-delete-hint = Removes the faces found, their groups and the saved face pictures from this computer; names and corrections stay
+ctx-no-faces = Exclure de la détection des visages
+ctx-no-faces-hint = Tableaux, affiches, captures d'écran de jeux : leurs visages ne sont pas recherchés ni montrés avec les personnes
+ctx-faces-again = Rechercher à nouveau les visages
+ctx-faces-again-hint = Les visages sont de nouveau recherchés ici et montrés avec les personnes
+ctx-no-faces-by-folder = Exclu de la détection des visages avec { $folder }
+notice-no-faces = Exclu de la détection des visages
+notice-faces-again = Les visages sont de nouveau recherchés
+settings-faces-excluded = Exclus de la détection des visages
+settings-faces-excluded-none = Rien n'est exclu. Faites un clic droit sur des photos ou un dossier pour les exclure (tableaux, captures d'écran de jeux).
+settings-faces-excluded-remove-hint = Rechercher à nouveau les visages ici
+movie-encode-failed = Le film n'a pas pu être fait : { $error }

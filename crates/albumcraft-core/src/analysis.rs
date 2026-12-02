@@ -6,7 +6,7 @@
 //! or changed since, and feeds them a few at a time to the `Pool`'s background queue, which runs
 //! them only while nothing else is waiting. Each result is written at once to the analyser's
 //! file (`ai::store`), so closing the program loses nothing and the next start carries on.
-//! Progress arrives as `Done::Analysis`.
+//! Progress arrives as `Done::Analysis`, in the order of the changes it tells of.
 //!
 //! Analysers always see the picture unedited and turned the right way up.
 
@@ -17,7 +17,7 @@ use crate::imaging::{self, SAMPLE_PREFIX};
 use crate::library::{self, Done, Job, Pool, Report};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 /// How far the analysis of the library is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,8 +38,12 @@ impl Progress {
 /// The results of one analyser, shared with whoever searches them.
 pub type SharedTable = Arc<RwLock<Table>>;
 
-/// Sends an answer to the window (and wakes it); callable from any thread.
+/// Sends an answer to the window (and wakes it); callable from any thread. It must not call
+/// back into the analysis.
 pub type Send_ = Arc<dyn Fn(Done) + Send + Sync>;
+
+/// Pictures an analyser of one kind must not look at (by key): true leaves it out.
+pub type Skip = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// An analyser that fails this many times in a row is stopped until the next start: something
 /// is wrong with it, not with the pictures.
@@ -68,6 +72,8 @@ struct State {
     /// The library's pictures, as last given.
     files: Arc<Vec<FileStamp>>,
     waiting: VecDeque<Waiting>,
+    /// Pictures left out, by kind of result (`Spec.kind`).
+    skips: std::collections::HashMap<String, Skip>,
     /// Jobs given to the pool and not finished.
     in_pool: usize,
     done: usize,
@@ -89,8 +95,9 @@ impl State {
         self.waiting.clear();
         for (i, lane) in self.lanes.iter().enumerate().filter(|(_, l)| !l.stopped) {
             let table = lane.table.read().unwrap_or_else(PoisonError::into_inner);
+            let skip = self.skips.get(&table.spec().kind);
             for (key, modified, bytes) in self.files.iter() {
-                if !key.starts_with(SAMPLE_PREFIX) && !table.has(key, (*modified, *bytes)) {
+                if !key.starts_with(SAMPLE_PREFIX) && !skip.is_some_and(|s| s(key)) && !table.has(key, (*modified, *bytes)) {
                     self.waiting.push_back(Waiting { lane: i, key: key.clone(), stamp: (*modified, *bytes) });
                 }
             }
@@ -106,6 +113,9 @@ struct Inner {
     /// Where the result files are kept (None: nowhere to keep them, nothing is analysed).
     dir: Option<PathBuf>,
     state: Mutex<State>,
+    /// Held from a change until its progress is sent, so that no thread sends a later one
+    /// first. Always taken before `state`.
+    telling: Mutex<()>,
 }
 
 /// The background analysis of one library.
@@ -115,11 +125,25 @@ pub struct Analysis(Arc<Inner>);
 impl Analysis {
     /// `dir`: where the result files are kept (`ai::store::analysis_dir()`).
     pub fn new(pool: Pool, send: Send_, dir: Option<PathBuf>) -> Analysis {
-        Analysis(Arc::new(Inner { pool, send, dir, state: Mutex::new(State::default()) }))
+        Analysis(Arc::new(Inner { pool, send, dir, state: Mutex::new(State::default()), telling: Mutex::new(()) }))
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// To take before making a change whose progress is sent (see `tell`).
+    fn telling(&self) -> MutexGuard<'_, ()> {
+        self.0.telling.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send how far the analysis is after the change made in `state`. The window is told
+    /// without holding the state, and before anyone else can change it and tell.
+    fn tell(&self, telling: MutexGuard<'_, ()>, state: MutexGuard<'_, State>) {
+        let progress = state.progress();
+        drop(state);
+        (self.0.send)(Done::Analysis(progress));
+        drop(telling);
     }
 
     /// Analyse the library with this analyser too, from now on. Gives its results (what was
@@ -146,6 +170,7 @@ impl Analysis {
     /// is there already.
     pub fn add_with(&self, analyser: Arc<dyn Analyser>, table: SharedTable) {
         let spec = analyser.table();
+        let telling = self.telling();
         let mut s = self.state();
         let same = |l: &Lane| l.table.read().unwrap_or_else(PoisonError::into_inner).spec() == &spec;
         match s.lanes.iter_mut().find(|l| same(l)) {
@@ -161,15 +186,14 @@ impl Analysis {
             return;
         }
         s.plan();
-        let progress = s.progress();
-        drop(s);
-        (self.0.send)(Done::Analysis(progress));
+        self.tell(telling, s);
         self.feed();
     }
 
     /// Stop analysing with the analyser of `spec` (its network was removed, or another one is
     /// used now). Its results stay in its file.
     pub fn remove(&self, spec: &Spec) {
+        let telling = self.telling();
         let mut s = self.state();
         let before = s.lanes.len();
         // lanes are known by their place in the list: jobs given out keep theirs, so the lane
@@ -183,9 +207,7 @@ impl Analysis {
             return;
         }
         s.plan();
-        let progress = s.progress();
-        drop(s);
-        (self.0.send)(Done::Analysis(progress));
+        self.tell(telling, s);
     }
 
     /// The library's pictures as last given (path, file date, size).
@@ -201,25 +223,40 @@ impl Analysis {
     /// These are the library's pictures now (after a scan): analyse the ones that are new or
     /// changed.
     pub fn set_pictures(&self, files: Vec<FileStamp>) {
+        let telling = self.telling();
         let mut s = self.state();
         s.files = Arc::new(files);
         s.plan();
-        let progress = s.progress();
-        drop(s);
-        (self.0.send)(Done::Analysis(progress));
+        self.tell(telling, s);
+        self.feed();
+    }
+
+    /// Leave out the pictures `skip` says, for the analysers of `kind` (None: none left out).
+    /// What was found in them before stays in the file.
+    pub fn set_skip(&self, kind: &str, skip: Option<Skip>) {
+        let telling = self.telling();
+        let mut s = self.state();
+        match skip {
+            Some(f) => s.skips.insert(kind.to_string(), f),
+            None => s.skips.remove(kind),
+        };
+        if s.files.is_empty() {
+            return;
+        }
+        s.plan();
+        self.tell(telling, s);
         self.feed();
     }
 
     /// Stop giving out work (what is being analysed right now is finished), or carry on.
     pub fn set_paused(&self, paused: bool) {
+        let telling = self.telling();
         let mut s = self.state();
         if s.paused == paused {
             return;
         }
         s.paused = paused;
-        let progress = s.progress();
-        drop(s);
-        (self.0.send)(Done::Analysis(progress));
+        self.tell(telling, s);
         self.feed();
     }
 
@@ -240,14 +277,17 @@ impl Analysis {
             s.in_pool += 1;
             let work = move || {
                 let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look_at(&*analyser, &w.key))).unwrap_or_else(|_| Found::Failed("unexpected error".into()));
-                me.finished(round, w, found)
+                me.finished(round, w, found);
+                // the progress is sent already (in order): nothing for the pool to tell
+                Done::Dropped(vec![])
             };
             self.0.pool.push(Job::Background(Box::new(work)), false);
         }
     }
 
     /// A job ended: keep what it found, count it, give out the next one.
-    fn finished(&self, round: u64, w: Waiting, found: Found) -> Done {
+    fn finished(&self, round: u64, w: Waiting, found: Found) {
+        let telling = self.telling();
         let mut s = self.state();
         s.in_pool = s.in_pool.saturating_sub(1);
         let mut gave_up = None;
@@ -276,13 +316,11 @@ impl Analysis {
             s.waiting.retain(|x| x.lane != w.lane);
             s.total = s.total.saturating_sub(before - s.waiting.len());
         }
-        let progress = s.progress();
-        drop(s);
+        self.tell(telling, s);
         if let Some(e) = gave_up {
             (self.0.send)(Done::Report(Report::failed(crate::msg!("analysis-stopped", "The analysis of the pictures was stopped: it failed {n} times in a row ({error}). It will be tried again the next time AlbumCraft starts.", n = MAX_FAILURES, error = e).to_string())));
         }
         self.feed();
-        Done::Analysis(progress)
     }
 }
 
@@ -294,12 +332,18 @@ enum Found {
     Failed(String),
 }
 
+/// The longest side of the full-size picture an analyser may ask for.
+const FULL_DIM: u32 = 4096;
+
 fn look_at(analyser: &dyn Analyser, key: &str) -> Found {
     let dim = analyser.input_dim().max(1);
     // small inputs come from the thumbnail cache, nearly free
     let picture = if dim <= library::THUMB_DIM { library::cached_thumbnail(key, library::THUMB_DIM) } else { imaging::load_source(key, dim) };
     let Some(picture) = picture else { return Found::Records(vec![]) };
-    match analyser.analyse(&picture) {
+    // a small face is cut from the full-size picture (decoded only then); 4096 px is enough
+    // for a face and keeps a panorama from taking all the memory
+    let full = || imaging::load_source(key, FULL_DIM);
+    match analyser.analyse_full(&picture, &full) {
         Ok(records) => Found::Records(records),
         Err(e) => Found::Failed(e),
     }
@@ -485,6 +529,45 @@ mod tests {
         assert_eq!(analysis.progress().total, 9);
         let _ = std::fs::remove_dir_all(&s.dir);
         let _ = std::fs::remove_dir_all(&again.dir);
+    }
+
+    /// A worker that is slow to send must not be overtaken by one that finished after it.
+    #[test]
+    fn progress_arrives_in_order_when_sending_is_slow() {
+        let s = setup("order");
+        let (tx, rx) = channel();
+        let send: Send_ = Arc::new(move |d: Done| {
+            if matches!(d, Done::Analysis(p) if p.done % 2 == 1) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = tx.send(d);
+        });
+        let analysis = Analysis::new(s.pool.clone(), send, Some(s.dir.join("analysis")));
+        analysis.add(Sizes::new("sizes-order")).unwrap();
+        analysis.set_pictures(pictures(&s.dir, 8));
+        let done: Vec<usize> = wait_done(&rx).iter().map(|p| p.done).collect();
+        assert_eq!(done, (0..=8).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn pictures_left_out_are_not_analysed() {
+        let s = setup("skip");
+        let files = pictures(&s.dir, 5);
+        let sizes = Sizes::new("sizes-skip");
+        let table = s.analysis.add(sizes.clone()).unwrap();
+        let out = files[1].0.clone();
+        s.analysis.set_skip("test", Some(Arc::new(move |k: &str| k == out)));
+        // another kind's list leaves nothing out of this one
+        s.analysis.set_skip("faces", Some(Arc::new(|_: &str| true)));
+        s.analysis.set_pictures(files.clone());
+        assert_eq!(wait_done(&s.rx).last(), Some(&Progress { done: 4, total: 4, paused: false }));
+        assert_eq!(sizes.seen.load(Ordering::SeqCst), 4);
+        assert!(table.read().unwrap().get(&files[1].0, (files[1].1, files[1].2)).is_none());
+        // taken back in: it is analysed then
+        s.analysis.set_skip("test", None);
+        assert_eq!(wait_done(&s.rx).last(), Some(&Progress { done: 1, total: 1, paused: false }));
+        assert_eq!(sizes.seen.load(Ordering::SeqCst), 5);
     }
 
     #[test]

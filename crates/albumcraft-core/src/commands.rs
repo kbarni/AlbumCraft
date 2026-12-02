@@ -12,7 +12,7 @@ use crate::geo::{self, LatLon, Place};
 use crate::imaging::{self, EditOp};
 use crate::library::{self, Album, Flag, Folder, Photo, Store, MAX_RATING};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What a command needs from the app.
@@ -23,6 +23,12 @@ pub trait Host {
     fn photos(&self) -> &[Photo];
     fn folders(&self) -> &[Folder];
     fn find(&self, key: &str) -> Option<usize>;
+    /// The file's own date taken (Unix seconds, this computer's time zone): its EXIF date, else
+    /// the file's date. The window knows it already; without one the file is read.
+    fn file_taken(&self, id: usize) -> Option<i64> {
+        let p = self.photos().get(id)?;
+        crate::import::date_taken(&p.key).or(Some(p.modified))
+    }
     /// A picture's notes or edits changed (the window refreshes its thumbnail).
     fn changed(&mut self, _id: usize) {}
     /// Look for pictures again after the library's folders changed.
@@ -46,8 +52,17 @@ pub trait Host {
     /// not looked at yet may be missing.
     fn file_gps(&mut self) -> &HashMap<String, Option<LatLon>>;
     /// How far the background analysis of the library is (only the window runs it).
+    /// The library's faces and their groups (`faces::FaceIndex`), when faces are found.
+    fn faces(&self) -> Option<std::sync::Arc<crate::faces::FaceIndex>> {
+        None
+    }
     fn analysis(&self) -> Option<crate::analysis::Progress> {
         None
+    }
+    /// Remove every face found, the groups, the reference faces and the face crops from this
+    /// computer (the window also clears what it shows).
+    fn delete_face_data(&mut self) -> Result<(), String> {
+        crate::faces::delete_face_files()
     }
 }
 
@@ -80,6 +95,53 @@ pub fn remove_place(host: &mut dyn Host, ids: &[usize], back_to_file: bool) {
         }
         host.changed(id);
     }
+}
+
+/// The date a picture was taken as AlbumCraft uses it: the user's (`Meta.taken`), else the
+/// file's (`file`, Unix seconds in this computer's time zone).
+pub fn taken_of(store: &Store, key: &str, file: Option<i64>) -> Option<craft_metadata::DateTime> {
+    store.meta.get(key).and_then(|m| m.taken).or_else(|| file.and_then(crate::taken::from_seconds))
+}
+
+/// File dates before this (1 January 1980) come from a camera whose clock was never set.
+const EARLIEST_FILE_DATE: i64 = 315_532_800;
+
+/// The first and last day a date stands for, as (year, month, day): a year or a month alone
+/// covers all its days.
+fn date_span(d: &craft_metadata::DateTime) -> ((u16, u8, u8), (u16, u8, u8)) {
+    use craft_metadata::DatePrecision;
+    match d.precision {
+        DatePrecision::Year => ((d.year, 1, 1), (d.year, 12, 31)),
+        DatePrecision::Month => ((d.year, d.month, 1), (d.year, d.month, 31)),
+        DatePrecision::Full => ((d.year, d.month, d.day), (d.year, d.month, d.day)),
+    }
+}
+
+/// Set the date these pictures were taken (Some) or go back to the files' own dates (None).
+pub fn set_taken(host: &mut dyn Host, ids: &[usize], date: Option<craft_metadata::DateTime>) {
+    for &id in ids {
+        if let Some(m) = meta_mut(host, id) {
+            m.taken = date;
+        }
+        host.changed(id);
+    }
+}
+
+/// Move the date of these pictures by `secs` (a camera clock that was off): from the date set
+/// in AlbumCraft, else the file's (`file_taken`). Returns how many moved; a picture with no
+/// date, or only a year or a month, is left as it is.
+pub fn shift_taken(host: &mut dyn Host, ids: &[usize], secs: i64, file_taken: &dyn Fn(&str) -> Option<i64>) -> usize {
+    let mut moved = 0;
+    for &id in ids {
+        let Some(key) = host.photos().get(id).map(|p| p.key.clone()) else { continue };
+        let Some(to) = taken_of(host.store(), &key, file_taken(&key)).and_then(|d| crate::taken::shifted(&d, secs)) else { continue };
+        if let Some(m) = meta_mut(host, id) {
+            m.taken = Some(to);
+            moved += 1;
+        }
+        host.changed(id);
+    }
+    moved
 }
 
 /// What `move_on_disk` did: the (old, new) paths moved and why the others were not.
@@ -262,6 +324,8 @@ pub fn specs() -> Vec<Spec> {
                     "flag": { "type": "string", "enum": ["pick", "reject", "none"] },
                     "min_rating": { "type": "integer", "minimum": 0, "maximum": 5 },
                     "has_location": { "type": "boolean", "description": "Only pictures with (true) or without (false) a location" },
+                    "taken_from": { "type": "string", "description": "Only pictures taken on or after this date: 1978, 1978-07 or 1978-07-14 (a year or a month counts from its start). Pictures without a usable date are left out; a date known only to the year or month counts when its span touches the range" },
+                    "taken_to": { "type": "string", "description": "Only pictures taken on or before this date: 1978, 1978-07 or 1978-07-14 (a year or a month counts to its end)" },
                     "near": { "type": "object", "description": "Only pictures taken within radius_km of a point",
                         "properties": { "latitude": { "type": "number" }, "longitude": { "type": "number" }, "radius_km": { "type": "number", "minimum": 0, "default": 10 } },
                         "required": ["latitude", "longitude"] },
@@ -401,6 +465,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
                     "max_size": { "type": "integer", "minimum": 0, "description": "Longest side; 0 = full size", "default": 0, "required": false },
                     "quality": { "type": "integer", "minimum": 50, "maximum": 100, "default": 90, "required": false },
                     "include_location": { "type": "boolean", "description": "Write the picture's location (GPS) into the copy; default: the setting of the Export window", "required": false },
+                    "include_notes": { "type": "boolean", "description": "Put the picture's rating, caption, tags and people in the copy's XMP; default: the setting of the Export window", "required": false },
                     "include_camera_info": { "type": "boolean", "description": "Copy the original's camera information (EXIF: camera, lens, exposure, date taken; not the location) into the copy; default: the setting of the Export window", "required": false },
                     "creator": { "type": "string", "description": "The creator's name written into the copy (EXIF Artist); default: the one set in Settings", "required": false },
                     "copyright": { "type": "string", "description": "The copyright notice written into the copy (EXIF Copyright); default: the one set in Settings", "required": false }
@@ -443,6 +508,11 @@ Call `rescan` afterwards to see the new pictures in the library.",
                 "key": { "type": "string", "description": "The picture (its file path)" },
                 "name": { "type": "string", "description": "The new file name, e.g. \"Beach at dawn\" or \"beach.jpg\"" }
             }, "required": ["key", "name"] }),
+        },
+        Spec {
+            name: "write_xmp",
+            description: "Write the pictures' notes (rating, pick / reject, caption, tags with their hierarchy, people, a location the user set, edits) into their XMP, for other photo programs. Goes into the picture's sidecar file when it has one; else into the XMP block already inside the file (JPEG, PNG) unless the user turned that off; else into a new sidecar (photo.jpg.xmp). Everything else in the XMP is kept. Only when the user asked for it.",
+            schema: || keys_schema(json!({})),
         },
         Spec {
             name: "move_pictures",
@@ -571,6 +641,31 @@ Call `rescan` afterwards to see the new pictures in the library.",
             },
         },
         Spec {
+            name: "geotag_from_gpx",
+            description: "Set where pictures were taken from GPS track logs (GPX files, e.g. from a phone app or a hiking GPS): each picture gets the position the track had when it was taken, interpolated between the two logged points around that time. GPX times are UTC; give `time_zone` when the pictures' times are local time of another zone than this computer's (the camera's own offset is used when it wrote one), and `clock_shift_seconds` when the camera clock was off (+120 for a clock 2 minutes slow). Pictures that already have a location are kept unless `replace_existing`. Kept in the library like set_location; the files are not changed. With `dry_run`, nothing is changed and the answer says what would be. When few are placed, `best_time_zone` in the answer is the zone that would place the most.",
+            schema: || {
+                keys_schema(json!({
+                    "gpx_files": { "type": "array", "items": { "type": "string" }, "description": "Paths of the GPX files" },
+                    "time_zone": { "type": "string", "description": "\"pictures\" (default: the zone each picture says, else this computer's), or a UTC offset such as \"+02:00\", \"-03:30\", \"UTC\"", "required": false },
+                    "clock_shift_seconds": { "type": "integer", "description": "Added to every picture's time", "required": false },
+                    "max_gap_seconds": { "type": "number", "description": "A picture further than this from a logged point gets no position (default 600)", "minimum": 1, "required": false },
+                    "replace_existing": { "type": "boolean", "default": false, "required": false },
+                    "dry_run": { "type": "boolean", "default": false, "required": false }
+                }))
+            },
+        },
+        Spec {
+            name: "set_date_taken",
+            description: "Set when pictures were taken, for scanned prints or a camera whose clock was wrong (kept in the library, overriding the date in the file; the file is not changed). Give one of: `date` (the same date for all: \"1978\", \"1978-07\", \"1978-07-14\" or \"1978-07-14T10:30\", local time; a year or a month alone when that is all that is known), `shift_seconds` (move each picture's date by this many seconds, e.g. 3600 for a clock an hour behind; pictures with no exact date are left alone), or `reset: true` (back to the files' own dates). Sorting, folder dates, the XMP written and exported copies' EXIF use it.",
+            schema: || {
+                keys_schema(json!({
+                    "date": { "type": "string", "required": false },
+                    "shift_seconds": { "type": "integer", "required": false },
+                    "reset": { "type": "boolean", "required": false }
+                }))
+            },
+        },
+        Spec {
             name: "remove_location",
             description: "Remove the location of pictures, including the GPS position stored in the file (hidden, the file is not changed). With back_to_file, forget the location set in AlbumCraft and use the file's own GPS position again.",
             schema: || keys_schema(json!({ "back_to_file": { "type": "boolean", "default": false, "required": false } })),
@@ -591,6 +686,67 @@ Call `rescan` afterwards to see the new pictures in the library.",
             }, "required": ["tag"] }),
         },
         Spec {
+            name: "list_people",
+            description: "The people of the library: every name (typed on pictures, or given to a group of faces found by face grouping) with how many pictures show that person, then the groups of faces nobody has named yet (a number each, largest first). Faces are found only when the user turned face grouping on (Settings > AI features); the groups are as the window last made them.",
+            schema: || json!({ "type": "object", "properties": {} }),
+        },
+        Spec {
+            name: "name_person",
+            description: "Give a name to a group of faces (a number from list_people), or change it; an empty name takes it away. The name then finds the group's pictures like a name typed on them. When another group already has that name, nothing changes unless merge is true: then the two groups become one person (for good).",
+            schema: || json!({ "type": "object", "properties": {
+                "group": { "type": "integer", "description": "The group of faces (list_people)" },
+                "name": { "type": "string" },
+                "merge": { "type": "boolean", "default": false, "description": "When the name is another group's: make them one person" }
+            }, "required": ["group", "name"] }),
+        },
+        Spec {
+            name: "merge_people",
+            description: "Make two groups of faces one person, for good (the same person seen in two groups: as a child and grown up, with and without glasses). Each is a group number or the name of a group. The kept group keeps its name, or takes the other's when it has none.",
+            schema: || json!({ "type": "object", "properties": {
+                "from": { "description": "Group number or name: the group that is added", "type": ["integer", "string"] },
+                "into": { "description": "Group number or name: the group it is added to", "type": ["integer", "string"] }
+            }, "required": ["from", "into"] }),
+        },
+        Spec {
+            name: "correct_faces",
+            description: "Correct faces found by face grouping, as the user does on a person's faces page: move them to a person (`group`: number or name), to a new person, say they are not that person (they are never put in that group again), ignore them (strangers, posters: left out of the groups) or say they are not faces; `reset` forgets what was decided. A face is a picture key and its place among the picture's faces (`faces` of get_photo / search_photos). The groups follow within a second while the window is open.",
+            schema: || json!({ "type": "object", "properties": {
+                "faces": { "type": "array", "items": { "type": "object", "properties": {
+                    "picture": { "type": "string" }, "face": { "type": "integer" }
+                }, "required": ["picture", "face"] } },
+                "action": { "type": "string", "enum": ["move", "new_person", "not_this_person", "ignore", "not_a_face", "reset"] },
+                "group": { "description": "For move and not_this_person: the group number or name", "type": ["integer", "string"] }
+            }, "required": ["faces", "action"] }),
+        },
+        Spec {
+            name: "same_person_proposals",
+            description: "Groups of faces that may be one person (seen as two: childhood, glasses, profile), closest first, without those the user already answered. Answer with merge_people (yes) or not_same_person (no).",
+            schema: || json!({ "type": "object", "properties": { "limit": { "type": "integer", "default": 20 } } }),
+        },
+        Spec {
+            name: "not_same_person",
+            description: "Say that two groups of faces are two people: they are not proposed as one again.",
+            schema: || json!({ "type": "object", "properties": {
+                "a": { "type": ["integer", "string"] }, "b": { "type": ["integer", "string"] }
+            }, "required": ["a", "b"] }),
+        },
+        Spec {
+            name: "hide_person",
+            description: "Keep a group of faces (strangers, passers-by) out of the list of people, or list it again (`hidden: false`). Its faces stay grouped.",
+            schema: || json!({ "type": "object", "properties": {
+                "group": { "type": ["integer", "string"] }, "hidden": { "type": "boolean", "default": true }
+            }, "required": ["group"] }),
+        },
+        Spec {
+            name: "exclude_from_face_detection",
+            description: "Keep pictures or whole folders (with everything under them) out of face detection: paintings in a museum, screenshots of games, posters. Their faces are not looked for, and those found before are left out of the people. `excluded: false` looks at them again (a picture inside a folder that is kept out stays out with it). Without pictures or folders, only lists what is kept out.",
+            schema: || json!({ "type": "object", "properties": {
+                "keys": { "type": "array", "items": { "type": "string" }, "description": "Pictures, by key" },
+                "folders": { "type": "array", "items": { "type": "string" }, "description": "Folders, as listed by list_folders" },
+                "excluded": { "type": "boolean", "default": true }
+            } }),
+        },
+        Spec {
             name: "ai_status",
             description: "The AI features (faces, smart search, tag proposals; everything is computed on the user's computer): whether this build can run networks, the packs of networks that can be downloaded with their size, licence and whether they are installed, and how far the background analysis of the library is (only while the AlbumCraft window is open).",
             schema: || json!({ "type": "object", "properties": {} }),
@@ -599,6 +755,13 @@ Call `rescan` afterwards to see the new pictures in the library.",
             name: "download_model_pack",
             description: "Download a pack of networks for the AI features (see ai_status for the packs and their sizes) from AlbumCraft's own releases; continues a download that was cut. Nothing about the user or the pictures is sent. Ask the user first: packs are 10 to 400 MB.",
             schema: || json!({ "type": "object", "properties": { "pack": { "type": "string", "description": "The pack's id, from ai_status" } }, "required": ["pack"] }),
+        },
+        Spec {
+            name: "delete_face_data",
+            description: "Delete everything computed about faces on this computer: the faces found, their vectors, the groups and the face crops. Names, corrections and typed people stay in the library; face search is turned off (the user can turn it on again in Settings). Ask the user first, then call with confirm: true.",
+            schema: || json!({ "type": "object", "properties": {
+                "confirm": { "type": "boolean", "description": "Must be true: the user agreed to delete the face data" }
+            }, "required": ["confirm"] }),
         },
         Spec {
             name: "remove_model_pack",
@@ -655,6 +818,43 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
     args.get(name).and_then(|v| v.as_str()).ok_or_else(|| format!("`{name}` (text) is required"))
 }
 
+/// A time zone as an agent writes it: "pictures", "UTC", "+02:00", "UTC-03:30", "+0530", "+2".
+fn parse_zone(z: &str) -> Option<crate::geotag::Zone> {
+    let z = z.trim();
+    if z.eq_ignore_ascii_case("pictures") {
+        return Some(crate::geotag::Zone::Pictures);
+    }
+    let rest = z.strip_prefix("UTC").or_else(|| z.strip_prefix("utc")).or_else(|| z.strip_prefix("GMT")).unwrap_or(z).trim();
+    if rest.is_empty() || rest == "Z" {
+        return Some(crate::geotag::Zone::Fixed(0));
+    }
+    let (sign, digits) = match rest.chars().next()? {
+        '+' => (1, &rest[1..]),
+        '-' | '−' => (-1, &rest[rest.chars().next()?.len_utf8()..]),
+        _ => return None,
+    };
+    let (h, m) = match digits.split_once(':') {
+        Some((h, m)) => (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?),
+        None if digits.len() == 4 => (digits[..2].parse().ok()?, digits[2..].parse().ok()?),
+        None => (digits.parse().ok()?, 0),
+    };
+    (h <= 14 && (0..60).contains(&m) && h * 60 + m <= 14 * 60).then_some(crate::geotag::Zone::Fixed(sign * (h * 60 + m)))
+}
+
+/// Unix seconds as "2024-06-01T10:00:00Z".
+fn utc_text(secs: f64) -> String {
+    chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default()
+}
+
+/// A group of faces given by number or by name.
+fn group_arg(host: &dyn Host, v: Option<&Value>, what: &str) -> Result<u32, String> {
+    match v {
+        Some(Value::Number(n)) => n.as_u64().filter(|&g| g <= u32::MAX as u64).map(|g| g as u32).ok_or(format!("`{what}` is not a group number")),
+        Some(Value::String(n)) => crate::faces::group_named(host.store(), n, None).ok_or(format!("no group of faces is named {n:?} (see list_people)")),
+        _ => Err(format!("`{what}` must be a group number or a name")),
+    }
+}
+
 fn opt_str<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args.get(name).and_then(|v| v.as_str())
 }
@@ -673,24 +873,28 @@ fn opt_bool(args: &Value, name: &str) -> Result<Option<bool>, String> {
     }
 }
 
-fn strings(args: &Value, name: &str) -> Result<Vec<String>, String> {
+fn string_list<'a>(args: &'a Value, name: &str) -> Result<Vec<&'a str>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(vec![]),
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(|s| s.trim().to_string()).ok_or_else(|| format!("`{name}` must be a list of texts"))).collect(),
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().ok_or_else(|| format!("`{name}` must be a list of texts"))).collect(),
         Some(_) => Err(format!("`{name}` must be a list of texts")),
     }
 }
 
+fn strings(args: &Value, name: &str) -> Result<Vec<String>, String> {
+    Ok(string_list(args, name)?.into_iter().map(|s| s.trim().to_string()).collect())
+}
+
 /// The pictures named by `keys`, all of which must be in the library.
 fn ids(host: &dyn Host, args: &Value) -> Result<Vec<usize>, String> {
-    let keys = strings(args, "keys")?;
+    let keys = string_list(args, "keys")?;
     if keys.is_empty() {
         return Err("`keys` must name at least one picture".into());
     }
     if keys.len() > 100_000 {
         return Err("too many pictures in one call".into());
     }
-    keys.iter().map(|k| host.find(k).ok_or_else(|| format!("no picture with key {k:?} in the library"))).collect()
+    keys.into_iter().map(|k| one(host, k)).collect()
 }
 
 /// The AI features are on, or the error an agent gets.
@@ -748,6 +952,7 @@ pub fn parse_edit(v: &Value) -> Result<EditOp, String> {
 
 fn summary(host: &dyn Host, id: usize) -> Value {
     let Some(p) = host.photos().get(id) else { return Value::Null };
+    let faces = host.faces();
     let m = host.store().meta.get(&p.key);
     let folder = host.folders().get(p.folder).map(|f| f.path.clone()).unwrap_or_default();
     json!({
@@ -759,8 +964,14 @@ fn summary(host: &dyn Host, id: usize) -> Value {
         "rating": m.map(|m| m.rating).unwrap_or(0),
         "caption": m.map(|m| m.caption.clone()).unwrap_or_default(),
         "tags": m.map(|m| m.tags.clone()).unwrap_or_default(),
-        "people": m.map(|m| m.people.clone()).unwrap_or_default(),
+        "people": crate::faces::people_of(m, faces.as_ref().map(|i| crate::faces::names_in(i, host.store(), &p.key)).as_ref()),
+        "faces": faces.as_ref().and_then(|i| i.pictures.get(&p.key)).map(|f| f.iter().filter(|f| f.counted).map(|f| json!({
+            "box": f.rect.map(|v| (v * 1000.0).round() / 1000.0),
+            "group": f.group.map(|g| crate::faces::resolve(host.store(), g)),
+            "name": f.group.and_then(|g| crate::faces::name_of(host.store(), g)),
+        })).collect::<Vec<_>>()),
         "edits": m.map(|m| m.edits.len()).unwrap_or(0),
+        "date_taken_set": m.and_then(|m| m.taken).map(|d| d.to_iso()),
     })
 }
 
@@ -769,13 +980,61 @@ fn iso(ts: i64) -> String {
     chrono::Local.timestamp_opt(ts, 0).single().map(|d| d.format("%Y-%m-%dT%H:%M:%S%:z").to_string()).unwrap_or_default()
 }
 
-/// What exporting one picture needs: key, file name, edits, place.
-pub type ExportJob = (String, String, Vec<EditOp>, Option<Place>);
+/// What exporting one picture needs.
+#[derive(Clone, Debug, Default)]
+pub struct ExportJob {
+    pub key: String,
+    /// The file name.
+    pub name: String,
+    pub edits: Vec<EditOp>,
+    pub place: Option<Place>,
+    /// The notes for the copy's XMP (`xmp_sync::for_copy`).
+    pub notes: crate::xmp::XmpNotes,
+}
+
+impl ExportJob {
+    /// The file name without its extension.
+    pub fn stem(&self) -> &str {
+        self.name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&self.name)
+    }
+
+    /// What the copy carries: the notes, and the position when `with_location` (the user's
+    /// place, else the file's GPS; reads the file).
+    pub fn carried(&self, with_location: bool) -> crate::export::Carried {
+        let gps = if with_location { geo::effective(self.place.as_ref(), geo::file_gps(&self.key)) } else { None };
+        crate::export::Carried { gps, notes: self.notes.clone() }
+    }
+}
 
 pub fn export_job(host: &dyn Host, id: usize) -> ExportJob {
     let Some(p) = host.photos().get(id) else { return Default::default() };
-    let place = host.store().meta.get(&p.key).and_then(|m| m.place.clone());
-    (p.key.clone(), p.name.clone(), edits_of(host, id), place)
+    let store = host.store();
+    let meta = store.meta.get(&p.key);
+    let mut notes = meta.map(|m| crate::xmp_sync::for_copy(m, &store.tag_parents)).unwrap_or_default();
+    // the people: the names typed on the picture and the people recognised in it (names only)
+    let faces = host.faces();
+    let people = people_union(store, faces.as_deref(), &p.key);
+    notes.people = (!people.is_empty()).then_some(people);
+    ExportJob { key: p.key.clone(), name: p.name.clone(), edits: edits_of(host, id), place: meta.and_then(|m| m.place.clone()), notes }
+}
+
+/// The people of a picture for its XMP (`Iptc4xmpExt:PersonInImage`): the names typed on it and
+/// the names of the people recognised in it (faces found, drawn or imported), each once. Names
+/// only: nothing about the faces themselves.
+pub fn people_union(store: &Store, faces: Option<&crate::faces::FaceIndex>, key: &str) -> Vec<String> {
+    let empty = crate::faces::FaceIndex::default();
+    let recognised = crate::faces::names_in(faces.unwrap_or(&empty), store, key);
+    crate::faces::people_of(store.meta.get(key), Some(&recognised))
+}
+
+/// The notes to write into a picture's XMP (`xmp_sync::to_write`).
+pub fn xmp_notes_of(store: &Store, faces: Option<&crate::faces::FaceIndex>, key: &str) -> crate::xmp::XmpNotes {
+    let meta = store.meta.get(key).cloned().unwrap_or_default();
+    let mut notes = crate::xmp_sync::to_write(&meta, &store.tag_parents);
+    notes.people = Some(people_union(store, faces, key));
+    // back to the file's date: a date the XMP says (another than the file's) goes
+    notes.date_removed = meta.taken.is_none() && store.xmp_seen.get(key).is_some_and(|s| s.notes.date.is_some());
+    notes
 }
 
 fn edits_of(host: &dyn Host, id: usize) -> Vec<EditOp> {
@@ -825,13 +1084,26 @@ fn hex_color(s: &str) -> Result<[u8; 3], String> {
 
 /// A folder in the library: one with pictures, a library folder, or one inside it.
 fn library_dir(host: &dyn Host, path: &str) -> Result<String, String> {
-    let path = path.trim_end_matches(['/', '\\']);
-    let known = host.folders().iter().any(|f| f.path == path) || host.store().roots.iter().any(|r| r == path);
-    if known || (Path::new(path).is_dir() && host.store().shows_folder(path)) {
-        Ok(path.to_string())
-    } else {
-        Err(format!("{path:?} is not a folder of the library"))
+    let p = Path::new(path);
+    let mut known = host.folders().iter().map(|f| &f.path).chain(&host.store().roots);
+    if let Some(registered) = known.clone().find(|r| r.as_str() == path).or_else(|| known.find(|r| Path::new(r) == p)) {
+        return Ok(registered.clone());
     }
+    if !p.components().any(|c| c == std::path::Component::ParentDir) && p.is_dir() && host.store().shows_folder(path) {
+        let native: PathBuf = p.components().collect();
+        return Ok(native.to_string_lossy().into_owned());
+    }
+    Err(format!("{path:?} is not a folder of the library"))
+}
+
+/// Check the actual directory entry an on-disk command will operate on.
+fn library_disk_dir(host: &dyn Host, path: &str) -> Result<String, String> {
+    let registered = library_dir(host, path)?;
+    let native: PathBuf = Path::new(&registered).components().collect();
+    if native.file_name().is_none() || !native.is_dir() {
+        return Err(format!("{registered:?} is not a movable or removable folder"));
+    }
+    Ok(native.to_string_lossy().into_owned())
 }
 
 fn moved_reply(m: Moves) -> Result<Outcome, String> {
@@ -862,8 +1134,11 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
         "library_info" => {
             let s = host.store();
             let mut people: Vec<String> = s.meta.values().flat_map(|m| m.people.iter().cloned()).collect();
-            people.sort();
-            people.dedup();
+            if host.faces().is_some() {
+                people.extend(s.person_names.iter().filter(|(g, _)| !s.person_merged.contains_key(g)).map(|(_, n)| n.clone()));
+            }
+            people.sort_by_key(|n| crate::tags::key(n));
+            people.dedup_by_key(|n| crate::tags::key(n));
             now(json!({
                 "roots": s.roots,
                 "pictures": host.photos().len(),
@@ -897,6 +1172,8 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                     Some((at, r))
                 }
             };
+            let taken_from = opt_str(args, "taken_from").map(crate::taken::parse).transpose()?.map(|d| date_span(&d).0);
+            let taken_to = opt_str(args, "taken_to").map(crate::taken::parse).transpose()?.map(|d| date_span(&d).1);
             let tag = opt_str(args, "tag").map(str::trim).filter(|t| !t.is_empty());
             // the tag and the tags under it (`tags::family`)
             let tag_family = tag.map(|t| crate::tags::family(host.store(), t));
@@ -921,6 +1198,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let limit = opt_u64(args, "limit")?.unwrap_or(100).clamp(1, 1000) as usize;
             let offset = opt_u64(args, "offset")?.unwrap_or(0) as usize;
             let store = host.store();
+            let faces_in = if person.is_some() { host.faces() } else { None };
             let matching: Vec<usize> = (0..host.photos().len())
                 .filter(|&id| {
                     let p = &host.photos()[id];
@@ -929,7 +1207,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                     if folder.is_some_and(|f| f != fpath) || album.as_ref().is_some_and(|a| !a.contains(&p.key)) {
                         return false;
                     }
-                    if person.is_some_and(|who| !m.is_some_and(|m| m.people.iter().any(|x| x == who))) {
+                    if person.is_some_and(|who| !crate::faces::people_of(m, faces_in.as_ref().map(|i| crate::faces::names_in(i, store, &p.key)).as_ref()).iter().any(|x| crate::tags::key(x) == crate::tags::key(who))) {
                         return false;
                     }
                     if flag.is_some_and(|f| m.map(|m| m.flag).unwrap_or_default() != f) || m.map(|m| m.rating).unwrap_or(0) < min_rating {
@@ -937,6 +1215,13 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                     }
                     if tag_family.as_ref().is_some_and(|f| !m.is_some_and(|m| m.tags.iter().any(|x| f.contains(&crate::tags::key(x))))) {
                         return false;
+                    }
+                    if taken_from.is_some() || taken_to.is_some() {
+                        let d = m.and_then(|m| m.taken).or_else(|| host.file_taken(id).filter(|&t| t >= EARLIEST_FILE_DATE).and_then(crate::taken::from_seconds));
+                        let Some((first, last)) = d.as_ref().map(date_span) else { return false };
+                        if taken_from.is_some_and(|f| last < f) || taken_to.is_some_and(|t| first > t) {
+                            return false;
+                        }
                     }
                     let at = located.as_ref().and_then(|l| l.get(id).copied().flatten());
                     let place_words = || at.map(|a| geo::place_terms(m.and_then(|m| m.place.as_ref()), a)).unwrap_or_default();
@@ -1016,6 +1301,210 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let name = opt_str(args, "name").unwrap_or("");
             set_place(host, &ids, Some(Place::set(at, name)));
             now(json!({ "changed": ids.len(), "place": geo::describe(Some(&Place::set(at, name)), at) }))
+        }
+        "geotag_from_gpx" => {
+            let ids = ids(host, args)?;
+            let files: Vec<String> = string_list(args, "gpx_files")?.into_iter().map(str::to_owned).collect();
+            if files.is_empty() {
+                return Err("`gpx_files` must name at least one GPX file".into());
+            }
+            let zone = match opt_str(args, "time_zone") {
+                None => crate::geotag::Zone::Pictures,
+                Some(z) => parse_zone(z).ok_or("`time_zone` must be \"pictures\" or a UTC offset such as \"+02:00\"")?,
+            };
+            let clock_shift = match args.get("clock_shift_seconds") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v.as_i64().filter(|s| s.unsigned_abs() <= 100 * 366 * 86_400).ok_or("`clock_shift_seconds` must be a whole number of seconds")?,
+            };
+            let max_gap = match args.get("max_gap_seconds") {
+                None | Some(Value::Null) => crate::geotag::DEFAULT_MAX_GAP,
+                Some(v) => v.as_f64().filter(|g| g.is_finite() && *g >= 1.0).ok_or("`max_gap_seconds` must be a number of at least 1")?,
+            };
+            let replace = opt_bool(args, "replace_existing")?.unwrap_or(false);
+            let dry_run = opt_bool(args, "dry_run")?.unwrap_or(false);
+            let log = crate::geotag::read_gpx(&files)?;
+            let keys: Vec<String> = ids.iter().filter_map(|&id| host.photos().get(id).map(|p| p.key.clone())).collect();
+            let photos = crate::geotag::photo_times(host.store(), &keys);
+            let opts = crate::geotag::Options { zone, clock_shift, max_gap, replace };
+            let (found, c) = crate::geotag::matches(&photos, &log, &opts);
+            let mut placed = vec![];
+            for (p, o) in photos.iter().zip(&found) {
+                if let crate::geotag::Outcome::Placed { at, interpolated } = *o {
+                    if !dry_run && let Some(id) = host.find(&p.key) {
+                        set_place(host, &[id], Some(Place::set(at, "")));
+                    }
+                    placed.push(json!({ "key": p.key, "latitude": at.lat, "longitude": at.lon, "between_points": interpolated }));
+                }
+            }
+            let best = crate::geotag::best_zone(&photos, &log, &opts).map(|(m, n)| json!({ "time_zone": crate::geotag::Zone::offset_text(m), "would_place": n }));
+            now(json!({
+                "dry_run": dry_run,
+                "placed": c.placed,
+                "kept_their_location": c.kept,
+                "without_date": c.no_date,
+                "outside_track": c.outside,
+                "track_points": log.points.len(),
+                "track_span_utc": log.span().map(|(a, b)| [utc_text(a), utc_text(b)]),
+                "best_time_zone": best,
+                "pictures": placed,
+            }))
+        }
+        "set_date_taken" => {
+            let ids = ids(host, args)?;
+            let date = opt_str(args, "date");
+            let shift = match args.get("shift_seconds") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or("`shift_seconds` must be a whole number")?),
+            };
+            let reset = opt_bool(args, "reset")?.unwrap_or(false);
+            if [date.is_some(), shift.is_some(), reset].iter().filter(|b| **b).count() != 1 {
+                return Err("give one of `date`, `shift_seconds` or `reset: true`".into());
+            }
+            if let Some(secs) = shift {
+                // a century either way is plenty for a wrong clock
+                if secs.unsigned_abs() > 100 * 366 * 86_400 {
+                    return Err("`shift_seconds` is too large".into());
+                }
+                let moved = shift_taken(host, &ids, secs, &|k: &str| crate::import::date_taken(k));
+                return now(json!({ "changed": moved, "left_alone": ids.len() - moved }));
+            }
+            let d = date.map(crate::taken::parse).transpose()?;
+            set_taken(host, &ids, d);
+            now(json!({ "changed": ids.len(), "date": d.map(|d| d.to_iso()) }))
+        }
+        "list_people" => {
+            let index = host.faces();
+            let empty = crate::faces::FaceIndex::default();
+            let s = host.store();
+            // each name once, with the pictures it is typed on or recognised in
+            let mut by_name: std::collections::BTreeMap<String, (String, HashSet<usize>, HashSet<usize>)> = Default::default();
+            for (id, p) in host.photos().iter().enumerate() {
+                for n in s.meta.get(&p.key).map(|m| m.people.as_slice()).unwrap_or_default() {
+                    by_name.entry(crate::tags::key(n)).or_insert_with(|| (n.clone(), HashSet::new(), HashSet::new())).1.insert(id);
+                }
+                // faces drawn or imported by hand name people with no analysis too
+                for n in crate::faces::names_in(index.as_deref().unwrap_or(&empty), s, &p.key) {
+                    by_name.entry(crate::tags::key(&n)).or_insert_with(|| (n.clone(), HashSet::new(), HashSet::new())).2.insert(id);
+                }
+            }
+            let people: Vec<Value> = by_name
+                .values()
+                .map(|(name, typed, seen)| {
+                    let group = crate::faces::group_named(s, name, None);
+                    json!({ "name": name, "pictures": typed.union(seen).count(), "named_on": typed.len(), "recognised_in": seen.len(), "group": group })
+                })
+                .collect();
+            let unnamed: Vec<Value> = index
+                .iter()
+                .flat_map(|i| i.groups.iter())
+                .filter(|g| g.faces.len() >= crate::faces::MIN_GROUP && crate::faces::name_of(s, g.id).is_none() && !s.hidden_groups.contains(&crate::faces::resolve(s, g.id)))
+                .take(200)
+                .map(|g| json!({ "group": g.id, "faces": g.faces.len(), "pictures": g.pictures, "cover": { "picture": g.cover.0, "face": g.cover.1 } }))
+                .collect();
+            now(json!({ "people": people, "unnamed_groups": unnamed, "faces_found": index.is_some() }))
+        }
+        "name_person" => {
+            let group = args.get("group").and_then(Value::as_u64).filter(|&g| g <= u32::MAX as u64).ok_or("`group` must be a group number from list_people")? as u32;
+            let name = str_arg(args, "name")?.trim().to_string();
+            let merge = opt_bool(args, "merge")?.unwrap_or(false);
+            let known = host.faces().is_some_and(|i| i.group(crate::faces::resolve(host.store(), group)).is_some()) || host.store().person_names.contains_key(&group);
+            if !known {
+                return Err(format!("there is no group of faces {group} (see list_people)"));
+            }
+            match crate::faces::set_name(host.store_mut(), group, &name, merge) {
+                Ok(g) => now(json!({ "group": g, "name": crate::faces::name_of(host.store(), g) })),
+                Err(other) => Err(format!("group {other} is {name:?} already; pass merge: true to make the two groups one person")),
+            }
+        }
+        "correct_faces" => {
+            let index = host.faces().ok_or("no faces were found: face grouping is off, or the library is not analysed yet")?;
+            let list = args.get("faces").and_then(Value::as_array).ok_or("`faces` must be a list of { picture, face }")?;
+            let mut faces = vec![];
+            for f in list {
+                let key = f.get("picture").and_then(Value::as_str).ok_or("each face needs `picture` (a key)")?;
+                let i = f.get("face").and_then(Value::as_u64).filter(|&i| i <= u16::MAX as u64).ok_or("each face needs `face` (its place in the picture)")? as u16;
+                if index.face(key, i).is_none() {
+                    return Err(format!("{key} has no face {i} (see get_photo)"));
+                }
+                faces.push((key.to_string(), i));
+            }
+            let c = match str_arg(args, "action")? {
+                "move" => crate::faces::Correction::MoveTo(group_arg(&*host, args.get("group"), "group")?),
+                "new_person" => crate::faces::Correction::NewPerson,
+                "not_this_person" => crate::faces::Correction::NotThisPerson(group_arg(&*host, args.get("group"), "group")?),
+                "ignore" => crate::faces::Correction::Ignore,
+                "not_a_face" => crate::faces::Correction::NotFace,
+                "reset" => crate::faces::Correction::Reset,
+                other => return Err(format!("unknown action {other:?}")),
+            };
+            let n = crate::faces::correct(host.store_mut(), &index, &faces, c);
+            now(json!({ "corrected": n }))
+        }
+        "same_person_proposals" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(500) as usize;
+            let index = host.faces().ok_or("no faces were found: face grouping is off, or the library is not analysed yet")?;
+            let s = host.store();
+            let r = |g| crate::faces::resolve(s, g);
+            let size = |g: u32| index.groups.iter().filter(|x| r(x.id) == g).map(|x| x.faces.len()).sum::<usize>();
+            let mut seen = HashSet::new();
+            let list: Vec<Value> = index
+                .proposals
+                .iter()
+                .map(|&(a, b, score)| (r(a), r(b), score))
+                .filter(|&(a, b, _)| a != b && !s.refused_merges.contains(&(a.min(b), a.max(b))) && !s.hidden_groups.contains(&a) && !s.hidden_groups.contains(&b))
+                .filter(|&(a, b, _)| seen.insert((a.min(b), a.max(b))))
+                .take(limit)
+                .map(|(a, b, score)| json!({
+                    "a": { "group": a, "name": crate::faces::name_of(s, a), "faces": size(a) },
+                    "b": { "group": b, "name": crate::faces::name_of(s, b), "faces": size(b) },
+                    "likeness": (score * 1000.0).round() / 1000.0,
+                }))
+                .collect();
+            now(json!({ "proposals": list }))
+        }
+        "not_same_person" => {
+            let (a, b) = (group_arg(&*host, args.get("a"), "a")?, group_arg(&*host, args.get("b"), "b")?);
+            let (a, b) = (crate::faces::resolve(host.store(), a), crate::faces::resolve(host.store(), b));
+            if a == b {
+                return Err("these are one person".into());
+            }
+            let pair = (a.min(b), a.max(b));
+            if !host.store().refused_merges.contains(&pair) {
+                host.store_mut().refused_merges.push(pair);
+            }
+            now(json!({ "two_people": [a, b] }))
+        }
+        "exclude_from_face_detection" => {
+            let out = opt_bool(args, "excluded")?.unwrap_or(true);
+            let mut paths: Vec<String> = match args.get("keys") {
+                None | Some(Value::Null) => vec![],
+                _ => ids(&*host, args)?.into_iter().filter_map(|id| host.photos().get(id).map(|p| p.key.clone())).collect(),
+            };
+            for f in string_list(args, "folders")? {
+                paths.push(library_dir(&*host, f)?);
+            }
+            let changed = !paths.is_empty() && host.store_mut().set_no_faces(&paths, out);
+            now(json!({ "changed": changed, "excluded": host.store().faces_excluded }))
+        }
+        "hide_person" => {
+            let g = crate::faces::resolve(host.store(), group_arg(&*host, args.get("group"), "group")?);
+            let hidden = opt_bool(args, "hidden")?.unwrap_or(true);
+            if hidden {
+                host.store_mut().hidden_groups.insert(g);
+            } else {
+                host.store_mut().hidden_groups.remove(&g);
+            }
+            now(json!({ "group": g, "hidden": hidden }))
+        }
+        "merge_people" => {
+            let group_of = group_arg;
+            let (from, into) = (group_of(&*host, args.get("from"), "from")?, group_of(&*host, args.get("into"), "into")?);
+            if crate::faces::resolve(host.store(), from) == crate::faces::resolve(host.store(), into) {
+                return Err("these are one person already".into());
+            }
+            crate::faces::merge_groups(host.store_mut(), from, into);
+            let g = crate::faces::resolve(host.store(), into);
+            now(json!({ "group": g, "name": crate::faces::name_of(host.store(), g) }))
         }
         "list_tags" => {
             fn node(n: &crate::tags::Node) -> Value {
@@ -1238,6 +1727,14 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 if report.ok { Ok(Reply::json(json!({ "downloaded": id, "message": report.text }))) } else { Err(report.text) }
             })))
         }
+        "delete_face_data" => {
+            if opt_bool(args, "confirm")? != Some(true) {
+                return Err("`confirm` must be true, once the user agreed: the faces found and the groups are deleted (names and corrections stay)".into());
+            }
+            host.delete_face_data()?;
+            host.store_mut().faces_enabled = Some(false);
+            now(json!({ "deleted": true, "faces_enabled": false }))
+        }
         "remove_model_pack" => {
             let id = str_arg(args, "pack")?;
             crate::analysis::remove_pack(id)?;
@@ -1436,17 +1933,16 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 creator: opt_str(args, "creator").unwrap_or(&store.export_creator).to_string(),
                 copyright: opt_str(args, "copyright").unwrap_or(&store.export_copyright).to_string(),
                 signature: None,
+                notes: opt_bool(args, "include_notes")?.unwrap_or(store.export_notes),
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
             Ok(Outcome::Later(Box::new(move || {
                 let mut done = vec![];
                 let mut failed = vec![];
-                for (key, name, edits, place) in &jobs {
-                    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
-                    let gps = if with_location { geo::effective(place.as_ref(), geo::file_gps(key)) } else { None };
-                    match crate::export::export_one(key, edits, &dir, stem, &opts, gps, None) {
+                for job in &jobs {
+                    match crate::export::export_one(&job.key, &job.edits, &dir, job.stem(), &opts, &job.carried(with_location), None) {
                         Ok(p) => done.push(p.to_string_lossy().to_string()),
-                        Err(e) => failed.push(json!({ "key": key, "error": e })),
+                        Err(e) => failed.push(json!({ "key": job.key, "error": e })),
                     }
                 }
                 Ok(Reply::json(json!({ "written": done, "failed": failed })))
@@ -1487,7 +1983,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             now(json!({ "moved": done.moved, "not_moved": done.failed, "refused_by_trash": done.refused, "message": done.report().text }))
         }
         "trash_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             if opt_bool(args, "confirm")? != Some(true) {
                 return Err("`confirm` must be true, once the user agreed: the folder and everything in it go to the system's trash".into());
             }
@@ -1499,15 +1995,19 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             now(json!({ "moved": done.moved, "not_moved": done.failed, "refused_by_trash": done.refused, "message": done.report().text }))
         }
         "delete_permanently" => {
-            let paths = strings(args, "paths")?;
+            let paths = string_list(args, "paths")?;
             if paths.is_empty() {
                 return Err("`paths` is empty".into());
             }
-            for p in &paths {
+            let paths = paths.into_iter().map(|p| {
                 if host.find(p).is_none() {
-                    library_dir(host, p)?;
+                    library_disk_dir(host, p)
+                } else if std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) {
+                    Ok(p.to_owned())
+                } else {
+                    Err(format!("{p:?} is not an existing picture file"))
                 }
-            }
+            }).collect::<Result<Vec<_>, _>>()?;
             if opt_bool(args, "confirm")? != Some(true) {
                 return Err("`confirm` must be true, once the user agreed: these are deleted for good and can't be brought back".into());
             }
@@ -1517,6 +2017,32 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let r = library::delete_permanently(&paths, &|_, _| true);
             host.rescan();
             if r.ok { now(json!({ "message": r.text })) } else { Err(r.text) }
+        }
+        "write_xmp" => {
+            let ids = ids(host, args)?;
+            if ids.len() > 2000 {
+                return Err("at most 2000 pictures in one call".into());
+            }
+            let embedded_ok = host.store().xmp_embedded;
+            let mut written = vec![];
+            let mut failed = vec![];
+            for id in ids {
+                let Some(key) = host.photos().get(id).map(|p| p.key.clone()) else { continue };
+                let faces = host.faces();
+                let notes = xmp_notes_of(host.store(), faces.as_deref(), &key);
+                match crate::xmp_sync::write(&key, &notes, embedded_ok) {
+                    Ok((w, seen)) => {
+                        host.store_mut().xmp_seen.insert(key.clone(), seen);
+                        let into = match w {
+                            crate::xmp::Written::Embedded => "inside the file".to_string(),
+                            crate::xmp::Written::Sidecar(p) => p.to_string_lossy().into_owned(),
+                        };
+                        written.push(json!({ "key": key, "written_to": into }));
+                    }
+                    Err(e) => failed.push(json!({ "key": key, "error": e })),
+                }
+            }
+            Ok(Outcome::Now(Reply::json(json!({ "written": written, "failed": failed }))))
         }
         "rename_picture" => {
             let id = one(host, str_arg(args, "key")?)?;
@@ -1538,12 +2064,12 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             moved_reply(move_on_disk(host, &pairs))
         }
         "rename_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             let to = crate::files::renamed_folder(&path, str_arg(args, "name")?)?;
             moved_reply(move_on_disk(host, &[(path, to)]))
         }
         "move_folder" => {
-            let path = library_dir(host, str_arg(args, "path")?)?;
+            let path = library_disk_dir(host, str_arg(args, "path")?)?;
             let into = str_arg(args, "into")?;
             library_folder(host.store(), into)?;
             let to = crate::files::moved_into(&path, into)?;
@@ -1634,8 +2160,8 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let size = if opt_bool(args, "hd")?.unwrap_or(false) { (1920, 1080) } else { (1280, 720) };
             let pictures: Vec<(String, Vec<EditOp>)> = ids.iter().map(|&id| (host.photos()[id].key.clone(), edits_of(host, id))).collect();
             Ok(Outcome::Later(Box::new(move || {
-                if !crate::movie::ffmpeg_available() {
-                    return Err("making movies needs the FFmpeg program, which wasn't found".into());
+                if !crate::movie::available() {
+                    return Err("this build has no video support, so it can't make movies".into());
                 }
                 crate::movie::make(&path, &pictures, size, &s, &|_| true)?;
                 Ok(Reply::json(json!({ "movie": path.to_string_lossy(), "seconds": crate::movie::duration(pictures.len(), &s) })))
@@ -1795,6 +2321,8 @@ pub struct Headless {
     /// The files' GPS positions, read on first need (and cached on disk in `gps_cache`).
     gps: Option<HashMap<String, Option<LatLon>>>,
     pub gps_cache: Option<PathBuf>,
+    /// The faces as last grouped by the window, read on first need.
+    faces: std::sync::OnceLock<Option<std::sync::Arc<crate::faces::FaceIndex>>>,
 }
 
 impl Headless {
@@ -1811,7 +2339,7 @@ impl Headless {
                 ))
             }
         };
-        let mut h = Headless { path, store, photos: vec![], folders: vec![], index: Default::default(), gps: None, gps_cache: geo::gps_cache_path() };
+        let mut h = Headless { path, store, photos: vec![], folders: vec![], index: Default::default(), gps: None, gps_cache: geo::gps_cache_path(), faces: Default::default() };
         h.rescan();
         Ok(h)
     }
@@ -1830,12 +2358,12 @@ impl Headless {
         scanned.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in scanned {
             let fi = self.folders.len();
-            let name = path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&path).to_string();
+            let name = crate::files::name_of(&path);
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
                 let id = self.photos.len();
-                let pname = key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string();
+                let pname = crate::files::name_of(&key);
                 self.index.insert(key.clone(), id);
                 self.photos.push(Photo { key, name: pname, folder: fi, modified, bytes });
                 ids.push(id);
@@ -1846,6 +2374,18 @@ impl Headless {
 }
 
 impl Host for Headless {
+    fn faces(&self) -> Option<std::sync::Arc<crate::faces::FaceIndex>> {
+        self.faces
+            .get_or_init(|| {
+                if !(self.store.ai_enabled && self.store.faces_enabled == Some(true)) {
+                    return None;
+                }
+                let files: Vec<crate::geo::FileStamp> = self.photos.iter().map(|p| (p.key.clone(), p.modified, p.bytes)).collect();
+                crate::faces::saved_index(&files, &crate::faces::decided(&self.store)).map(std::sync::Arc::new)
+            })
+            .clone()
+    }
+
     fn store(&self) -> &Store {
         &self.store
     }
@@ -1880,7 +2420,7 @@ impl Host for Headless {
 pub fn read_only(name: &str) -> bool {
     matches!(
         name,
-        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags"
+        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals"
     )
 }
 
@@ -1906,6 +2446,232 @@ mod tests {
         let mut h = Headless::open(dir.join("library.json")).unwrap();
         h.gps_cache = Some(dir.join("gps.json"));
         (dir, h, keys)
+    }
+
+    #[test]
+    fn pictures_and_folders_are_kept_out_of_face_detection() {
+        let (dir, mut h, keys) = fixture("nofaces");
+        h.rescan();
+        let folder = dir.join("pics").to_string_lossy().to_string();
+        let r = call(&mut h, "exclude_from_face_detection", json!({ "keys": [keys[0]] })).unwrap();
+        assert_eq!((r["changed"].clone(), r["excluded"].clone()), (json!(true), json!([keys[0]])));
+        let r = call(&mut h, "exclude_from_face_detection", json!({ "folders": [folder] })).unwrap();
+        assert_eq!(r["excluded"], json!([folder]), "the folder takes the place of its picture");
+        // nothing named: the list only
+        assert_eq!(call(&mut h, "exclude_from_face_detection", json!({})).unwrap()["changed"], false);
+        let r = call(&mut h, "exclude_from_face_detection", json!({ "folders": [folder], "excluded": false })).unwrap();
+        assert_eq!(r["excluded"], json!([]));
+        assert!(call(&mut h, "exclude_from_face_detection", json!({ "keys": ["/no/such.jpg"] })).is_err());
+        assert!(call(&mut h, "exclude_from_face_detection", json!({ "folders": ["/no/such/folder"] })).is_err());
+        assert!(call(&mut h, "exclude_from_face_detection", json!({ "keys": [keys[1]], "excluded": "yes" })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_exact_paths_keep_whitespace_and_literal_backslashes() {
+        let (dir, mut h, _) = fixture("exact-paths");
+        let plain = dir.join("pics/people");
+        let spaced = dir.join("pics/people ");
+        let literal = dir.join("pics/people\\");
+        for folder in [&plain, &spaced, &literal] {
+            std::fs::create_dir(folder).unwrap();
+            image::RgbImage::new(1, 1).save(folder.join(" face.jpg")).unwrap();
+        }
+        h.rescan();
+        let exact = spaced.join(" face.jpg");
+        let key = exact.to_str().unwrap();
+        let value = call(&mut h, "get_photo", json!({ "key": key })).unwrap();
+        assert_eq!(value["key"], key);
+        call(&mut h, "tag_photos", json!({ "keys": [key], "add_tags": ["  family  "] })).unwrap();
+        assert_eq!(h.store.meta[key].tags, ["family"]);
+        // Simulate an exact key restored from the catalogue. It must not be trimmed
+        // onto a different picture before the command looks it up.
+        let padded = format!("{key} ");
+        let mut photo = h.photos[h.index[key]].clone();
+        photo.key.clone_from(&padded);
+        h.index.insert(padded.clone(), h.photos.len());
+        h.photos.push(photo);
+        call(&mut h, "tag_photos", json!({ "keys": [padded], "add_tags": ["other"] })).unwrap();
+        assert_eq!(h.store.meta[&padded].tags, ["other"]);
+        assert_eq!(h.store.meta[key].tags, ["family"]);
+
+        let spaced_path = spaced.to_str().unwrap();
+        let literal_path = literal.to_str().unwrap();
+        let plain_path = plain.to_str().unwrap();
+        let excluded = call(&mut h, "exclude_from_face_detection", json!({ "folders": [spaced_path, literal_path] })).unwrap();
+        assert_eq!(excluded["excluded"], json!([spaced_path, literal_path]));
+        assert!(h.store.no_faces(plain_path).is_none());
+        let renamed = dir.join("pics/renamed");
+        call(&mut h, "rename_folder", json!({ "path": format!("{spaced_path}/"), "name": "renamed" })).unwrap();
+        assert!(plain.is_dir() && literal.is_dir() && !spaced.exists());
+        assert_eq!(h.store.meta[renamed.join(" face.jpg").to_str().unwrap()].tags, ["family"]);
+        assert!(h.store.no_faces(renamed.to_str().unwrap()).is_some());
+
+        assert!(call(&mut h, "delete_permanently", json!({ "paths": [literal_path], "confirm": false })).is_err());
+        assert!(call(&mut h, "delete_permanently", json!({ "paths": [literal_path, dir.join("missing")], "confirm": true })).is_err());
+        assert!(library_dir(&h, dir.join("pics/../").to_str().unwrap()).is_err());
+        assert!(literal.is_dir());
+        call(&mut h, "delete_permanently", json!({ "paths": [format!("{literal_path}/")], "confirm": true })).unwrap();
+        assert!(plain.is_dir() && renamed.is_dir() && !literal.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mcp_exact_paths_use_registered_root_spelling() {
+        let (dir, mut h, _) = fixture("exact-root");
+        let registered = h.store.roots[0].clone();
+        let alias = format!("{registered}{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(library_dir(&h, &alias).unwrap(), registered);
+        let root = dir.ancestors().last().unwrap().to_str().unwrap();
+        h.store.roots = vec![root.into()];
+        assert_eq!(library_dir(&h, root).unwrap(), root);
+        assert!(library_disk_dir(&h, root).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_display_names_survive_rescans_and_moves() {
+        let (dir, mut h, _) = fixture("native-names");
+        let folder = dir.join("pics/album\\holiday");
+        std::fs::create_dir(&folder).unwrap();
+        let original = folder.join("a\\b.jpg");
+        image::RgbImage::new(1, 1).save(&original).unwrap();
+        h.rescan();
+        let found = call(&mut h, "get_photo", json!({ "key": original })).unwrap();
+        assert_eq!(found["name"], "a\\b.jpg");
+        assert_eq!(h.folders.iter().find(|f| f.path == folder.to_str().unwrap()).unwrap().name, "album\\holiday");
+        call(&mut h, "rename_folder", json!({ "path": folder, "name": "renamed" })).unwrap();
+        let moved = dir.join("pics/renamed/a\\b.jpg");
+        let found = call(&mut h, "get_photo", json!({ "key": moved })).unwrap();
+        assert_eq!(found["key"], moved.to_str().unwrap());
+        assert_eq!(found["name"], "a\\b.jpg");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn geotagging_from_a_track_log() {
+        let (dir, mut h, keys) = fixture("geotag");
+        h.rescan();
+        // logged every minute from 10:00 to 10:30 UTC, going north
+        let mut gpx = String::from(r#"<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>"#);
+        for i in 0..=30 {
+            gpx += &format!(r#"<trkpt lat="{}" lon="-0.58"><time>2024-06-01T10:{i:02}:00Z</time></trkpt>"#, 44.0 + f64::from(i) * 0.01);
+        }
+        gpx += "</trkseg></trk></gpx>";
+        let track = dir.join("walk.gpx");
+        std::fs::write(&track, gpx).unwrap();
+        let track = track.to_string_lossy().to_string();
+        // 12:10:30 and 13:00 local time in UTC+02:00: in the track, and half an hour after it
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[1]], "date": "2024-06-01T12:10:30" })).unwrap();
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[2]], "date": "2024-06-01T13:00:00" })).unwrap();
+        let args = json!({ "keys": keys, "gpx_files": [track], "time_zone": "+02:00", "dry_run": true });
+        let dry = call(&mut h, "geotag_from_gpx", args.clone()).unwrap();
+        assert_eq!((dry["placed"].as_u64(), dry["without_date"].as_u64(), dry["outside_track"].as_u64()), (Some(1), Some(1), Some(1)), "{dry}");
+        assert!(h.store.meta.get(&keys[1]).and_then(|m| m.place.as_ref()).is_none(), "a dry run changes nothing");
+        let mut real = args;
+        real["dry_run"] = json!(false);
+        let done = call(&mut h, "geotag_from_gpx", real).unwrap();
+        let lat = done["pictures"][0]["latitude"].as_f64().unwrap();
+        assert!((lat - 44.105).abs() < 1e-9, "{done}");
+        assert!(matches!(h.store.meta.get(&keys[1]).and_then(|m| m.place.as_ref()), Some(Place::Set { .. })));
+        // read as UTC the picture is two hours after the track: only UTC+02:00 places it
+        let utc = call(&mut h, "geotag_from_gpx", json!({ "keys": [keys[1]], "gpx_files": [track], "time_zone": "UTC", "dry_run": true, "replace_existing": true })).unwrap();
+        assert_eq!(utc["placed"], 0);
+        assert_eq!(utc["best_time_zone"]["time_zone"], "UTC+02:00");
+        // bad input is an error
+        for bad in [json!({ "keys": [keys[1]], "gpx_files": [] }), json!({ "keys": [keys[1]], "gpx_files": [track], "time_zone": "Mars" }), json!({ "keys": [keys[1]], "gpx_files": ["/no/such.gpx"] })] {
+            assert!(call(&mut h, "geotag_from_gpx", bad).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        use crate::geotag::Zone::{Fixed, Pictures};
+        assert_eq!(["pictures", "UTC", "+02:00", "UTC-03:30", "+0530", "+2", "−05:00"].map(parse_zone), [Some(Pictures), Some(Fixed(0)), Some(Fixed(120)), Some(Fixed(-210)), Some(Fixed(330)), Some(Fixed(120)), Some(Fixed(-300))]);
+        assert_eq!(["+15:00", "02:00", "+1:75"].map(parse_zone), [None, None, None]);
+    }
+
+    #[test]
+    fn search_by_date_taken() {
+        let (dir, mut h, keys) = fixture("search-dates");
+        // the camera's date (Aug 18, 2006), a month alone (July 1978), the file's date (now)
+        crate::exifinfo::write_demo_jpeg(Path::new(&keys[0])).unwrap();
+        h.rescan();
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[1]], "date": "1978-07" })).unwrap();
+        let found = |h: &mut Headless, args: Value| -> Vec<String> {
+            let r = call(h, "search_photos", args).unwrap();
+            r["photos"].as_array().unwrap().iter().filter_map(|p| p["key"].as_str().map(str::to_string)).collect()
+        };
+        assert_eq!(found(&mut h, json!({ "taken_from": "2006", "taken_to": "2006-12" })), vec![keys[0].clone()]);
+        assert_eq!(found(&mut h, json!({ "taken_to": "1980" })), vec![keys[1].clone()]);
+        // a month alone counts when the range touches it
+        assert_eq!(found(&mut h, json!({ "taken_from": "1978-07-15", "taken_to": "1978-07-20" })), vec![keys[1].clone()]);
+        // from the day after the camera's date: only the file dated today
+        assert_eq!(found(&mut h, json!({ "taken_from": "2006-08-19" })), vec![keys[2].clone()]);
+        assert!(call(&mut h, "search_photos", json!({ "taken_from": "soon" })).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dates_taken_set_shifted_and_reset() {
+        let (dir, mut h, keys) = fixture("dates");
+        // the demo picture has a camera date; the samples have none
+        crate::exifinfo::write_demo_jpeg(Path::new(&keys[0])).unwrap();
+        h.rescan();
+        let set = |h: &Headless, k: &str| h.store.meta.get(k).and_then(|m| m.taken).map(|d| d.to_iso());
+        let r = call(&mut h, "set_date_taken", json!({ "keys": [keys[1], keys[2]], "date": "1978-07" })).unwrap();
+        assert_eq!((r["changed"].clone(), r["date"].clone()), (json!(2), json!("1978-07")));
+        assert_eq!(set(&h, &keys[2]).as_deref(), Some("1978-07"));
+        let p = call(&mut h, "get_photo", json!({ "key": keys[1] })).unwrap();
+        assert_eq!(p["date_taken_set"], "1978-07");
+        // shifting: the camera's date moves, a month alone and a picture without a date don't
+        let camera = crate::import::date_taken(&keys[0]).unwrap();
+        let r = call(&mut h, "set_date_taken", json!({ "keys": [keys[0], keys[1]], "shift_seconds": 3600 })).unwrap();
+        assert_eq!((r["changed"].clone(), r["left_alone"].clone()), (json!(1), json!(1)));
+        let moved = h.store.meta.get(&keys[0]).and_then(|m| m.taken).and_then(|d| crate::taken::seconds(&d));
+        assert_eq!(moved, Some(camera + 3600));
+        // and again from the date set
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[0]], "shift_seconds": -7200 })).unwrap();
+        assert_eq!(h.store.meta.get(&keys[0]).and_then(|m| m.taken).and_then(|d| crate::taken::seconds(&d)), Some(camera - 3600));
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[0], keys[1]], "reset": true })).unwrap();
+        assert_eq!((set(&h, &keys[0]), set(&h, &keys[1])), (None, None));
+        // the XMP gets the date; going back to the file's date removes it there
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[2]], "date": "1950" })).unwrap();
+        run(&mut h, "write_xmp", &json!({ "keys": [keys[2]] })).and_then(|o| o.finish()).unwrap();
+        let side = format!("{}.xmp", keys[2]);
+        let read = |p: &str| crate::xmp::parse(&std::fs::read_to_string(p).unwrap()).and_then(|n| n.date).map(|d| d.to_iso());
+        assert_eq!(read(&side).as_deref(), Some("1950"));
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[2]], "reset": true })).unwrap();
+        run(&mut h, "write_xmp", &json!({ "keys": [keys[2]] })).and_then(|o| o.finish()).unwrap();
+        assert_eq!(read(&side), None);
+        for bad in [
+            json!({ "keys": [keys[0]] }),
+            json!({ "keys": [keys[0]], "date": "1978", "reset": true }),
+            json!({ "keys": [keys[0]], "date": "July" }),
+            json!({ "keys": [keys[0]], "date": "1600" }),
+            json!({ "keys": [keys[0]], "shift_seconds": 1.5 }),
+            json!({ "keys": [keys[0]], "shift_seconds": 1_000_000_000_000i64 }),
+        ] {
+            assert!(call(&mut h, "set_date_taken", bad.clone()).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_written_to_xmp_sidecars() {
+        let (dir, mut h, keys) = fixture("xmp");
+        run(&mut h, "set_rating", &json!({ "keys": [keys[0]], "rating": 4 })).and_then(|o| o.finish()).unwrap();
+        run(&mut h, "set_caption", &json!({ "keys": [keys[0]], "caption": "Low tide" })).and_then(|o| o.finish()).unwrap();
+        let before = std::fs::read(&keys[0]).unwrap();
+        let reply = run(&mut h, "write_xmp", &json!({ "keys": [keys[0]] })).and_then(|o| o.finish()).unwrap();
+        assert_eq!(reply.value["failed"].as_array().map(Vec::len), Some(0), "{:?}", reply.value);
+        // the JPEG had no XMP inside: a sidecar, and the picture unchanged
+        let side = format!("{}.xmp", keys[0]);
+        let notes = crate::xmp::parse(&std::fs::read_to_string(&side).unwrap()).unwrap();
+        assert_eq!((notes.rating, notes.caption.as_deref()), (Some(4), Some("Low tide")));
+        assert_eq!(std::fs::read(&keys[0]).unwrap(), before);
+        assert!(h.store().xmp_seen.contains_key(&keys[0]));
+        assert!(run(&mut h, "write_xmp", &json!({ "keys": [] })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1995,7 +2761,7 @@ mod tests {
             .to_rgb8()
             .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
             .unwrap();
-        std::fs::write(&keys[0], crate::exifinfo::jpeg_with_exif(&jpeg, &geo::exif_gps_fields(bordeaux), None).unwrap()).unwrap();
+        std::fs::write(&keys[0], crate::filemeta::jpeg_with_exif(&jpeg, &geo::exif_with_gps(bordeaux)).unwrap()).unwrap();
         h.rescan();
         assert_eq!(call(&mut h, "search_photos", json!({ "has_location": true })).unwrap()["total"], 1);
         assert_eq!(call(&mut h, "search_photos", json!({ "has_location": false })).unwrap()["total"], 2);
@@ -2023,7 +2789,7 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let gps_of_copy = |v: &Value| {
             let path = v["written"][0].as_str().unwrap().to_string();
-            exif::Reader::new().read_from_container(&mut std::io::BufReader::new(std::fs::File::open(path).unwrap())).ok().and_then(|e| geo::gps_of(&e))
+            crate::filemeta::exif(Path::new(&path)).and_then(|m| geo::gps_of(&m))
         };
         let e = call(&mut h, "export", json!({ "keys": [keys[1]], "folder": out.to_string_lossy(), "max_size": 64 })).unwrap();
         assert!(gps_of_copy(&e).is_some_and(|g| g.km_to(LatLon { lat: 48.8566, lon: 2.3522 }) < 0.01));
@@ -2046,6 +2812,31 @@ mod tests {
 
     fn call(h: &mut Headless, name: &str, args: Value) -> Result<Value, String> {
         run(h, name, &args)?.finish().map(|r| r.value)
+    }
+
+    #[test]
+    fn people_names_and_merges() {
+        let (dir, mut h, keys) = fixture("people");
+        h.rescan();
+        // a name typed on a picture, and two named groups of faces (faces were grouped earlier)
+        h.store.meta.entry(keys[0].clone()).or_default().people.push("Anna".into());
+        h.store.person_names.insert(3, "Anna".into());
+        h.store.person_names.insert(5, "Marc".into());
+        let people = call(&mut h, "list_people", json!({})).unwrap();
+        assert_eq!(people["people"][0]["name"], "Anna");
+        assert_eq!(people["people"][0]["named_on"], 1);
+        // another group named like one that exists: refused unless merging
+        assert!(call(&mut h, "name_person", json!({ "group": 5, "name": "anna" })).unwrap_err().contains("merge"));
+        assert!(call(&mut h, "name_person", json!({ "group": 77, "name": "Zoé" })).is_err(), "no such group");
+        assert_eq!(call(&mut h, "name_person", json!({ "group": 5, "name": "Marc D." })).unwrap()["name"], "Marc D.");
+        let merged = call(&mut h, "merge_people", json!({ "from": "Marc D.", "into": 3 })).unwrap();
+        assert_eq!((merged["group"].clone(), merged["name"].clone()), (json!(3), json!("Anna")));
+        assert_eq!(crate::faces::resolve(&h.store, 5), 3);
+        assert!(call(&mut h, "merge_people", json!({ "from": 5, "into": 3 })).is_err(), "one person already");
+        // searching a name finds the typed one (no faces without the Faces pack)
+        let found = call(&mut h, "search_photos", json!({ "person": "anna" })).unwrap();
+        assert_eq!(found["total"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2112,6 +2903,23 @@ mod tests {
     }
 
     #[test]
+    fn the_people_of_a_picture_for_its_xmp_are_typed_and_recognised_names_once_each() {
+        let mut store = Store::default();
+        store.person_names.insert(5, "Anna".into());
+        let mut meta = library::Meta { people: vec!["marc".into(), "anna".into()], ..Default::default() };
+        crate::faces::add_face(&mut meta, [0.1, 0.1, 0.1, 0.1], 5);
+        store.meta.insert("p.jpg".into(), meta);
+        assert_eq!(people_union(&store, None, "p.jpg"), vec!["marc".to_string(), "anna".to_string()]);
+        let notes = xmp_notes_of(&store, None, "p.jpg");
+        assert_eq!(notes.people, Some(vec!["marc".to_string(), "anna".to_string()]));
+        // a picture with only a drawn face
+        let mut only = library::Meta::default();
+        crate::faces::add_face(&mut only, [0.1, 0.1, 0.1, 0.1], 5);
+        store.meta.insert("q.jpg".into(), only);
+        assert_eq!(people_union(&store, None, "q.jpg"), vec!["Anna".to_string()]);
+    }
+
+    #[test]
     fn bad_input_is_an_error_not_a_crash() {
         let (dir, mut h, keys) = fixture("bad");
         let k = &keys[0];
@@ -2146,6 +2954,9 @@ mod tests {
             ("download_model_pack", json!({})),
             ("download_model_pack", json!({ "pack": "../../no-such-pack" })),
             ("remove_model_pack", json!({ "pack": "no-such-pack" })),
+            ("delete_face_data", json!({})),
+            ("delete_face_data", json!({ "confirm": "yes" })),
+            ("delete_face_data", json!({ "confirm": false })),
             ("pause_analysis", json!({})),
             ("pause_analysis", json!({ "paused": "yes" })),
             ("semantic_search", json!({})),

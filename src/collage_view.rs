@@ -241,7 +241,7 @@ impl App {
     }
 
     /// Use this file (a library picture or any picture file) as the background.
-    fn set_collage_bg(&mut self, key: String) {
+    pub(crate) fn set_collage_bg(&mut self, key: String) {
         let Some(st) = self.collage.as_mut() else { return };
         if st.bg_key.as_deref() == Some(key.as_str()) {
             return;
@@ -292,7 +292,10 @@ impl App {
                     aspect: self.shown_aspect(id),
                     name: p.name.clone(),
                     caption: self.meta(id).map(|m| m.caption.clone()).unwrap_or_default(),
-                    date: library::fmt_date(p.modified),
+                    date: match self.user_taken(id) {
+                        Some(d) => crate::date_view::date_text(&d),
+                        None => library::fmt_date(self.taken_at(id).unwrap_or(p.modified)),
+                    },
                 }
             })
             .collect()
@@ -539,17 +542,16 @@ impl App {
                 });
                 let s = &mut self.store.collage;
                 ui.checkbox(&mut s.background.blur, tr!("look-soft-focus"));
-                let name = current.as_deref().map(|k| k.rsplit(['/', '\\']).next().unwrap_or(k).to_string());
+                let name = current.as_deref().map(crate::files::name_of);
                 ui.label(RichText::new(name.unwrap_or_else(|| tr!("collage-no-bg"))).size(12.0).color(t().text_weak));
                 if current.is_none() && pick_bg.is_none() {
                     pick_bg = sel.or_else(|| self.collage.as_ref().and_then(|c| c.ids.first()).map(|&id| self.photos[id].key.clone()));
                 }
             }
         }
-        if pick_file
-            && let Some(path) = rfd::FileDialog::new().set_title(tr!("collage-bg-dialog")).add_filter(tr!("filter-pictures"), &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif"]).pick_file()
-        {
-            pick_bg = Some(path.to_string_lossy().to_string());
+        if pick_file {
+            let dialog = craft_dialogs::FileDialog::open().title(tr!("collage-bg-dialog")).filter(tr!("filter-pictures"), crate::file_dialogs::PICTURES);
+            self.ask_file(dialog, crate::file_dialogs::FileJob::CollageBackground);
         }
         if let Some(k) = pick_bg {
             self.set_collage_bg(k);
@@ -695,13 +697,18 @@ impl App {
     fn collage_save(&mut self, pages: Vec<Page>, pdf: bool) {
         let sheet = self.collage.as_ref().is_some_and(|c| c.sheet);
         let name = if sheet { tr!("collage-file-sheet") } else { tr!("collage-file-collage") };
-        let dialog = rfd::FileDialog::new().set_title(if pdf { tr!("collage-save-pdf-title") } else { tr!("collage-save-picture-title") });
-        let picked = if pdf {
-            dialog.set_file_name(format!("{name}.pdf")).add_filter(tr!("filter-pdf"), &["pdf"]).save_file()
+        let dialog = craft_dialogs::FileDialog::save().title(if pdf { tr!("collage-save-pdf-title") } else { tr!("collage-save-picture-title") });
+        let dialog = if pdf {
+            dialog.file_name(format!("{name}.pdf")).filter(tr!("filter-pdf"), &["pdf"])
         } else {
-            dialog.set_file_name(format!("{name}.jpg")).add_filter(tr!("filter-jpeg"), &["jpg", "jpeg"]).add_filter(tr!("filter-png"), &["png"]).save_file()
+            dialog.file_name(format!("{name}.jpg")).filter(tr!("filter-jpeg"), &["jpg", "jpeg"]).filter(tr!("filter-png"), &["png"])
         };
-        let Some(path) = picked else { return };
+        self.ask_file(dialog, crate::file_dialogs::FileJob::CollageSave { pages, pdf });
+    }
+
+    /// Save the collage's pages to the file picked (`collage_save`).
+    pub(crate) fn collage_save_to(&mut self, pages: Vec<Page>, pdf: bool, path: std::path::PathBuf) {
+        let sheet = self.collage.as_ref().is_some_and(|c| c.sheet);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         // the picker may return a name without an extension
         let path = match (pdf, ext.as_str()) {

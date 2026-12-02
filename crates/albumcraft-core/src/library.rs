@@ -3,7 +3,7 @@
 use crate::imaging::{self, EditOp, SAMPLE_PREFIX};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::panic::AssertUnwindSafe;
@@ -26,9 +26,10 @@ pub fn trace_since(what: &str, start: std::time::Instant, min_ms: u128) {
 pub const EXTENSIONS: [&str; 9] = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "jpe"];
 
 /// Whether a file with this (lower-case) extension is shown in the library: a picture, a raw
-/// file or (with the `video` feature) a video.
+/// file, a HEIC or AVIF photo (with the `heif` / `avif` features) or (with the `video` feature) a
+/// video.
 pub fn is_picture_extension(ext: &str) -> bool {
-    EXTENSIONS.contains(&ext) || crate::raw::RAW_EXTENSIONS.contains(&ext) || crate::video::is_video_extension(ext)
+    EXTENSIONS.contains(&ext) || crate::raw::RAW_EXTENSIONS.contains(&ext) || crate::heif::is_heif_extension(ext) || crate::video::is_video_extension(ext)
 }
 
 /// Culling flag: keep it (pick), drop it (reject), or not decided.
@@ -47,7 +48,7 @@ impl Flag {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Meta {
     /// Earlier libraries' yes/no star, read once and turned into a pick (see `Store::sanitize`).
@@ -69,9 +70,17 @@ pub struct Meta {
     /// Where the picture was taken, when the user set or removed it (else the file's GPS is used).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<crate::geo::Place>,
+    /// When the picture was taken, when the user set it (else the file's date is used); may be
+    /// a year or a month alone (`taken.rs`).
+    #[serde(default, with = "crate::taken::iso", skip_serializing_if = "Option::is_none")]
+    pub taken: Option<craft_metadata::DateTime>,
     /// A video's in and out points and the frame its thumbnail shows, when the user set them.
     #[serde(skip_serializing_if = "crate::video::VideoMeta::is_empty")]
     pub video: crate::video::VideoMeta,
+    /// What the user decided about faces of this picture (moved, "not this person", ignored,
+    /// not a face), by the face's box: no vectors here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<crate::faces::FaceNote>,
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -92,7 +101,9 @@ impl Meta {
             && self.people.is_empty()
             && self.edits.is_empty()
             && self.place.is_none()
+            && self.taken.is_none()
             && self.video.is_empty()
+            && self.faces.is_empty()
     }
 
     /// Turn an old yes/no star into a pick, keep the rating in range and drop a damaged place.
@@ -105,6 +116,7 @@ impl Meta {
             self.place = None;
         }
         self.video.sanitize();
+        self.faces.retain(|f| f.r.iter().all(|v| v.is_finite()) && f.r[2] > 0.0 && f.r[3] > 0.0);
     }
 }
 
@@ -142,6 +154,18 @@ pub enum BarStyle {
     Compact,
     /// Always shown: thumbnails of the selection and large buttons.
     Tray,
+}
+
+/// How the scroll bar of the library's grid works.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollMode {
+    /// The handle's position is the position in the library.
+    Position,
+    /// The handle rests in the middle of the track; dragging it up or down scrolls, faster the
+    /// farther it is dragged, and it springs back when let go.
+    #[default]
+    Speed,
 }
 
 /// A cache on disk that the settings can empty.
@@ -228,6 +252,8 @@ pub struct Store {
     /// How the sidebar lists the folders: "years" (by year, newest first) or "tree" (as they are
     /// on disk, under each library folder).
     pub folder_view: String,
+    /// The sidebar's sections the user has folded away (Albums, People, Tags, Folders).
+    pub closed_sections: Vec<String>,
     /// The tag hierarchy: a tag (as spelt in the library) and the tag it is under; an empty
     /// parent keeps a tag that no picture has yet at the top (a group). See `tags`.
     pub tag_parents: std::collections::BTreeMap<String, String>,
@@ -242,6 +268,9 @@ pub struct Store {
     /// Exported copies keep the original's camera information (EXIF: camera, lens, exposure,
     /// date taken), without its GPS position, which follows `export_location`.
     pub export_exif: bool,
+    /// Exported and emailed copies carry the picture's notes (rating, caption, tags, people)
+    /// in their XMP.
+    pub export_notes: bool,
     /// Written into exported and emailed copies (EXIF Artist and Copyright) when not empty.
     pub export_creator: String,
     pub export_copyright: String,
@@ -270,6 +299,15 @@ pub struct Store {
     /// The bar at the bottom of the library: compact or the tray.
     #[serde(deserialize_with = "or_default")]
     pub bar_style: BarStyle,
+    /// How the library's scroll bar works: the handle's position or its distance from the middle.
+    #[serde(deserialize_with = "or_default")]
+    pub scroll_mode: ScrollMode,
+    /// The Timeline starts with the oldest month instead of the newest.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timeline_oldest_first: bool,
+    /// The date scrubber beside the grid is hidden (its button at the top right of the grid).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scrubber_hidden: bool,
     /// The editor's Edit tab opens on its sliders (Advanced) rather than the one-click fixes.
     pub edit_advanced: bool,
     /// The editor's histogram shows the red, green and blue curves rather than luminance.
@@ -291,6 +329,29 @@ pub struct Store {
     pub analysis_paused: bool,
     /// The search pack the user chose (a pack id); empty: Multilingual (`smart_search::DEFAULT_PACK`).
     pub search_pack: String,
+    /// Faces are found and grouped by person (AI features): None until the user has been asked
+    /// (once, at a start; also in Settings › AI features). Off by default: face vectors are
+    /// biometric data, even kept on this computer.
+    pub faces_enabled: Option<bool>,
+    /// Names of the face groups (`face_groups::GroupId`, kept in the analysis folder). A name
+    /// is a person, like the names typed on pictures (`Meta.people`): both are one list.
+    pub person_names: std::collections::BTreeMap<u32, String>,
+    /// A person's caption and description (like a folder's), by the name's `tags::key`; they
+    /// follow the person when it is renamed.
+    pub person_texts: std::collections::BTreeMap<String, (String, String)>,
+    /// Face groups the user merged: group -> the group it was added to.
+    pub person_merged: std::collections::BTreeMap<u32, u32>,
+    /// Names proposed for a group and refused (group, name as `tags::key`).
+    pub refused_names: Vec<(u32, String)>,
+    /// "Same person?" answered No: pairs of groups (smaller number first).
+    pub refused_merges: Vec<(u32, u32)>,
+    /// Groups of faces kept out of the way (strangers): not listed with the people.
+    pub hidden_groups: std::collections::BTreeSet<u32>,
+    /// Pictures and folders (with everything under them) not looked at for faces: paintings,
+    /// screenshots of games… Their faces are not found, and those found before are left out of
+    /// the people (`Store::no_faces`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faces_excluded: Vec<String>,
     /// Last used web gallery theme, layout, picture size and captions.
     #[serde(deserialize_with = "or_default")]
     pub gallery: crate::gallery::GallerySettings,
@@ -302,6 +363,13 @@ pub struct Store {
     /// The window shows the Immich server's pictures rather than the folders on this computer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_immich: bool,
+    /// "Write notes to XMP" may change the XMP block already inside a picture file (JPEG,
+    /// PNG); off: such pictures get a sidecar file instead (Settings › Folders).
+    pub xmp_embedded: bool,
+    /// What each picture's XMP said when last read or written, by picture (`xmp_sync`), to tell
+    /// what another program changed.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub xmp_seen: HashMap<String, crate::xmp_sync::Seen>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -372,6 +440,7 @@ impl Store {
             creator: self.export_creator.trim().to_string(),
             copyright: self.export_copyright.trim().to_string(),
             signature: self.export_signature.shows().then(|| self.export_signature.clone()),
+            notes: self.export_notes,
         }
     }
 }
@@ -393,12 +462,14 @@ impl Default for Store {
             theme: "system".into(),
             style: "calm".into(),
             folder_view: "years".into(),
+            closed_sections: Vec::new(),
             tag_parents: Default::default(),
             language: String::new(),
             slideshow: Default::default(),
             online_maps: None,
             export_location: true,
             export_exif: true,
+            export_notes: true,
             export_creator: String::new(),
             export_copyright: String::new(),
             export_signature: Default::default(),
@@ -411,6 +482,9 @@ impl Default for Store {
             contact_sheet: Default::default(),
             sort: Sort::Name,
             bar_style: BarStyle::Compact,
+            scroll_mode: ScrollMode::Speed,
+            timeline_oldest_first: false,
+            scrubber_hidden: false,
             edit_advanced: false,
             hist_rgb: false,
             steps_h: 0.0,
@@ -421,10 +495,20 @@ impl Default for Store {
             analysis_paused: false,
             ai_enabled: true,
             search_pack: String::new(),
+            faces_enabled: None,
+            person_names: Default::default(),
+            person_texts: Default::default(),
+            person_merged: Default::default(),
+            refused_names: vec![],
+            refused_merges: vec![],
+            hidden_groups: Default::default(),
+            faces_excluded: vec![],
             gallery: Default::default(),
             check_updates: true,
             immich: None,
             use_immich: false,
+            xmp_embedded: true,
+            xmp_seen: HashMap::new(),
         }
     }
 }
@@ -434,18 +518,43 @@ impl Default for Store {
 //   [Picasa]  name= description= location= category= date=
 //   [.album:<token>]  name= token= date= ...
 //   [<file name>]  star=yes  caption=  keywords=a,b  rotate=rotate(n)  crop=rect64(hex)
+//                  faces=rect64(hex),<contact id>;rect64(hex),<contact id>;...
+//   [Contacts] / [Contacts2]  <contact id>=<name>[;...]
 //                  filters=name=1,args;name=1,args;  albums=token1,token2
 
 #[derive(Default, Debug)]
 pub struct IniFolder {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// lower-case file name -> path of each picture in the folder, as a scan names it. All of
+    /// them, also those a scan left out at its limit: the notes are brought in only once.
+    pub files: HashMap<String, String>,
     /// lower-case file name -> notes for that picture
     pub photos: HashMap<String, Meta>,
     /// album token -> album name
     pub albums: Vec<(String, String)>,
     /// (lower-case file name, album token)
     pub memberships: Vec<(String, String)>,
+    /// Faces someone marked: (lower-case file name, left / top / right / bottom as fractions,
+    /// contact id). Not imported yet (people come with face grouping); read for its tests.
+    pub faces: Vec<(String, [f32; 4], u64)>,
+    /// The same faces with the box turned the way the picture is shown (the file's EXIF
+    /// orientation; the boxes are written in the stored picture): left / top / right / bottom.
+    pub upright_faces: Vec<(String, [f32; 4], u64)>,
+    /// Contact id -> the person's name.
+    pub contacts: HashMap<u64, String>,
+}
+
+/// A box (left / top / right / bottom as fractions) written in the stored picture, in the
+/// picture as shown, for an EXIF orientation (3, 6, 8; others are left as they are).
+pub fn upright_box(r: [f32; 4], orientation: u8) -> [f32; 4] {
+    let [l, t, rr, b] = r;
+    match orientation {
+        3 => [1.0 - rr, 1.0 - b, 1.0 - l, 1.0 - t],
+        6 => [1.0 - b, l, 1.0 - t, rr],
+        8 => [t, 1.0 - rr, b, 1.0 - l],
+        _ => r,
+    }
 }
 
 /// rect64(hex): four 16-bit numbers (left, top, right, bottom) as fractions of 65535.
@@ -511,6 +620,13 @@ pub fn read_picasa_ini(dir: &Path) -> Option<IniFolder> {
                 "description" if !v.is_empty() => out.description = Some(v.to_string()),
                 _ => {}
             }
+        } else if section.eq_ignore_ascii_case("Contacts") || section.eq_ignore_ascii_case("Contacts2") {
+            let name = v.split(';').next().unwrap_or("").trim();
+            // older files keep a reference to the contact ("account,a long hex number"), not a name
+            let reference = name.rsplit_once(',').is_some_and(|(_, h)| (12..=16).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            if let (Ok(id), false, false) = (u64::from_str_radix(k, 16), name.is_empty(), reference) {
+                out.contacts.insert(id, name.to_string());
+            }
         } else if let Some(token) = section.strip_prefix(".album:") {
             if k == "name" {
                 out.albums.push((token.to_string(), v.to_string()));
@@ -534,6 +650,18 @@ pub fn read_picasa_ini(dir: &Path) -> Option<IniFolder> {
                     }
                 }
                 "filters" => parse_filters(v, &mut m.edits),
+                "faces" => {
+                    for part in v.split(';') {
+                        let Some((r, id)) = part.trim().split_once(',') else { continue };
+                        let rect = r.strip_prefix("rect64(").and_then(|s| s.strip_suffix(')')).and_then(parse_rect64);
+                        // "ffffffffffffffff": a face marked as nobody
+                        if let (Some(rect), Ok(id)) = (rect, u64::from_str_radix(id.trim(), 16))
+                            && id != u64::MAX
+                        {
+                            out.faces.push((file.clone(), rect, id));
+                        }
+                    }
+                }
                 "albums" => {
                     for t in v.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
                         out.memberships.push((file.clone(), t.to_string()));
@@ -549,7 +677,74 @@ pub fn read_picasa_ini(dir: &Path) -> Option<IniFolder> {
             out.photos.entry(file).or_default().edits.push(EditOp::Rotate(n));
         }
     }
+    // the files as they are named on disk (the ini lower-cases them)
+    out.files = folder_pictures(dir);
+    if !out.faces.is_empty() {
+        // only the pictures' headers are read
+        let mut turn: HashMap<&str, u8> = HashMap::new();
+        for (file, rect, id) in &out.faces {
+            let o = *turn.entry(file.as_str()).or_insert_with(|| out.files.get(file).and_then(|p| imaging::jpeg_head(p)).map_or(1, |h| h.orientation));
+            out.upright_faces.push((file.clone(), upright_box(*rect, o), *id));
+        }
+    }
     Some(out)
+}
+
+/// The side of a face cut out for the People view, in pixels.
+pub const FACE_DIM: u32 = 128;
+
+/// Faces cut out of a picture: from the cache, else from the picture (decoded once for all of
+/// them) with some room around the face, square.
+fn face_crops(key: &str, faces: &[(u16, [f32; 4])]) -> Vec<(u16, Option<RgbaImage>)> {
+    let mut picture: Option<Option<RgbaImage>> = None;
+    faces
+        .iter()
+        .map(|&(i, rect)| {
+            if let Some(img) = crate::thumbcache::get_face(key, rect, FACE_DIM) {
+                return (i, Some(img));
+            }
+            let pic = picture.get_or_insert_with(|| imaging::load_source(key, BIG_DIM));
+            let img = pic.as_ref().map(|p| crop_face(p, rect, FACE_DIM));
+            if let Some(img) = &img {
+                crate::thumbcache::put_face(key, rect, FACE_DIM, img);
+            }
+            (i, img)
+        })
+        .collect()
+}
+
+/// A square around the face's box, 1.4 times its larger side, scaled to `dim`; what lies outside
+/// the picture is left dark.
+pub fn crop_face(pic: &RgbaImage, rect: [f32; 4], dim: u32) -> RgbaImage {
+    let (w, h) = (pic.width() as f32, pic.height() as f32);
+    let side = ((rect[2] * w).max(rect[3] * h) * 1.4).max(1.0);
+    let (cx, cy) = ((rect[0] + rect[2] / 2.0) * w, (rect[1] + rect[3] / 2.0) * h);
+    let k = side / dim as f32;
+    let (x0, y0) = (cx - side / 2.0, cy - side / 2.0);
+    // nearest of a box filter: the face is small, a few source pixels per target pixel at most
+    let mut out = RgbaImage::from_pixel(dim, dim, image::Rgba([24, 24, 24, 255]));
+    for (x, y, o) in out.enumerate_pixels_mut() {
+        let (sx, sy) = (x0 + (x as f32 + 0.5) * k, y0 + (y as f32 + 0.5) * k);
+        if sx >= 0.0 && sy >= 0.0 && sx < w && sy < h {
+            // average the source pixels under this one
+            let (ax, ay) = ((sx - k / 2.0).max(0.0) as u32, (sy - k / 2.0).max(0.0) as u32);
+            let (bx, by) = (((sx + k / 2.0) as u32).clamp(ax + 1, pic.width()), ((sy + k / 2.0) as u32).clamp(ay + 1, pic.height()));
+            let (mut sum, mut n) = ([0u32; 3], 0u32);
+            for yy in ay..by {
+                for xx in ax..bx {
+                    let p = pic.get_pixel(xx, yy);
+                    for c in 0..3 {
+                        sum[c] += p[c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            if let (Some(r), Some(g), Some(b)) = (sum[0].checked_div(n), sum[1].checked_div(n), sum[2].checked_div(n)) {
+                *o = image::Rgba([r as u8, g as u8, b as u8, 255]);
+            }
+        }
+    }
+    out
 }
 
 /// Where the library file is: `library.json` in the app's data folder, or `LIBRARY_FILE` in the
@@ -800,24 +995,14 @@ impl Store {
     }
 }
 
-/// Write to a temporary file, flush it to disk, then rename it over the library, so that a crash
-/// or a full disk never leaves a half-written library behind.
+/// Write to a temporary file, flush it to disk, then rename it over the library (`craft-atomic`:
+/// the folder is synced after, and Windows retries while an antivirus holds the file), so that a
+/// crash or a full disk never leaves a half-written library behind.
 pub fn write_library(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let write = || -> std::io::Result<()> {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    craft_atomic::atomic_write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[derive(Clone, Debug)]
@@ -854,7 +1039,7 @@ pub fn distinct_roots(roots: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for r in roots {
         let p = Path::new(r);
-        if roots.iter().any(|o| o != r && p.starts_with(o)) || out.iter().any(|o| Path::new(o) == p) {
+        if roots.iter().map(Path::new).any(|outer| outer != p && p.starts_with(outer)) || out.iter().any(|o| Path::new(o) == p) {
             continue;
         }
         out.push(r.clone());
@@ -926,13 +1111,40 @@ impl Store {
         rekey(&mut self.meta, &new_path);
         rekey(&mut self.folder_notes, &new_path);
         rekey(&mut self.folder_captions, &new_path);
+        rekey(&mut self.xmp_seen, &new_path);
         for a in &mut self.albums {
             relist(&mut a.keys, &new_path);
         }
         relist(&mut self.roots, &new_path);
         relist(&mut self.excluded, &new_path);
+        relist(&mut self.faces_excluded, &new_path);
         relist(&mut self.imported_ini, &new_path);
         crate::video::sync_posters(&self.meta);
+    }
+
+    /// The entry of `faces_excluded` that keeps this picture or folder out of face detection:
+    /// itself, or a folder it is in.
+    pub fn no_faces(&self, path: &str) -> Option<&str> {
+        no_faces_in(&self.faces_excluded, path)
+    }
+
+    /// Keep pictures or folders out of face detection (`out`), or look at them again. Taking a
+    /// path back in also takes back what is under it; a path inside a folder left out stays out
+    /// with its folder. True when something changed.
+    pub fn set_no_faces(&mut self, paths: &[String], out: bool) -> bool {
+        let before = self.faces_excluded.clone();
+        for path in paths.iter().filter(|p| !p.is_empty()) {
+            let p = Path::new(path);
+            if out {
+                if self.no_faces(path).is_none() {
+                    self.faces_excluded.retain(|e| !Path::new(e).starts_with(p));
+                    self.faces_excluded.push(path.clone());
+                }
+            } else {
+                self.faces_excluded.retain(|e| !Path::new(e).starts_with(p));
+            }
+        }
+        self.faces_excluded != before
     }
 
     /// The folder is in the library: inside a library folder and not left out.
@@ -940,6 +1152,12 @@ impl Store {
         let p = Path::new(dir);
         self.roots.iter().any(|r| p.starts_with(r)) && !self.excluded.iter().any(|e| p.starts_with(e))
     }
+}
+
+/// The entry of `excluded` (pictures and folders) that `path` is, or is in.
+pub fn no_faces_in<'a>(excluded: &'a [String], path: &str) -> Option<&'a str> {
+    let p = Path::new(path);
+    excluded.iter().find(|e| p.starts_with(e)).map(String::as_str)
 }
 
 /// Whether `dir` is one of the excluded folders or inside one.
@@ -964,37 +1182,77 @@ pub fn scan_roots_except(roots: &[String], excluded: &[String], limit: usize) ->
     (out, count >= limit)
 }
 
+/// Names a scan passes over: hidden files and folders, and system ones (`$RECYCLE.BIN`).
+fn is_skipped_name(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('$')
+}
+
+/// A file a scan takes in: a picture or video that is not empty.
+fn is_picture_file(path: &Path, md: &std::fs::Metadata) -> bool {
+    !md.is_dir() && md.len() > 0 && path.extension().and_then(|e| e.to_str()).is_some_and(|e| is_picture_extension(&e.to_ascii_lowercase()))
+}
+
+/// lower-case file name -> path of every picture in the folder. Of two names that differ only
+/// in case, the path that sorts last.
+fn folder_pictures(dir: &Path) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        if is_skipped_name(&name) || !entry.metadata().is_ok_and(|md| is_picture_file(&path, &md)) {
+            continue;
+        }
+        let key = path.to_string_lossy().into_owned();
+        let kept = out.entry(name.to_lowercase()).or_default();
+        if key > *kept {
+            *kept = key;
+        }
+    }
+    out
+}
+
 fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut usize, limit: usize, excluded: &[String]) {
     if depth > 12 || *count >= limit || is_excluded(dir, excluded) {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut files = vec![];
+    // Keep only the files that could fit, regardless of read_dir's order.
+    let remaining = limit - *count;
+    let mut files = BinaryHeap::new();
     let mut subdirs = vec![];
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name.starts_with('$') {
+        if is_skipped_name(&name) {
             continue;
         }
         let Ok(md) = entry.metadata() else { continue };
         if md.is_dir() {
             subdirs.push(path);
-        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && is_picture_extension(&ext.to_ascii_lowercase()) && md.len() > 0 {
-                let modified = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                files.push((path.to_string_lossy().to_string(), modified, md.len()));
+        } else if is_picture_file(&path, &md) {
+            let modified = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let key = path.to_string_lossy().into_owned();
+            let file = (key.to_lowercase(), (key, modified, md.len()));
+            if files.len() < remaining {
+                files.push(file);
+            } else if let Some(mut last) = files.peek_mut()
+                && file < *last
+            {
+                *last = file;
             }
+        }
     }
     if !files.is_empty() {
-        files.sort_by_key(|a| a.0.to_lowercase());
         *count += files.len();
+        let files = files.into_sorted_vec().into_iter().map(|(_, file)| file).collect();
         out.push((dir.to_string_lossy().to_string(), files));
+    }
+    if *count == limit {
+        return;
     }
     subdirs.sort();
     for s in subdirs {
@@ -1070,6 +1328,34 @@ mod moved_tests {
         assert_eq!(s.roots, vec![j(&["/q"])]);
         assert!(s.shows_folder(&j(&["/q", "2024"])) && !s.shows_folder(&j(&["/q", "2024", "trip", "raw"])) && !s.shows_folder(&j(&["/p"])));
     }
+
+    #[test]
+    fn pictures_and_folders_are_kept_out_of_face_detection() {
+        let j = |parts: &[&str]| parts.iter().collect::<PathBuf>().to_string_lossy().to_string();
+        let (museum, painting, other) = (j(&["/p", "museum"]), j(&["/p", "museum", "a.jpg"]), j(&["/p", "museumx", "b.jpg"]));
+        let shot = j(&["/p", "games", "shot.png"]);
+        let mut s = Store::default();
+        assert!(s.set_no_faces(&[painting.clone(), shot.clone()], true));
+        assert_eq!(s.no_faces(&painting), Some(painting.as_str()));
+        // the folder replaces the picture inside it; a name that only starts the same is not in it
+        assert!(s.set_no_faces(std::slice::from_ref(&museum), true));
+        assert_eq!(s.faces_excluded, vec![shot.clone(), museum.clone()]);
+        assert_eq!(s.no_faces(&painting), Some(museum.as_str()));
+        assert_eq!(s.no_faces(&other), None);
+        assert!(!s.set_no_faces(std::slice::from_ref(&painting), true), "already out with its folder");
+        // a picture of a folder left out stays out with it
+        assert!(!s.set_no_faces(std::slice::from_ref(&painting), false));
+        assert!(s.no_faces(&painting).is_some());
+        // the list follows the files
+        s.moved(&j(&["/p", "games"]), &j(&["/p", "play"]));
+        assert_eq!(s.no_faces(&j(&["/p", "play", "shot.png"])), Some(j(&["/p", "play", "shot.png"]).as_str()));
+        assert!(s.set_no_faces(std::slice::from_ref(&museum), false));
+        assert_eq!(s.no_faces(&painting), None);
+        // kept in library.json, and an old one without it reads
+        let back: Store = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.faces_excluded, s.faces_excluded);
+        assert!(serde_json::from_str::<Store>("{}").unwrap().faces_excluded.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1125,6 +1411,22 @@ mod root_tests {
         // a sibling with a common prefix is not inside
         let roots: Vec<String> = ["/p/2025", "/p/2025-old"].iter().map(|s| s.to_string()).collect();
         assert_eq!(distinct_roots(&roots), roots);
+    }
+
+    #[test]
+    fn equivalent_roots_keep_the_first_spelling() {
+        let roots = ["/p/photos/", "/p/./photos", "/p//photos", "/p/photos/", "/p/photos-old"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone(), roots[4].clone()]);
+        let roots = ["/p/photos", "/p/photos/"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone()]);
+    }
+
+    #[test]
+    fn equivalent_roots_contain_a_nested_root_in_either_order() {
+        let roots = ["/p/photos/", "/p/./photos", "/p/photos/trip"].map(str::to_string);
+        assert_eq!(distinct_roots(&roots), [roots[0].clone()]);
+        let roots = [roots[2].clone(), roots[0].clone(), roots[1].clone()];
+        assert_eq!(distinct_roots(&roots), [roots[1].clone()]);
     }
 
     #[test]
@@ -1227,7 +1529,7 @@ mod store_tests {
         store.meta.insert("empty.jpg".into(), Meta::default());
         store.meta.insert(format!("{SAMPLE_PREFIX}3"), Meta { rating: 5, ..Default::default() });
         store.save_to(&path).unwrap();
-        assert!(!path.with_extension("json.tmp").exists());
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".craft_tmp")), "no temporary file left");
         let Loaded::Store(back) = Store::load_from(&path) else { panic!("not loaded") };
         assert_eq!((back.meta["a.jpg"].flag, back.meta["a.jpg"].rating), (Flag::Pick, 4));
         assert!(!back.meta.contains_key("empty.jpg"));
@@ -1285,15 +1587,60 @@ mod store_tests {
     #[test]
     fn scan_reports_when_it_stops_at_the_limit() {
         let dir = temp_dir("scan-limit");
-        for n in ["a.jpg", "b.png", "c.NEF", "notes.txt"] {
+        let root = [dir.to_string_lossy().into_owned()];
+        assert_eq!(scan_roots(&[], 3), (vec![], false));
+        assert_eq!(scan_roots(&root, 3), (vec![], false));
+        assert_eq!(scan_roots(&root, 0), (vec![], true));
+        for n in ["c.NEF", "B.png", "a.jpg", "notes.txt", ".hidden.jpg", "$hidden.jpg"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
-        let root = [dir.to_string_lossy().to_string()];
+        std::fs::write(dir.join("empty.jpg"), b"").unwrap();
+        let zero = scan_roots(&root, 0);
         let (all, cut) = scan_roots(&root, 10);
-        let (_, cut_small) = scan_roots(&root, 3);
+        let exact = scan_roots(&root, 3);
+        let (partial, cut_small) = scan_roots(&root, 2);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(all.iter().map(|f| f.1.len()).sum::<usize>(), 3);
-        assert!(!cut && cut_small);
+
+        assert_eq!(zero, (vec![], true));
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1.len(), 3);
+        assert!(all[0].1[0].0.ends_with("a.jpg"));
+        assert!(all[0].1[1].0.ends_with("B.png"));
+        assert!(!cut);
+        assert_eq!(exact, (all.clone(), true));
+        assert!(cut_small);
+        assert_eq!(partial, vec![(root[0].clone(), all[0].1[..2].to_vec())]);
+    }
+
+    #[test]
+    fn scan_limits_files_across_folders_and_overlapping_roots() {
+        let dir = temp_dir("scan-limit-folders");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        // Create the folders and the pictures out of order.
+        for (folder, count) in [(&b, 50), (&a, 80)] {
+            std::fs::create_dir(folder).unwrap();
+            for i in (0..count).rev() {
+                std::fs::write(folder.join(format!("{i:02}.jpg")), b"x").unwrap();
+            }
+        }
+        let roots = [b.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned()];
+        let (scanned, at_limit) = scan_roots(&roots, 100);
+        let excluded = [a.to_string_lossy().into_owned()];
+        let (without_a, at_limit_without_a) = scan_roots_except(&roots, &excluded, 100);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(scanned.iter().map(|f| f.1.len()).sum::<usize>(), 100);
+        assert!(at_limit);
+        assert_eq!(scanned.len(), 2);
+        assert_eq!(scanned[0].0, a.to_string_lossy());
+        assert_eq!(scanned[0].1.len(), 80);
+        assert_eq!(scanned[1].0, b.to_string_lossy());
+        assert!(!at_limit_without_a);
+        assert_eq!(without_a.len(), 1);
+        assert_eq!(without_a[0].0, b.to_string_lossy());
+        assert_eq!(without_a[0].1.len(), 50);
+        assert_eq!(scanned[1].1, without_a[0].1[..20]);
     }
 
     #[test]
@@ -1381,6 +1728,56 @@ mod ini_tests {
         assert_eq!(ini.albums, vec![("abc123".to_string(), "Best".to_string())]);
         assert_eq!(ini.memberships, vec![("img_1.jpg".to_string(), "abc123".to_string())]);
     }
+
+    /// A folder the scan only took part of: the notes still find every picture, because the
+    /// folder's `.picasa.ini` is not read again.
+    #[test]
+    fn lists_the_pictures_a_scan_left_out() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-ini-limit-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub.jpg")).unwrap();
+        for n in ["A.JPG", "b.jpg", "notes.txt", ".hidden.jpg"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        std::fs::write(dir.join("empty.jpg"), b"").unwrap();
+        std::fs::write(dir.join(".picasa.ini"), "[B.jpg]\r\nstar=yes\r\n").unwrap();
+        let root = [dir.to_string_lossy().into_owned()];
+        let (all, _) = scan_roots(&root, 10);
+        let (part, _) = scan_roots(&root, 1);
+        let ini = read_picasa_ini(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(part[0].1.len(), 1);
+        assert!(ini.photos.contains_key("b.jpg"));
+        assert_eq!(ini.files.get("b.jpg"), Some(&all[0].1[1].0));
+        // the same files, named the same way, as a scan with room for all
+        let mut listed: Vec<&String> = ini.files.values().collect();
+        listed.sort_by_key(|k| k.to_lowercase());
+        assert_eq!(listed, all[0].1.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn reads_marked_faces_and_their_names() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-ini-faces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".picasa.ini"),
+            "[Contacts]\r\nbbbaa90a106b852=Anna;anna@example.org;\r\n0d4e181fb616026e=Marc\r\n\
+             [IMG_2.JPG]\r\nfaces=rect64(94713f35b3287032),bbbaa90a106b852;rect64(200030004000),d4e181fb616026e;rect64(1000200030004000),ffffffffffffffff\r\n",
+        )
+        .unwrap();
+        let ini = read_picasa_ini(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ini.contacts.len(), 2);
+        assert_eq!(ini.contacts[&0xbbbaa90a106b852], "Anna");
+        // leading zeros dropped in one place and not the other: the same contact
+        assert_eq!(ini.contacts[&0xd4e181fb616026e], "Marc");
+        assert_eq!(ini.faces.len(), 2, "a face marked as nobody is left out");
+        let (file, r, id) = &ini.faces[0];
+        assert_eq!((file.as_str(), *id), ("img_2.jpg", 0xbbbaa90a106b852));
+        assert!((r[0] - 0x9471 as f32 / 65535.0).abs() < 1e-6 && (r[3] - 0x7032 as f32 / 65535.0).abs() < 1e-6);
+        // a short hex number is the same number with its leading zeros dropped
+        assert!(ini.faces[1].1[0] < 0.001);
+        assert!(!ini.photos.contains_key("contacts"), "the contacts are not a picture");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1410,6 +1807,12 @@ fn local(ts: i64) -> i64 {
 /// The year of a timestamp, in local time.
 pub fn local_year(ts: i64) -> i32 {
     civil(local(ts)).0
+}
+
+/// The year and month (1…12) of a timestamp, in local time.
+pub fn local_month(ts: i64) -> (i32, u32) {
+    let (y, m, _) = civil(local(ts));
+    (y, m)
 }
 
 /// "May 12, 2009", in local time.
@@ -1473,6 +1876,9 @@ pub enum Job {
     /// The shapes and dates taken of these pictures (from their headers), for the grid's layout
     /// and the order by date.
     Dims(Vec<(usize, String)>),
+    /// Faces cut out of one picture (boxes as fractions of the unedited, upright picture), as
+    /// squares of FACE_DIM pixels, for the People view.
+    FaceCrops { key: String, faces: Vec<(u16, [f32; 4])> },
     /// A step of the background analysis (see `analysis`). These wait in a queue of their own
     /// and run only while nothing else is waiting.
     Background(Box<dyn FnOnce() -> Done + Send>),
@@ -1503,6 +1909,7 @@ impl Job {
                 let d = crate::catalogue::read_details(&key);
                 (id, key, d)
             }).collect()),
+            Job::FaceCrops { key, faces } => Done::FaceCrops { crops: face_crops(&key, &faces), key },
             Job::Background(work) => work(),
         }
     }
@@ -1516,6 +1923,7 @@ impl Job {
             Job::File { key, dim } => Done::File { key: key.clone(), dim: *dim, img: None },
             Job::Dims(batch) => Done::Dims(batch.iter().map(|(id, key)| (*id, key.clone(), Default::default())).collect()),
             // the analysis catches its own failures; should one get through, nothing to tell
+            Job::FaceCrops { key, faces } => Done::FaceCrops { key: key.clone(), crops: faces.iter().map(|(i, _)| (*i, None)).collect() },
             Job::Background(_) => Done::Dropped(vec![]),
         }
     }
@@ -1576,7 +1984,7 @@ pub fn trash_files(files: &[String], step: &dyn Fn(usize, usize) -> bool) -> Tra
             t.stopped = true;
             break;
         }
-        let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
+        let name = crate::files::name_of(f);
         // a picture file or a folder
         if f.starts_with(SAMPLE_PREFIX) || std::fs::symlink_metadata(f).is_err() {
             t.failed.push(format!("{name}: not found"));
@@ -1736,6 +2144,10 @@ pub enum Done {
     Cached(Vec<ScannedFolder>, crate::catalogue::KnownDetails),
     /// How a piece of background work ended, to tell the user.
     Report(Report),
+    /// Pictures' XMP read by the background index (`xmp_sync::index`).
+    Xmp(Vec<crate::xmp_sync::Read>),
+    /// A picture's notes were written into its XMP (`Library::write_xmp`): what is there now.
+    XmpWritten(String, crate::xmp_sync::Seen),
     /// How far a task (see `Report::task`) is: `done` of `total` steps.
     Progress { task: u64, done: usize, total: usize },
     /// Thumbnail jobs forgotten because too many were waiting (by key): not made, not failed.
@@ -1771,10 +2183,17 @@ pub enum Done {
     CacheSizes { thumbs: u64, tiles: u64 },
     /// How far the background analysis of the library is.
     Analysis(crate::analysis::Progress),
+    /// Faces cut out of a picture (`Job::FaceCrops`): (place among its faces, the face).
+    FaceCrops { key: String, crops: Vec<(u16, Option<RgbaImage>)> },
+    /// The library's faces and their groups (`faces::group`).
+    Faces(std::sync::Arc<crate::faces::FaceIndex>),
     /// The pictures a smart search found, best first (`Library::looks_like`).
     LooksLike(crate::smart_search::Query, Result<Vec<crate::smart_search::Hit>, String>),
     /// Tags proposed for some pictures (`Library::propose_tags`; the number it was asked with).
     TagProposals(u64, Result<crate::tag_proposals::Proposals, String>),
+    /// The track logs and the pictures' dates read for geotagging (`Library::read_geotag`; the
+    /// number it was asked with).
+    Geotag(u64, Result<std::sync::Arc<crate::geotag::Read>, String>),
 }
 
 /// (photo id, key, what its header says).
