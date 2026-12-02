@@ -51,7 +51,7 @@ src/                          the egui app (binary `albumcraft`)
   app.rs           App state + eframe update loop, screenshot capture
   dialogs.rs       the dialogs and the toast; demo.rs: the demo state behind --screenshot
   backend.rs       the Library interface: how App reads pictures and saves notes (LocalLibrary)
-  immich_library.rs the window's library: this computer's folders, or an Immich server's pictures (ImmichLibrary); immich_view.rs: sign-in dialog, switch, status
+  immich_library.rs the window's library: this computer's folders and an Immich server's pictures side by side (ImmichLibrary); immich_view.rs: sign-in dialog, show / hide the server, status
   shell.rs         library UI (top bar, sidebar, justified grid, selection bar, status bar)
   library_view.rs  shared library helpers, menus, context menu, keys
   edit_view.rs     editor UI, compare modes; slideshow_view.rs: the full-screen slideshow
