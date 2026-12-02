@@ -252,6 +252,9 @@ pub fn gps_of(m: &craft_metadata::Metadata) -> Option<LatLon> {
 /// The GPS position stored in a picture file's EXIF (JPEG, TIFF-based raw files, PNG, WebP,
 /// CR3, RAF…; `filemeta`). An XMP position comes through the XMP sync as a place.
 pub fn file_gps(path: &str) -> Option<LatLon> {
+    if let Some(gps) = crate::remote::ask(path, |s| s.gps(path)) {
+        return gps;
+    }
     if path.starts_with(crate::imaging::SAMPLE_PREFIX) {
         return None;
     }

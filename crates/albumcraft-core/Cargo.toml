@@ -23,6 +23,7 @@ avif = ["dep:craft-image-codecs", "craft-image-codecs/avif-decode"]
 [dependencies]
 albumcraft-ai.workspace = true
 albumcraft-edit.workspace = true
+albumcraft-immich.workspace = true
 ab_glyph.workspace = true
 fontdb.workspace = true
 ffmpeg-next = { workspace = true, optional = true }
@@ -43,6 +44,8 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 jpeg-decoder = "0.3"
+# the SHA-1 Immich keeps of each file, to send a picture to the server only once (immich/send.rs)
+sha1 = "0.10"
 # moving rejected pictures to the system trash (freedesktop trash on Linux, Recycle Bin, macOS Trash)
 trash = "5.3"
 

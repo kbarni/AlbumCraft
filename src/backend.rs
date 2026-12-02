@@ -167,6 +167,55 @@ pub trait Library {
     /// Propose tags for `targets` with `pack`, learning from `examples`; the answer is
     /// `Done::TagProposals(asked, …)`.
     fn propose_tags(&self, pack: String, asked: u64, examples: Arc<crate::tag_proposals::Examples>, targets: Vec<crate::tag_proposals::Picture>);
+
+    /// Copy these server pictures' originals into `dest`, a folder of this computer, as a task
+    /// (`immich::Engine::copy_originals`); `Done::CopiedFromServer`, then the report.
+    fn copy_from_server(&self, task: Task, _jobs: Vec<crate::immich::copy::Job>, _dest: PathBuf) {
+        let mut r = Report::failed(tr!("immich-not-signed-in"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
+    /// Read the server's changes now; its pictures arrive as `Done::ServerFolders` (nothing
+    /// without a server). This computer's folders are not scanned.
+    fn sync_server(&self) {}
+
+    /// How the connection to the server is doing; None for the folders on this computer.
+    fn remote_status(&self) -> Option<crate::immich::Status> {
+        None
+    }
+
+    /// Render these server pictures with their edits at full size and publish each to its
+    /// server, stacked on the original (`immich::Engine::publish`), as a task.
+    fn publish_edited(&self, task: Task, _jobs: Vec<crate::commands::ExportJob>, _opts: crate::export::Options, _with_location: bool) {
+        let mut r = Report::failed(tr!("immich-not-here"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
+    /// Send these pictures of this computer to the Immich server `account` signed in to
+    /// (`immich::send`: only what the server doesn't have, then their notes), as a task.
+    fn send_to_server(&self, task: Task, _account: crate::immich::Account, _jobs: Vec<crate::immich::send::Job>) {
+        let mut r = Report::failed(tr!("immich-not-here"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
+    /// Send a report (the end of a task) to the window.
+    fn report(&self, _r: Report) {}
+
+    /// What changed in the server's notes since last taken (after `Done::ServerChanged`). Taken
+    /// on the window's thread, which applies them to the `Store` before its next save: the
+    /// save compares the notes with this record to find what to send.
+    fn server_changes(&mut self) -> Option<crate::immich::Changes> {
+        None
+    }
+
+    /// Show this Immich server's pictures (None: this computer's folders again). The library
+    /// part of `store` (notes, albums, folders) is swapped for the one shown.
+    fn show_server(&mut self, _store: &mut Store, _account: Option<crate::immich::Account>) -> Result<(), String> {
+        Err("this library can't show a server".into())
+    }
     /// Read GPX track logs and when these pictures were taken (`geotag::read`), off the
     /// window's thread; the answer is `Done::Geotag(asked, …)`.
     fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>);
@@ -489,6 +538,10 @@ impl Library for LocalLibrary {
             let report = if failed.is_empty() { Report::done(msg) } else { Report::failed(msg) };
             if ok > 0 { report.showing(dir) } else { report }
         });
+    }
+
+    fn report(&self, r: Report) {
+        self.sender()(Done::Report(r));
     }
 
     fn trash(&self, task: Task, files: Vec<String>) {

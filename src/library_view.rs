@@ -178,7 +178,7 @@ impl App {
             self.add_to_album(i, ids);
         }
         if new_album {
-            self.dialog = Some(Dialog::NewAlbum { name: String::new() });
+            self.dialog = Some(Dialog::NewAlbum { name: String::new(), server: false });
         }
     }
 
@@ -336,6 +336,22 @@ impl App {
             self.open_tag_manager(None);
             ui.close();
         }
+        if self.store.immich.is_none() {
+            if ui.button(tr!("menu-immich-connect")).clicked() {
+                self.open_immich_dialog();
+                ui.close();
+            }
+        } else {
+            let shown = self.showing_server();
+            if ui.button(if shown { tr!("menu-immich-hide") } else { tr!("menu-immich-show") }).clicked() {
+                self.show_immich(!shown);
+                ui.close();
+            }
+            if ui.button(tr!("menu-immich-sign-out")).clicked() {
+                self.sign_out_immich();
+                ui.close();
+            }
+        }
         ui.separator();
         if ui.add(egui::Button::new(tr!("menu-select-all")).shortcut_text("Ctrl+A")).clicked() {
             self.selection = self.visible_flat().into_iter().collect();
@@ -420,6 +436,7 @@ impl App {
                         ui.spinner();
                         ui.label(RichText::new(tr!("scanning")).size(12.0));
                     }
+                    self.immich_status(ui);
                     if let Some(i) = &self.importing {
                         ui.separator();
                         ui.spinner();
@@ -842,6 +859,10 @@ pub(crate) fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<
 /// Open a file with the system's default program (a web page in the browser).
 pub fn open_with_system(path: &std::path::Path) -> std::io::Result<()> {
     use std::process::Command;
+    // a server's picture is an address, not a file: never hand it to the system
+    if crate::remote::is_remote(&path.to_string_lossy()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, tr!("immich-not-here")));
+    }
     if cfg!(target_os = "windows") {
         Command::new("explorer").arg(path).spawn().map(drop)
     } else if cfg!(target_os = "macos") {

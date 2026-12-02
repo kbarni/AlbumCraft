@@ -1956,6 +1956,96 @@ video-sound-off = Muted
 video-sound-hint = Turn the sound off or on (M)
 video-unreadable = This video can't be played.
 
+## Immich server
+immich-title = Connect to an Immich server
+immich-intro = AlbumCraft shows the server's pictures with their ratings, favourites, captions, tags, people and albums. What you change here is sent back to the server, so the Immich apps show it too.
+immich-address = Server address
+immich-email = Email
+immich-password = Password
+immich-sign-in = Sign in
+immich-signing-in = Signing in…
+immich-bad-address = This address can't be used: { $why }
+immich-unreachable = The server can't be reached: { $error }
+immich-wrong-login = The email or password is wrong.
+immich-no-password = This server signs in through OAuth only, which AlbumCraft can't do yet.
+immich-too-old = Immich { $version } is not supported: update the server to the latest Immich.
+immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] Moved 1 picture to the server's trash.
+       *[other] Moved { $n } pictures to the server's trash.
+    }
+immich-waiting = { $n ->
+        [one] 1 change waiting
+       *[other] { $n } changes waiting
+    }
+immich-waiting-hint = Changes made here that the server has not received yet. They are kept on this computer and sent as soon as the server answers.
+immich-refused = The server refused a change ({ $what }): { $error }
+immich-edits-taken = { $n ->
+        [one] A crop or turn made in Immich was taken into the edits of 1 picture.
+       *[other] Crops or turns made in Immich were taken into the edits of { $n } pictures.
+    }
+immich-recipe-too-large = the edits are too large to keep on the server
+ctx-publish-edited = Publish edited version to Immich
+ctx-publish-edited-hint = Upload the picture as edited here, stacked on the original, so Immich's apps show it with all its edits. Uses space on the server; publishing again replaces it.
+task-publish = { $n ->
+        [one] Publishing 1 edited picture
+       *[other] Publishing { $n } edited pictures
+    }
+immich-published = { $n ->
+        [one] Published 1 edited picture to the server.
+       *[other] Published { $n } edited pictures to the server.
+    }
+ctx-send-immich = Send to Immich
+folder-send-immich = Send folder to Immich
+ctx-send-immich-hint = Upload to the Immich server the pictures it doesn't have yet, with their ratings, captions, tags, edits and albums. The files here are not changed.
+task-send = { $n ->
+        [one] Sending 1 picture to Immich
+       *[other] Sending { $n } pictures to Immich
+    }
+immich-sent = Sent to the server: { $uploaded }. Already there: { $already }.
+immich-send-was-stopped = Stopped before the end: send again to send the rest.
+task-copy-from-server = { $n ->
+        [one] Copying 1 picture from Immich
+       *[other] Copying { $n } pictures from Immich
+    }
+drop-to-album = { $n ->
+        [one] Put 1 picture in { $name }
+       *[other] Put { $n } pictures in { $name }
+    }
+drop-send-immich = { $n ->
+        [one] Send 1 picture to Immich
+       *[other] Send { $n } pictures to Immich
+    }
+drop-copy-here = { $n ->
+        [one] Copy 1 picture from Immich into { $folder }
+       *[other] Copy { $n } pictures from Immich into { $folder }
+    }
+immich-copied = Copied from the server into { $folder }: { $copied }. Already there: { $already }.
+immich-copy-was-stopped = Stopped before the end: copy again to copy the rest.
+immich-no-original = the original could not be downloaded
+immich-not-signed-in = Sign in to the Immich server first.
+immich-send-stopped = { $n } not sent: { $error }
+immich-notes-unreadable = The notes kept for this server can't be read ({ $error }); they were left as they are.
+immich-not-here = Not available for the pictures of an Immich server.
+immich-switch-hint = The pictures of { $server }
+immich-section = Immich – { $name }
+immich-all-pictures = All server pictures
+immich-new-album = New album on the server
+immich-sync-now = Read changes now
+immich-empty = No pictures on the server yet.
+immich-album-local-left = { $n ->
+    [one] 1 picture of this computer was left out: an album of the server holds only its pictures. Send it to the server first.
+   *[other] { $n } pictures of this computer were left out: an album of the server holds only its pictures. Send them to the server first.
+}
+immich-syncing = Immich: reading changes…
+immich-up-to-date = Immich: up to date
+immich-offline = Immich: offline
+immich-signed-out = Immich: signed out
+immich-reading-tags = Reading tags { $done } / { $total }
+menu-immich-connect = Connect to Immich…
+menu-immich-sign-out = Sign out of Immich
+menu-immich-show = Show the server's pictures
+menu-immich-hide = Hide the server's pictures
 # XMP (xmp_view.rs, backend.rs, settings_view.rs)
 ctx-write-xmp = Write notes to XMP
 ctx-write-xmp-hint = Put the rating, caption, tags, people and edits in the pictures' XMP, for other photo programs

@@ -258,8 +258,9 @@ pub fn copy_into(files: &[String], dest: &Path, progress: &dyn Fn(usize, usize),
     Ok(report)
 }
 
-/// Copy one file into `dest`. None: the same picture is already there.
-fn copy_one(src: &Path, dest: &Path) -> Result<Option<PathBuf>, String> {
+/// Copy one file into `dest` (never over a file: a taken name gets " (2)"). None: the same
+/// picture is already there.
+pub fn copy_one(src: &Path, dest: &Path) -> Result<Option<PathBuf>, String> {
     let meta = std::fs::metadata(src).map_err(|e| e.to_string())?;
     let name = src.file_name().ok_or("no file name")?.to_string_lossy().to_string();
     let (stem, ext) = match name.rfind('.') {

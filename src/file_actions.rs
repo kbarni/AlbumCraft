@@ -38,11 +38,36 @@ impl App {
     /// changes on disk. `id` is the picture right-clicked, `tray` what the actions apply to.
     pub fn picture_file_menu(&mut self, ui: &mut egui::Ui, id: usize, tray: &[usize]) {
         let Some(p) = self.photos.get(id) else { return };
+        // a server's picture is no file on this computer: nothing to open, rename or move
         if p.is_sample() {
+            return;
+        }
+        if crate::remote::is_remote(&p.key) {
+            // an edited version for Immich's own apps (they know only crops and turns)
+            if tray.iter().any(|&t| !self.edits(t).is_empty()) {
+                ui.separator();
+                if ui.button(tr!("ctx-publish-edited")).on_hover_text(tr!("ctx-publish-edited-hint")).clicked() {
+                    self.publish_edited(tray);
+                    ui.close();
+                }
+            }
+            // Immich's trash, where they can be restored
+            ui.separator();
+            if ui.button(tr!("ctx-trash")).clicked() {
+                self.ask_trash(tray);
+                ui.close();
+            }
             return;
         }
         let key = p.key.clone();
         let keys: Vec<String> = tray.iter().filter_map(|&t| self.photos.get(t)).filter(|p| !p.is_sample()).map(|p| p.key.clone()).collect();
+        if self.store.immich.is_some() {
+            ui.separator();
+            if ui.button(format!("{} {}", icons::WEB, tr!("ctx-send-immich"))).on_hover_text(tr!("ctx-send-immich-hint")).clicked() {
+                self.send_to_immich(tray);
+                ui.close();
+            }
+        }
         ui.separator();
         if ui.button(tr!("ctx-open-default")).clicked() {
             if let Err(e) = open_with_system(Path::new(&key)) {
@@ -150,6 +175,16 @@ impl App {
         if self.using_samples {
             return;
         }
+        // a server's month: thumbnails can be made again; nothing is a folder on this computer
+        if crate::remote::is_remote(&f.path) {
+            ui.separator();
+            if ui.button(format!("{} {}", icons::REFRESH, tr!("folder-refresh"))).on_hover_text(tr!("folder-refresh-hint")).clicked() {
+                self.refresh_thumbs(&ids);
+                self.toast(tr!("folder-refreshing", name = f.name.as_str()));
+                ui.close();
+            }
+            return;
+        }
         ui.separator();
         if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::FOLDER, tr!("folder-open")), 13.5))).clicked() {
             if let Err(e) = open_with_system(Path::new(&f.path)) {
@@ -163,6 +198,13 @@ impl App {
             ui.close();
         }
         self.no_faces_menu(ui, std::slice::from_ref(&f.path));
+        if self.store.immich.is_some() && ui.button(format!("{} {}", icons::WEB, tr!("folder-send-immich"))).on_hover_text(tr!("ctx-send-immich-hint")).clicked() {
+            // the folder and the folders under it
+            let inside = |p: &str| Path::new(p).starts_with(&f.path);
+            let all: Vec<usize> = self.folders.iter().filter(|g| inside(&g.path)).flat_map(|g| g.photos.iter().copied()).collect();
+            self.send_to_immich(&all);
+            ui.close();
+        }
         if ui.button(format!("{} {}", icons::REFRESH, tr!("folder-refresh"))).on_hover_text(tr!("folder-refresh-hint")).clicked() {
             self.refresh_thumbs(&ids);
             self.toast(tr!("folder-refreshing", name = f.name.as_str()));

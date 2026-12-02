@@ -21,13 +21,20 @@ fn flat_selection(flat: &[usize], selection: &std::collections::BTreeSet<usize>)
     flat.iter().copied().filter(|id| selection.contains(id)).collect()
 }
 
-/// While pictures are dragged: their number next to the pointer.
+/// Where a sidebar row that takes dragged pictures leaves what the drop will do, for
+/// `paint_dragged` (one frame).
+const DROP_HINT: &str = "drop_hint";
+
+/// While pictures are dragged: their number next to the pointer (or what dropping them on the
+/// row under it will do).
 pub fn paint_dragged(ctx: &egui::Context) {
     let Some(d) = egui::DragAndDrop::payload::<DraggedPictures>(ctx) else { return };
     let Some(p) = ctx.pointer_latest_pos() else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let n = d.0.len();
-    let text = tr!("count-pictures", n = n);
+    // over a row that takes them: what the drop will do
+    let hint = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::new(DROP_HINT)));
+    let text = hint.unwrap_or_else(|| tr!("count-pictures", n = n));
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged_pictures")));
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), t().text_strong);
     let r = Rect::from_min_size(p + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(16.0, 8.0));
@@ -341,6 +348,7 @@ impl App {
             Source::People => tr!("nav-people"),
             Source::Faces(g) => tr!("faces-page-title", name = crate::faces::name_of(&self.store, *g).map(str::to_string).unwrap_or_else(|| tr!("people-unnamed"))),
             Source::Picks => tr!("nav-picks"),
+            Source::Server => self.server_title(),
         }
     }
 
@@ -392,10 +400,8 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if pill(ui, &format!("{}  {}", icons::DRIVE, tr!("bar-import")), true)
-                            .on_hover_text(tr!("bar-import-hint"))
-                            .clicked()
-                        {
+                        // copying from a card goes into this computer's folders
+                        if pill(ui, &format!("{}  {}", icons::DRIVE, tr!("bar-import")), true).on_hover_text(tr!("bar-import-hint")).clicked() {
                             self.open_import();
                         }
                         // icon only when the window is narrow (a longer language needs the room)
@@ -521,60 +527,11 @@ impl App {
 
                     let albums_open = self.section_header(ui, "albums", &tr!("nav-albums"), |app, ui| {
                         if icon_btn(ui, icons::ADD, &tr!("dialog-new-album")).clicked() {
-                            app.dialog = Some(Dialog::NewAlbum { name: String::new() });
+                            app.dialog = Some(Dialog::NewAlbum { name: String::new(), server: false });
                         }
                     });
-                    let mut delete = None;
-                    for i in (0..self.store.albums.len()).filter(|_| albums_open) {
-                        let n = counts.albums.get(i).copied().unwrap_or(0);
-                        let name = self.store.albums[i].name.clone();
-                        let r = nav_row(ui, icons::ALBUM, &name, Some(n), self.source == Source::Album(i));
-                        if r.dnd_hover_payload::<DraggedPictures>().is_some() {
-                            ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, t().accent), StrokeKind::Inside);
-                        }
-                        if let Some(dropped) = r.dnd_release_payload::<DraggedPictures>() {
-                            self.add_to_album(i, &dropped.0);
-                        }
-                        if r.clicked() {
-                            self.source = Source::Album(i);
-                            self.pick_set(TraySet::Album(i));
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button(tr!("album-rename")).clicked() {
-                                self.dialog = Some(Dialog::RenameAlbum { idx: i, name: self.store.albums[i].name.clone() });
-                                ui.close();
-                            }
-                            if ui.button(tr!("album-delete")).clicked() {
-                                delete = Some(i);
-                                ui.close();
-                            }
-                            if ui.button(tr!("album-show-map")).clicked() {
-                                let ids: Vec<usize> = self.store.albums[i].keys.iter().filter_map(|k| self.key_index.get(k).copied()).collect();
-                                let name = self.store.albums[i].name.clone();
-                                self.show_set_on_map(name, &ids);
-                                ui.close();
-                            }
-                            if ui.button(tr!("album-slideshow")).clicked() {
-                                self.source = Source::Album(i);
-                                let list = self.visible_flat();
-                                let first = list.first().copied().unwrap_or(0);
-                                self.start_slideshow(list, first);
-                                ui.close();
-                            }
-                        });
-                    }
-                    if let Some(i) = delete.filter(|&i| i < self.store.albums.len()) {
-                        let album = self.store.albums.remove(i);
-                        self.dirty = true;
-                        // the albums after it moved up one place
-                        self.source = match self.source {
-                            Source::Album(s) if s == i => Source::Library,
-                            Source::Album(s) if s > i => Source::Album(s - 1),
-                            ref other => other.clone(),
-                        };
-                        self.tray_set = None;
-                        self.list_pick = None;
-                        self.undoable(tr!("album-deleted", name = album.name.as_str()), Undo::Album { at: i, album });
+                    if albums_open {
+                        self.album_rows(ui, false, &counts);
                     }
 
                     if self.section_header(ui, "people", &tr!("nav-people"), |_, _| {}) {
@@ -623,7 +580,12 @@ impl App {
                                 for &fi in fis {
                                     let Some(f) = self.folders.get(fi) else { continue };
                                     let sub = self.store.folder_captions.get(&f.path).map(String::as_str);
-                                    let r = nav_row_with(ui, icons::FOLDER, &f.name.clone(), sub, Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Library);
+                                    let name = f.name.clone();
+                                    let r = nav_row_with(ui, icons::FOLDER, &name, sub, Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Library);
+                                    let copy_hint = |n: usize| tr!("drop-copy-here", n = n, folder = name.as_str());
+                                    if let Some(ids) = self.drop_onto(ui, &r, |p| crate::remote::is_remote(&p.key), copy_hint) {
+                                        self.drop_on_folder(fi, &ids);
+                                    }
                                     if r.clicked() {
                                         self.source = Source::Library;
                                         self.scroll_to_folder = Some(fi);
@@ -634,8 +596,163 @@ impl App {
                                 }
                             });
                     }
+
+                    self.server_section(ui, &counts, current_folder);
                 });
             });
+    }
+
+    /// Dragged pictures over the row `r`: the ones `accept` takes, outlined and announced with
+    /// `hint(how many)` while they hover, returned when they are dropped there.
+    fn drop_onto(&self, ui: &egui::Ui, r: &egui::Response, accept: impl Fn(&crate::library::Photo) -> bool, hint: impl Fn(usize) -> String) -> Option<Vec<usize>> {
+        let take = |d: &DraggedPictures| d.0.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| !p.is_sample() && accept(p))).collect::<Vec<usize>>();
+        if let Some(d) = r.dnd_hover_payload::<DraggedPictures>() {
+            let n = take(&d).len();
+            if n > 0 {
+                ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, t().accent), StrokeKind::Inside);
+                let text = hint(n);
+                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::new(DROP_HINT), text));
+            }
+        }
+        let ids = take(&*r.dnd_release_payload::<DraggedPictures>()?);
+        (!ids.is_empty()).then_some(ids)
+    }
+
+    /// The albums of this computer, or of the server (`server`), as sidebar rows: a click shows
+    /// one, pictures dropped on one go in it, the right-click menu renames, deletes, maps it.
+    fn album_rows(&mut self, ui: &mut egui::Ui, server: bool, counts: &SidebarCounts) {
+        let mut delete = None;
+        let shown: Vec<usize> = (0..self.store.albums.len()).filter(|&i| self.store.albums[i].server == server).collect();
+        for i in shown {
+            let n = counts.albums.get(i).copied().unwrap_or(0);
+            let name = self.store.albums[i].name.clone();
+            let r = nav_row(ui, icons::ALBUM, &name, Some(n), self.source == Source::Album(i));
+            // into a server album: the server's pictures, and this computer's sent there
+            let to_album = |n: usize| tr!("drop-to-album", n = n, name = name.as_str());
+            if let Some(ids) = self.drop_onto(ui, &r, |_| true, to_album) {
+                if server {
+                    self.drop_on_server(&ids, Some(i));
+                } else {
+                    self.add_to_album(i, &ids);
+                }
+            }
+            if r.clicked() {
+                self.source = Source::Album(i);
+                self.pick_set(TraySet::Album(i));
+            }
+            r.context_menu(|ui| {
+                if ui.button(tr!("album-rename")).clicked() {
+                    self.dialog = Some(Dialog::RenameAlbum { idx: i, name: self.store.albums[i].name.clone() });
+                    ui.close();
+                }
+                if ui.button(tr!("album-delete")).clicked() {
+                    delete = Some(i);
+                    ui.close();
+                }
+                if ui.button(tr!("album-show-map")).clicked() {
+                    let ids: Vec<usize> = self.store.albums[i].keys.iter().filter_map(|k| self.key_index.get(k).copied()).collect();
+                    let name = self.store.albums[i].name.clone();
+                    self.show_set_on_map(name, &ids);
+                    ui.close();
+                }
+                if ui.button(tr!("album-slideshow")).clicked() {
+                    self.source = Source::Album(i);
+                    let list = self.visible_flat();
+                    let first = list.first().copied().unwrap_or(0);
+                    self.start_slideshow(list, first);
+                    ui.close();
+                }
+            });
+        }
+        if let Some(i) = delete.filter(|&i| i < self.store.albums.len()) {
+            let album = self.store.albums.remove(i);
+            self.dirty = true;
+            // the albums after it moved up one place
+            self.source = match self.source {
+                Source::Album(s) if s == i => Source::Library,
+                Source::Album(s) if s > i => Source::Album(s - 1),
+                ref other => other.clone(),
+            };
+            self.tray_set = None;
+            self.list_pick = None;
+            self.undoable(tr!("album-deleted", name = album.name.as_str()), Undo::Album { at: i, album });
+        }
+    }
+
+    /// The sidebar's section for the Immich server signed in to: all its pictures, its albums
+    /// and its months by year. Its menu syncs now or signs out.
+    fn server_section(&mut self, ui: &mut egui::Ui, counts: &SidebarCounts, current_folder: Option<usize>) {
+        if !self.showing_server() {
+            return;
+        }
+        let title = self.server_title();
+        let open = self.section_header(ui, "immich", &title, |app, ui| {
+            if icon_btn(ui, icons::ADD, &tr!("immich-new-album")).clicked() {
+                app.dialog = Some(Dialog::NewAlbum { name: String::new(), server: true });
+            }
+        });
+        if !open {
+            return;
+        }
+        let address = self.store.immich.as_ref().map(|a| a.address.clone()).unwrap_or_default();
+        let r = nav_row(ui, icons::WEB, &tr!("immich-all-pictures"), Some(counts.server_pictures), self.source == Source::Server && self.list_pick.is_none() && !self.searching());
+        let local = |p: &crate::library::Photo| !crate::remote::is_remote(&p.key);
+        let send_hint = |n: usize| tr!("drop-send-immich", n = n);
+        if let Some(ids) = self.drop_onto(ui, &r, local, send_hint) {
+            self.drop_on_server(&ids, None);
+        }
+        if r.clicked() {
+            self.source = Source::Server;
+            self.selection.clear();
+            self.tray_set = None;
+            self.list_pick = None;
+        }
+        r.context_menu(|ui| {
+            if ui.button(tr!("immich-sync-now")).clicked() {
+                self.lib.sync_server();
+                ui.close();
+            }
+            if ui.button(tr!("menu-immich-hide")).clicked() {
+                self.show_immich(false);
+                ui.close();
+            }
+            if ui.button(tr!("menu-immich-sign-out")).clicked() {
+                self.sign_out_immich();
+                ui.close();
+            }
+        });
+        r.on_hover_text(tr!("immich-switch-hint", server = address.as_str()));
+        if self.store.albums.iter().any(|a| a.server) {
+            self.album_rows(ui, true, counts);
+        }
+        for (year, fis) in &counts.server_by_year {
+            let year = *year;
+            egui::CollapsingHeader::new(RichText::new(if year > 0 { year.to_string() } else { tr!("timeline-no-date") }).size(13.0).strong().color(t().text))
+                .id_salt(("server-year", year))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for &fi in fis {
+                        let Some(f) = self.folders.get(fi) else { continue };
+                        let r = nav_row(ui, icons::CALENDAR, &f.name.clone(), Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Server);
+                        // a month only shows what the server has: dropped there, sent to it
+                        if let Some(ids) = self.drop_onto(ui, &r, local, send_hint) {
+                            self.drop_on_server(&ids, None);
+                        }
+                        if r.clicked() {
+                            self.source = Source::Server;
+                            self.scroll_to_folder = Some(fi);
+                            self.pick_set(TraySet::Folder(fi));
+                        }
+                    }
+                });
+        }
+    }
+
+    /// The server's name in the sidebar and the title line: "Immich – Jane Doe".
+    pub fn server_title(&self) -> String {
+        let Some(a) = &self.store.immich else { return String::new() };
+        let name = if a.user_name.is_empty() { a.connection() } else { a.user_name.clone() };
+        tr!("immich-section", name = name)
     }
 
     /// The heading of a sidebar section: a triangle and the name, a click on either folds the
@@ -733,6 +850,10 @@ impl App {
             };
             let r = nav_row_with(ui, icons::FOLDER, &node.name, sub.as_deref(), Some(count), is_current);
             if let Some(fi) = node.folder {
+                let copy_hint = |n: usize| tr!("drop-copy-here", n = n, folder = node.name.as_str());
+                if let Some(ids) = app.drop_onto(ui, &r, |p| crate::remote::is_remote(&p.key), copy_hint) {
+                    app.drop_on_folder(fi, &ids);
+                }
                 if r.clicked() {
                     app.source = Source::Library;
                     app.scroll_to_folder = Some(fi);
@@ -1026,7 +1147,7 @@ impl App {
                 area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
             }
             // the date scrubber: in the Timeline and the library's folders, when there are dates
-            let scrubbing = matches!(self.source, Source::Library | Source::Timeline) && groups.iter().filter(|(h, _)| h.folder().is_some() || h.is_date()).nth(1).is_some();
+            let scrubbing = matches!(self.source, Source::Library | Source::Timeline | Source::Server) && groups.iter().filter(|(h, _)| h.folder().is_some() || h.is_date()).nth(1).is_some();
             if let Some(y) = self.scrub.scroll_to.take() {
                 area = area.vertical_scroll_offset(y);
             }
@@ -1298,6 +1419,7 @@ impl App {
                     Source::Album(_) => (icons::ALBUM, tr!("empty-album")),
                     Source::Person(_) | Source::Group(_) | Source::People | Source::Faces(_) => (icons::PERSON, tr!("empty-person")),
                     Source::Picks => (icons::FLAG, tr!("empty-picks")),
+                    Source::Server => (icons::WEB, tr!("immich-empty")),
                     Source::Library if !self.store.roots.is_empty() => {
                         (icons::FOLDER, tr!("empty-unreachable"))
                     }
@@ -1354,7 +1476,11 @@ impl App {
         back.context_menu(|ui| self.folder_menu(ui, fi));
         let inner = ui.vertical(|ui| {
             ui.add_space(10.0);
-            let info = format!("{}  ·  {}", self.folder_date_text(fi), ids.len());
+            let mut info = format!("{}  ·  {}", self.folder_date_text(fi), ids.len());
+            // a month of the server's, among this computer's folders
+            if crate::remote::is_remote(&f.path) {
+                info.push_str(&format!("  ·  {}  Immich", icons::WEB));
+            }
             ui.horizontal(|ui| {
                 // from the right: the buttons take their room first, a long name what is left
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -1950,6 +1950,96 @@ video-sound-off = Silencio
 video-sound-hint = Quitar o poner el sonido (M)
 video-unreadable = Este vídeo no se puede reproducir.
 
+## Immich server
+immich-title = Conectarse a un servidor Immich
+immich-intro = AlbumCraft muestra las fotos del servidor con sus valoraciones, favoritos, leyendas, etiquetas, personas y álbumes. Lo que cambie aquí se envía de vuelta al servidor, y las aplicaciones de Immich también lo muestran.
+immich-address = Dirección del servidor
+immich-email = Correo electrónico
+immich-password = Contraseña
+immich-sign-in = Iniciar sesión
+immich-signing-in = Iniciando sesión…
+immich-bad-address = Esta dirección no se puede usar: { $why }
+immich-unreachable = No se puede contactar con el servidor: { $error }
+immich-wrong-login = El correo o la contraseña no son correctos.
+immich-no-password = Este servidor solo inicia sesión mediante OAuth, que AlbumCraft aún no admite.
+immich-too-old = Immich { $version } no es compatible: actualice el servidor a la última versión de Immich.
+immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] 1 foto movida a la papelera del servidor.
+       *[other] { $n } fotos movidas a la papelera del servidor.
+    }
+immich-waiting = { $n ->
+        [one] 1 cambio pendiente
+       *[other] { $n } cambios pendientes
+    }
+immich-waiting-hint = Cambios hechos aquí que el servidor aún no ha recibido. Se guardan en este equipo y se envían en cuanto el servidor responde.
+immich-refused = El servidor rechazó un cambio ({ $what }): { $error }
+immich-edits-taken = { $n ->
+        [one] Un recorte o giro hecho en Immich se incorporó a las ediciones de 1 foto.
+       *[other] Recortes o giros hechos en Immich se incorporaron a las ediciones de { $n } fotos.
+    }
+immich-recipe-too-large = las ediciones son demasiado grandes para guardarlas en el servidor
+ctx-publish-edited = Publicar la versión editada en Immich
+ctx-publish-edited-hint = Subir la foto tal como se editó aquí, apilada sobre la original, para que las aplicaciones de Immich la muestren con todas sus ediciones. Ocupa espacio en el servidor; publicar de nuevo la reemplaza.
+task-publish = { $n ->
+        [one] Publicando 1 foto editada
+       *[other] Publicando { $n } fotos editadas
+    }
+immich-published = { $n ->
+        [one] 1 foto editada publicada en el servidor.
+       *[other] { $n } fotos editadas publicadas en el servidor.
+    }
+ctx-send-immich = Enviar a Immich
+folder-send-immich = Enviar la carpeta a Immich
+ctx-send-immich-hint = Subir al servidor Immich las fotos que aún no tiene, con sus valoraciones, leyendas, etiquetas, ediciones y álbumes. Los archivos de aquí no cambian.
+task-send = { $n ->
+        [one] Enviando 1 foto a Immich
+       *[other] Enviando { $n } fotos a Immich
+    }
+immich-sent = Enviadas al servidor: { $uploaded }. Ya estaban: { $already }.
+immich-send-was-stopped = Detenido antes del final: envíe de nuevo para enviar el resto.
+task-copy-from-server = { $n ->
+        [one] Copiando 1 foto desde Immich
+       *[other] Copiando { $n } fotos desde Immich
+    }
+drop-to-album = { $n ->
+        [one] Poner 1 foto en { $name }
+       *[other] Poner { $n } fotos en { $name }
+    }
+drop-send-immich = { $n ->
+        [one] Enviar 1 foto a Immich
+       *[other] Enviar { $n } fotos a Immich
+    }
+drop-copy-here = { $n ->
+        [one] Copiar 1 foto de Immich en { $folder }
+       *[other] Copiar { $n } fotos de Immich en { $folder }
+    }
+immich-copied = Copiadas del servidor en { $folder }: { $copied }. Ya estaban: { $already }.
+immich-copy-was-stopped = Detenido antes del final: copie de nuevo para copiar el resto.
+immich-no-original = no se pudo descargar el original
+immich-not-signed-in = Inicie sesión primero en el servidor Immich.
+immich-send-stopped = { $n } sin enviar: { $error }
+immich-notes-unreadable = Las notas guardadas para este servidor no se pueden leer ({ $error }); se han dejado como estaban.
+immich-not-here = No disponible para las fotos de un servidor Immich.
+immich-switch-hint = Las fotos de { $server }
+immich-section = Immich – { $name }
+immich-all-pictures = Todas las fotos del servidor
+immich-new-album = Nuevo álbum en el servidor
+immich-sync-now = Leer los cambios ahora
+immich-empty = Todavía no hay fotos en el servidor.
+immich-album-local-left = { $n ->
+    [one] Se dejó fuera 1 foto de este ordenador: un álbum del servidor solo contiene sus fotos. Envíela primero al servidor.
+   *[other] Se dejaron fuera { $n } fotos de este ordenador: un álbum del servidor solo contiene sus fotos. Envíelas primero al servidor.
+}
+immich-syncing = Immich: leyendo cambios…
+immich-up-to-date = Immich: al día
+immich-offline = Immich: sin conexión
+immich-signed-out = Immich: sesión cerrada
+immich-reading-tags = Leyendo etiquetas { $done } / { $total }
+menu-immich-connect = Conectarse a Immich…
+menu-immich-sign-out = Cerrar sesión en Immich
+menu-immich-show = Mostrar las fotos del servidor
+menu-immich-hide = Ocultar las fotos del servidor
 # XMP (xmp_view.rs, backend.rs, settings_view.rs)
 ctx-write-xmp = Escribir las notas en XMP
 ctx-write-xmp-hint = Poner la valoración, el pie, las etiquetas, las personas y los retoques en el XMP de las fotos, para otros programas de fotos

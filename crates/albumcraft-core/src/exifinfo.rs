@@ -140,6 +140,9 @@ fn light_source_text(v: u32) -> String {
 }
 
 pub fn read(path: &str) -> Option<CameraInfo> {
+    if let Some(info) = crate::remote::ask(path, |s| s.camera(path)) {
+        return info;
+    }
     let exif = crate::filemeta::blocks(std::path::Path::new(path)).exif?;
     let m = craft_metadata::try_read_exif(&exif).ok()?;
     let tiff = Tiff::parse(crate::filemeta::tiff_of(&exif)).ok();
