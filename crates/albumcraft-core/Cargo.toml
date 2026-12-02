@@ -29,6 +29,7 @@ fontdb.workspace = true
 ffmpeg-next = { workspace = true, optional = true }
 chrono.workspace = true
 craft-atomic.workspace = true
+quick-xml.workspace = true
 craft-cms.workspace = true
 craft-heif.workspace = true
 craft-image-codecs = { workspace = true, optional = true }

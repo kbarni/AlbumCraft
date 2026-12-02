@@ -2784,7 +2784,7 @@ impl App {
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
                 Done::Xmp(batch) => self.on_xmp(batch),
                 Done::XmpWritten(key, seen) => {
-                    self.store.xmp_seen.insert(key, seen);
+                    crate::xmp_sync::record_write(&mut self.store, key, seen);
                     self.dirty = true;
                 }
                 Done::Analysis(progress) => self.analysis = progress,

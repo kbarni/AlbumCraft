@@ -2137,12 +2137,13 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 let notes = xmp_notes_of(host.store(), faces.as_deref(), &key);
                 match crate::xmp_sync::write(&key, &notes, embedded_ok) {
                     Ok((w, seen)) => {
-                        host.store_mut().xmp_seen.insert(key.clone(), seen);
+                        let verified = seen.is_some();
+                        crate::xmp_sync::record_write(host.store_mut(), key.clone(), seen);
                         let into = match w {
                             crate::xmp::Written::Embedded => "inside the file".to_string(),
                             crate::xmp::Written::Sidecar(p) => p.to_string_lossy().into_owned(),
                         };
-                        written.push(json!({ "key": key, "written_to": into }));
+                        written.push(json!({ "key": key, "written_to": into, "verified": verified }));
                     }
                     Err(e) => failed.push(json!({ "key": key, "error": e })),
                 }

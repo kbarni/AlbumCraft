@@ -381,6 +381,9 @@ pub struct Store {
     /// what another program changed.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub xmp_seen: HashMap<String, crate::xmp_sync::Seen>,
+    /// Partial embedded reads already applied in this session.
+    #[serde(skip)]
+    pub xmp_recovered: HashMap<String, crate::xmp_sync::Stamp>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -607,6 +610,7 @@ impl Default for Store {
             use_immich: false,
             xmp_embedded: true,
             xmp_seen: HashMap::new(),
+            xmp_recovered: HashMap::new(),
         }
     }
 }
@@ -1210,6 +1214,7 @@ impl Store {
         rekey(&mut self.folder_notes, &new_path);
         rekey(&mut self.folder_captions, &new_path);
         rekey(&mut self.xmp_seen, &new_path);
+        rekey(&mut self.xmp_recovered, &new_path);
         for a in &mut self.albums {
             relist(&mut a.keys, &new_path);
         }
@@ -2311,7 +2316,7 @@ pub enum Done {
     /// Pictures' XMP read by the background index (`xmp_sync::index`).
     Xmp(Vec<crate::xmp_sync::Read>),
     /// A picture's notes were written into its XMP (`Library::write_xmp`): what is there now.
-    XmpWritten(String, crate::xmp_sync::Seen),
+    XmpWritten(String, Option<crate::xmp_sync::Seen>),
     /// How far a task (see `Report::task`) is: `done` of `total` steps.
     Progress { task: u64, done: usize, total: usize },
     /// Thumbnail jobs forgotten because too many were waiting (by key): not made, not failed.

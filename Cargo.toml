@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/kbarni/AlbumCraft"
 
 [workspace.dependencies]
+quick-xml = "0.42"
 albumcraft-ai = { path = "crates/albumcraft-ai", default-features = false }
 albumcraft-core = { path = "crates/albumcraft-core", default-features = false }
 albumcraft-edit = { path = "crates/albumcraft-edit" }
