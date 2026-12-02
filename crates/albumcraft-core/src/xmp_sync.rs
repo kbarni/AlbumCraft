@@ -602,7 +602,7 @@ mod tests {
         let before = existing.clone();
         let known = Known { complete: [(key.into(), ((0, 0), None))].into(), ..Default::default() };
         let read = scan(known).pop().unwrap();
-        apply(&mut existing, &read.notes.unwrap(), Some(&previous).filter(|_| !read.partial));
+        apply(&mut existing, &read.notes.unwrap(), (!read.partial).then_some(&previous));
         assert_eq!(existing, before);
         assert!(scan(Known { recovered: [(key.into(), (time, size))].into(), ..Default::default() }).is_empty());
         let absent: HashMap<String, Stamp> = serde_json::from_slice(&std::fs::read(cache).unwrap()).unwrap();
