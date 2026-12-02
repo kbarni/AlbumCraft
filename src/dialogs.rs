@@ -83,7 +83,7 @@ impl App {
                         close = true;
                     }
                 }
-                Dialog::NewAlbum { name } => {
+                Dialog::NewAlbum { name, server } => {
                     ui.label(tr!("new-album-name"));
                     let r = ui.text_edit_singleline(name);
                     r.request_focus();
@@ -92,7 +92,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         if (ui.button(tr!("new-album-create")).clicked() || enter) && !name.trim().is_empty() {
-                            self.store.albums.push(Album { name: name.trim().to_string(), keys: vec![] });
+                            self.store.albums.push(Album { name: name.trim().to_string(), keys: vec![], server: *server });
                             let idx = self.store.albums.len() - 1;
                             self.dirty = true;
                             if !targets.is_empty() {

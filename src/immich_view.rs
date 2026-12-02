@@ -1,10 +1,10 @@
-//! An Immich server in the window: the sign-in dialog, the switch between this computer's
-//! folders and the server in the top bar, the connection's status line, and the server's
-//! notes arriving (`Done::ServerNotes`). The library side is `immich_library.rs`.
+//! An Immich server in the window: the sign-in dialog, showing the server's pictures beside
+//! this computer's folders (the sidebar's section is in `shell.rs`), the connection's status
+//! line, and the server's notes arriving (`Done::ServerChanged`). The library side is
+//! `immich_library.rs`.
 
 use crate::app::*;
 use crate::i18n::tr;
-use crate::icons;
 use crate::immich::{self, api, Account, Changes};
 use crate::library::Album;
 use crate::theme::t;
@@ -61,6 +61,10 @@ impl App {
                             self.store.immich = Some(account);
                             self.dirty = true;
                             close = true;
+                            // signed in again (or to another server): the engine starts anew
+                            if self.showing_server() {
+                                self.show_immich(false);
+                            }
                             self.show_immich(true);
                         }
                         Err(e) => f.error = tr!("immich-failed", error = e),
@@ -135,7 +139,9 @@ impl App {
         }
     }
 
-    /// Show the server's pictures (true) or this computer's folders (false).
+    /// Show the server's pictures beside this computer's (true), or no longer (false). No
+    /// restart and no new scan of this computer's folders: only the server's part of the
+    /// notes and of the list changes.
     pub fn show_immich(&mut self, on: bool) {
         if on == self.showing_server() {
             return;
@@ -145,31 +151,61 @@ impl App {
             self.open_immich_dialog();
             return;
         }
-        // nothing of the other library stays open
-        self.view = View::Library;
-        self.source = Source::Library;
-        // the notes as they are now go with the library they belong to
-        if self.persist {
-            self.lib.save(&mut self.store, true);
-            if let Some(r) = self.lib.take_saved(true) {
-                self.save_finished(r);
-            }
-            self.dirty = false;
-            self.unsaved = false;
+        // a server picture, album or month open in a view would point at nothing
+        if !on {
+            self.leave_server_views();
         }
         match self.lib.show_server(&mut self.store, account) {
             Ok(()) => {
                 self.store.use_immich = on;
                 self.dirty = true;
-                self.scanned = false;
-                self.set_library(vec![], false);
-                if !self.store.roots.is_empty() {
-                    self.lib.cached(self.store.roots.clone(), self.store.excluded.clone());
+                self.server_scanned = false;
+                self.set_library(self.found_of(false), self.using_samples);
+                if on {
+                    // the mirror's list at once, then the sync's
+                    self.lib.cached(self.store.roots.iter().filter(|r| crate::remote::is_remote(r)).cloned().collect(), vec![]);
+                    self.lib.sync_server();
+                    // a library of sample pictures only: the server's take their place
+                    if self.using_samples {
+                        self.set_library(vec![], false);
+                    }
+                } else if self.photos.is_empty() && self.store.roots.is_empty() {
+                    self.rescan();
                 }
-                self.rescan();
             }
             Err(e) => self.error(tr!("immich-failed", error = e)),
         }
+    }
+
+    /// The window starts (or opened another library): the server signed in to is shown beside
+    /// this computer's folders.
+    pub fn open_server_at_start(&mut self) {
+        if self.store.use_immich
+            && let Some(account) = self.store.immich.clone()
+        {
+            self.server_scanned = false;
+            if let Err(e) = self.lib.show_server(&mut self.store, Some(account)) {
+                self.store.use_immich = false;
+                self.error(tr!("immich-failed", error = e));
+            }
+        }
+    }
+
+    /// Close what shows the server's pictures (before they leave the window).
+    fn leave_server_views(&mut self) {
+        let remote = |k: &str| crate::remote::is_remote(k);
+        self.view = View::Library;
+        if let Source::Album(i) = self.source
+            && self.store.albums.get(i).is_some_and(|a| a.server)
+        {
+            self.source = Source::Library;
+        }
+        let server_ids: Vec<usize> = self.selection.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| remote(&p.key))).collect();
+        for id in server_ids {
+            self.selection.remove(&id);
+        }
+        self.tray_set = None;
+        self.list_pick = None;
     }
 
     /// Forget the server's sign-in (the pictures' notes kept on this computer stay).
@@ -201,16 +237,24 @@ impl App {
         if from_immich > 0 {
             self.toast(tr!("immich-edits-taken", n = from_immich));
         }
+        // the server's albums only: this computer's may have the same names
+        let server_album = |albums: &[Album], name: &str| albums.iter().position(|a| a.server && a.name == name);
         for name in &ch.removed_albums {
-            if let Some(i) = self.store.albums.iter().position(|a| a.name == *name) {
+            if let Some(i) = server_album(&self.store.albums, name) {
                 self.store.albums.remove(i);
+                // the albums after it moved up one place
+                self.source = match self.source {
+                    Source::Album(s) if s == i => Source::Library,
+                    Source::Album(s) if s > i => Source::Album(s - 1),
+                    ref other => other.clone(),
+                };
             }
         }
         for c in ch.albums {
-            let at = c.was.as_ref().and_then(|w| self.store.albums.iter().position(|a| a.name == *w)).or_else(|| self.store.albums.iter().position(|a| a.name == c.album.name));
+            let at = c.was.as_ref().and_then(|w| server_album(&self.store.albums, w)).or_else(|| server_album(&self.store.albums, &c.album.name));
             match at {
                 Some(i) => self.store.albums[i] = c.album,
-                None => self.store.albums.push(Album { name: c.album.name, keys: c.album.keys }),
+                None => self.store.albums.push(c.album),
             }
         }
         if let Source::Album(i) = self.source
@@ -223,22 +267,6 @@ impl App {
         }
         self.dirty = true;
         self.list_rev += 1;
-    }
-
-    /// The top bar's switch between this computer's folders and the server, shown once a server
-    /// was signed in to.
-    pub fn library_switch(&mut self, ui: &mut egui::Ui) {
-        let Some(a) = &self.store.immich else { return };
-        let server = self.showing_server();
-        let name = if a.user_name.is_empty() { a.connection() } else { a.user_name.clone() };
-        let hint = tr!("immich-switch-hint", server = a.address.as_str());
-        // right to left: the server's side first
-        if ui.selectable_label(server, format!("{}  {}", icons::WEB, tr!("immich-switch-server"))).on_hover_text(format!("{name}\n{hint}")).clicked() {
-            self.show_immich(true);
-        }
-        if ui.selectable_label(!server, format!("{}  {}", icons::DESKTOP, tr!("immich-switch-local"))).on_hover_text(tr!("immich-switch-local-hint")).clicked() {
-            self.show_immich(false);
-        }
     }
 
     /// The connection's state, in the status bar while the server is shown.

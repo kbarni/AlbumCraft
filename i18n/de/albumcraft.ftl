@@ -2002,11 +2002,16 @@ immich-not-signed-in = Melden Sie sich zuerst beim Immich-Server an.
 immich-send-stopped = { $n } nicht gesendet: { $error }
 immich-notes-unreadable = Die für diesen Server gespeicherten Notizen sind nicht lesbar ({ $error }); sie wurden unverändert gelassen.
 immich-not-here = Für die Bilder eines Immich-Servers nicht verfügbar.
-immich-switch-first = Zeigen Sie zuerst die Ordner dieses Computers an.
-immich-switch-server = Immich
-immich-switch-local = Dieser Computer
 immich-switch-hint = Die Bilder von { $server }
-immich-switch-local-hint = Die Ordner auf diesem Computer
+immich-section = Immich – { $name }
+immich-all-pictures = Alle Bilder des Servers
+immich-new-album = Neues Album auf dem Server
+immich-sync-now = Änderungen jetzt lesen
+immich-empty = Noch keine Bilder auf dem Server.
+immich-album-local-left = { $n ->
+    [one] 1 Bild dieses Computers wurde ausgelassen: Ein Album des Servers enthält nur dessen Bilder. Senden Sie es zuerst an den Server.
+   *[other] { $n } Bilder dieses Computers wurden ausgelassen: Ein Album des Servers enthält nur dessen Bilder. Senden Sie sie zuerst an den Server.
+}
 immich-syncing = Immich: Änderungen werden gelesen…
 immich-up-to-date = Immich: aktuell
 immich-offline = Immich: offline
@@ -2014,6 +2019,8 @@ immich-signed-out = Immich: abgemeldet
 immich-reading-tags = Schlagwörter werden gelesen { $done } / { $total }
 menu-immich-connect = Mit Immich verbinden…
 menu-immich-sign-out = Von Immich abmelden
+menu-immich-show = Bilder des Servers anzeigen
+menu-immich-hide = Bilder des Servers ausblenden
 # XMP (xmp_view.rs, backend.rs, settings_view.rs)
 ctx-write-xmp = Notizen in XMP schreiben
 ctx-write-xmp-hint = Bewertung, Beschriftung, Tags, Personen und Bearbeitungen in das XMP der Bilder schreiben, für andere Fotoprogramme

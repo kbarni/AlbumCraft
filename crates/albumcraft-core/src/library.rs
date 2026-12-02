@@ -124,6 +124,17 @@ impl Meta {
 pub struct Album {
     pub name: String,
     pub keys: Vec<String>,
+    /// An album of the Immich server signed in to (kept in its notes and sent to it), as
+    /// opposed to one of this computer. A server album holds only that server's pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
+}
+
+impl Album {
+    /// An album of this computer.
+    pub fn new(name: impl Into<String>, keys: Vec<String>) -> Album {
+        Album { name: name.into(), keys, server: false }
+    }
 }
 
 /// The version of `library.json`'s format this program writes. A library saved by a newer
@@ -373,8 +384,9 @@ pub struct Store {
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
-/// as opposed to the settings. The window has one `Store`; switching between the folders on
-/// this computer and a server swaps this part (`Store::swap_library`), so the settings stay.
+/// as opposed to the settings. The window's one `Store` holds this computer's part and, once
+/// signed in, an Immich server's beside it; each is saved in its own file
+/// (`Store::server_part`, `without_server`).
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct LibraryPart {
@@ -388,17 +400,103 @@ pub struct LibraryPart {
     pub tag_parents: std::collections::BTreeMap<String, String>,
 }
 
+/// What `Store::take_server` took out, to put back with `put_server` exactly where it was.
+#[derive(Default, Debug)]
+pub struct ServerPart {
+    pub part: LibraryPart,
+    /// Where each server album stood among the albums.
+    album_places: Vec<usize>,
+}
+
+impl ServerPart {
+    /// A server's part read from its file (its albums go after this computer's).
+    pub fn of(part: LibraryPart) -> ServerPart {
+        ServerPart { part, album_places: vec![] }
+    }
+}
+
 impl Store {
-    /// Exchange this library's notes, albums and folders with `other`'s (settings stay).
-    pub fn swap_library(&mut self, other: &mut LibraryPart) {
-        std::mem::swap(&mut self.roots, &mut other.roots);
-        std::mem::swap(&mut self.excluded, &mut other.excluded);
-        std::mem::swap(&mut self.meta, &mut other.meta);
-        std::mem::swap(&mut self.albums, &mut other.albums);
-        std::mem::swap(&mut self.folder_notes, &mut other.folder_notes);
-        std::mem::swap(&mut self.folder_captions, &mut other.folder_captions);
-        std::mem::swap(&mut self.imported_ini, &mut other.imported_ini);
-        std::mem::swap(&mut self.tag_parents, &mut other.tag_parents);
+    /// Take the server's notes, albums and folders out of this store (its pictures' keys and
+    /// folders start with `remote::PREFIX`, its albums are marked `server`), leaving this
+    /// computer's. The tag hierarchy is shared: it stays, and the part gets a copy.
+    pub fn take_server(&mut self) -> ServerPart {
+        let remote = crate::remote::is_remote;
+        let mut out = ServerPart::default();
+        let p = &mut out.part;
+        let (srv, local): (Vec<String>, Vec<String>) = std::mem::take(&mut self.roots).into_iter().partition(|r| remote(r));
+        (p.roots, self.roots) = (srv, local);
+        let keys: Vec<String> = self.meta.keys().filter(|k| remote(k)).cloned().collect();
+        for k in keys {
+            if let Some(m) = self.meta.remove(&k) {
+                p.meta.insert(k, m);
+            }
+        }
+        let mut i = 0;
+        let mut at = 0;
+        while i < self.albums.len() {
+            if self.albums[i].server {
+                p.albums.push(self.albums.remove(i));
+                out.album_places.push(at);
+            } else {
+                i += 1;
+            }
+            at += 1;
+        }
+        for (from, to) in [(&mut self.folder_notes, &mut p.folder_notes), (&mut self.folder_captions, &mut p.folder_captions)] {
+            let keys: Vec<String> = from.keys().filter(|k| remote(k)).cloned().collect();
+            for k in keys {
+                if let Some(v) = from.remove(&k) {
+                    to.insert(k, v);
+                }
+            }
+        }
+        p.tag_parents = self.tag_parents.clone();
+        out
+    }
+
+    /// Put back what `take_server` took (or a server's part read from its file: its albums
+    /// then go after this computer's).
+    pub fn put_server(&mut self, out: ServerPart) {
+        let ServerPart { part, album_places } = out;
+        self.roots.extend(part.roots);
+        self.meta.extend(part.meta);
+        for (n, mut a) in part.albums.into_iter().enumerate() {
+            a.server = true;
+            match album_places.get(n) {
+                Some(&at) if at <= self.albums.len() => self.albums.insert(at, a),
+                _ => self.albums.push(a),
+            }
+        }
+        self.folder_notes.extend(part.folder_notes);
+        self.folder_captions.extend(part.folder_captions);
+        for (child, parent) in part.tag_parents {
+            self.tag_parents.entry(child).or_insert(parent);
+        }
+    }
+
+    /// A copy of the server's part (for its `library.json`), the store unchanged.
+    pub fn server_part(&self) -> LibraryPart {
+        let remote = crate::remote::is_remote;
+        let pick = |m: &HashMap<String, String>| m.iter().filter(|(k, _)| remote(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        LibraryPart {
+            roots: self.roots.iter().filter(|r| remote(r)).cloned().collect(),
+            excluded: vec![],
+            meta: self.meta.iter().filter(|(k, _)| remote(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            albums: self.albums.iter().filter(|a| a.server).cloned().collect(),
+            folder_notes: pick(&self.folder_notes),
+            folder_captions: pick(&self.folder_captions),
+            imported_ini: vec![],
+            tag_parents: self.tag_parents.clone(),
+        }
+    }
+
+    /// Run `f` on this computer's part alone (to save it, or move it): the server's part is
+    /// taken out meanwhile and put back where it was.
+    pub fn without_server<R>(&mut self, f: impl FnOnce(&mut Store) -> R) -> R {
+        let out = self.take_server();
+        let r = f(self);
+        self.put_server(out);
+        r
     }
 }
 
@@ -1290,6 +1388,57 @@ pub fn sample_file_name(key: &str) -> String {
 }
 
 #[cfg(test)]
+mod server_part_tests {
+    use super::*;
+
+    #[test]
+    fn the_server_part_comes_out_and_back_in_place() {
+        let mut s = Store::default();
+        let (local, remote) = ("/p/a.jpg".to_string(), "immich://vega/1/b.jpg".to_string());
+        s.roots = vec!["/p".into(), "immich://vega".into()];
+        s.meta.insert(local.clone(), Meta { rating: 2, ..Default::default() });
+        s.meta.insert(remote.clone(), Meta { rating: 4, ..Default::default() });
+        s.albums = vec![Album::new("Here", vec![local.clone()]), Album { name: "There".into(), keys: vec![remote.clone()], server: true }, Album::new("Mixed", vec![local.clone(), remote.clone()])];
+        s.folder_captions.insert("immich://vega/2025-03".into(), "March".into());
+        s.folder_captions.insert("/p".into(), "Pictures".into());
+        s.tag_parents.insert("Kyoto".into(), "Japan".into());
+
+        // what is saved for the server: its pictures, album and folders only
+        let part = s.server_part();
+        assert_eq!(part.roots, vec!["immich://vega".to_string()]);
+        assert_eq!(part.meta.keys().collect::<Vec<_>>(), vec![&remote]);
+        assert_eq!(part.albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["There"]);
+        assert_eq!(part.folder_captions.len(), 1);
+
+        // what is saved for this computer: the rest (an album of it may hold server pictures)
+        let names = s.without_server(|s| {
+            assert_eq!(s.roots, vec!["/p".to_string()]);
+            assert!(!s.meta.contains_key(&remote));
+            assert_eq!(s.folder_captions.len(), 1);
+            assert_eq!(s.tag_parents.len(), 1);
+            s.albums.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(names, vec!["Here", "Mixed"]);
+        // and everything back where it was: album numbers stay right
+        assert_eq!(s.albums.iter().map(|a| (a.name.as_str(), a.server)).collect::<Vec<_>>(), vec![("Here", false), ("There", true), ("Mixed", false)]);
+        assert_eq!(s.meta.len(), 2);
+        assert_eq!(s.roots.len(), 2);
+
+        // signing out: the server's part goes, a server read again from its file comes last
+        let out = s.take_server();
+        s.put_server(ServerPart::of(out.part));
+        assert_eq!(s.albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Here", "Mixed", "There"]);
+        assert!(s.albums[2].server);
+    }
+
+    #[test]
+    fn a_server_album_is_saved_marked_and_a_local_one_without_the_mark() {
+        let json = serde_json::to_string(&vec![Album::new("a", vec![]), Album { name: "b".into(), keys: vec![], server: true }]).unwrap();
+        assert_eq!(json, r#"[{"name":"a","keys":[]},{"name":"b","keys":[],"server":true}]"#);
+    }
+}
+
+#[cfg(test)]
 mod moved_tests {
     use super::*;
 
@@ -1301,7 +1450,7 @@ mod moved_tests {
         let mut s = Store { roots: vec![j(&["/p"])], excluded: vec![j(&["/p", "trip", "raw"])], ..Default::default() };
         s.meta.insert(a.clone(), Meta { caption: "a".into(), ..Default::default() });
         s.meta.insert(j(&["/p", "tripx", "b.jpg"]), Meta { caption: "b".into(), ..Default::default() });
-        s.albums.push(Album { name: "best".into(), keys: vec![a.clone()] });
+        s.albums.push(Album::new("best", vec![a.clone()]));
         s.folder_notes.insert(trip.clone(), "note".into());
         s.folder_captions.insert(trip.clone(), "cap".into());
         s.imported_ini.push(trip.clone());
@@ -2150,6 +2299,9 @@ pub enum Done {
     /// The catalogue cache (see `catalogue`): the folders the last scan found and what was read
     /// from their pictures, shown until the scan's result arrives.
     Cached(Vec<ScannedFolder>, crate::catalogue::KnownDetails),
+    /// The server's pictures as folders (by month), shown beside this computer's: after a sync
+    /// (`known` None), or from its mirror before the first one (`known` Some, as `Cached`).
+    ServerFolders(Vec<ScannedFolder>, Option<crate::catalogue::KnownDetails>),
     /// How a piece of background work ended, to tell the user.
     Report(Report),
     /// Pictures' XMP read by the background index (`xmp_sync::index`).

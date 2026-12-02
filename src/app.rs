@@ -53,10 +53,25 @@ pub struct SidebarCounts {
     /// Pictures of each album that are in the library, by album index.
     pub albums: Vec<usize>,
     pub people: Vec<(String, usize)>,
-    /// Folder indexes by year, newest first.
+    /// Folder indexes by year, newest first (this computer's folders).
     pub by_year: Vec<(i32, Vec<usize>)>,
+    /// The server's folders (months) by year, newest first.
+    pub server_by_year: Vec<(i32, Vec<usize>)>,
+    /// Pictures on the server.
+    pub server_pictures: usize,
     /// The folders as they are on disk, one tree per library folder.
     pub tree: Vec<crate::folder_tree::Node>,
+}
+
+/// The name of a server's folder: its pictures are in one folder per month
+/// (`immich://<connection>/<YYYY-MM>`), named as the Timeline names months.
+pub fn server_folder_name(path: &str) -> String {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    let month = last.split_once('-').and_then(|(y, m)| Some((y.parse::<i32>().ok()?, m.parse::<u32>().ok()?)));
+    match month {
+        Some((y, m)) if y > 0 && (1..=12).contains(&m) => crate::timeline::month_title(y, m),
+        _ => crate::i18n::tr!("timeline-no-date"),
+    }
 }
 
 /// Every tag with its number of pictures, most used first (tags_view.rs).
@@ -95,6 +110,8 @@ pub enum Source {
     /// The faces of one person (a group), to correct them.
     Faces(u32),
     Picks,
+    /// The pictures of the Immich server signed in to, by month (its folders).
+    Server,
 }
 
 /// Which pictures are shown, on top of the source and the search.
@@ -308,7 +325,8 @@ impl CropAspect {
 
 pub enum Dialog {
     Info { title: String, text: String },
-    NewAlbum { name: String },
+    /// `server`: an album of the Immich server (holding only its pictures).
+    NewAlbum { name: String, server: bool },
     RenameAlbum { idx: usize, name: String },
     Tag { tags: String, people: String },
     /// Make a web gallery of the tray.
@@ -662,6 +680,8 @@ pub struct App {
     pub sharp_req: HashSet<usize>,
     /// A scan's result was shown (the catalogue cache is shown only before the first one).
     pub scanned: bool,
+    /// The same for the server's pictures: a sync's list was shown (`Done::ServerFolders`).
+    pub server_scanned: bool,
     /// The window knows more about the pictures than the catalogue cache holds, which was last
     /// written at `catalogue_saved` (window time).
     pub catalogue_dirty: bool,
@@ -859,6 +879,7 @@ impl App {
             sharp_thumbs: HashSet::new(),
             sharp_req: HashSet::new(),
             scanned: false,
+            server_scanned: false,
             catalogue_dirty: false,
             catalogue_saved: 0.0,
             exif_cache: HashMap::new(),
@@ -929,14 +950,8 @@ impl App {
         if app.shot.is_some() {
             app.demo_setup();
         } else {
-            // the Immich server, when it was shown last time
-            if app.store.use_immich
-                && let Some(account) = app.store.immich.clone()
-                && let Err(e) = app.lib.show_server(&mut app.store, Some(account))
-            {
-                app.store.use_immich = false;
-                app.error(crate::i18n::tr!("immich-failed", error = e));
-            }
+            // the Immich server's pictures beside this computer's, when signed in
+            app.open_server_at_start();
             // the folders as the last scan found them, at once; the scan then brings what changed
             if !app.store.roots.is_empty() {
                 app.lib.cached(app.store.roots.clone(), app.store.excluded.clone());
@@ -1003,6 +1018,19 @@ impl App {
 
     /// Show these folders as the library. What the window holds for pictures that are still
     /// there (selection, the open picture, thumbnails…) is kept: see `keep_across_scan`.
+    /// The folders shown now, as a scan lists them: the server's (`remote`) or this
+    /// computer's (sample pictures are none of them).
+    pub fn found_of(&self, remote: bool) -> Vec<ScannedFolder> {
+        if self.using_samples {
+            return vec![];
+        }
+        self.folders
+            .iter()
+            .filter(|f| crate::remote::is_remote(&f.path) == remote)
+            .map(|f| (f.path.clone(), f.photos.iter().filter_map(|&id| self.photos.get(id)).map(|p| (p.key.clone(), p.modified, p.bytes)).collect()))
+            .collect()
+    }
+
     pub fn set_library(&mut self, scanned: Vec<ScannedFolder>, samples: bool) {
         self.set_library_with(scanned, samples, vec![]);
     }
@@ -1025,7 +1053,7 @@ impl App {
         folders.sort_by_key(|(_, files)| -files.iter().map(|f| f.1).max().unwrap_or(0));
         for (path, files) in folders {
             let fi = self.folders.len();
-            let name = crate::files::name_of(&path);
+            let name = if crate::remote::is_remote(&path) { server_folder_name(&path) } else { crate::files::name_of(&path) };
             let date = files.iter().map(|f| f.1).max().unwrap_or(0);
             let mut ids = vec![];
             for (key, modified, bytes) in files {
@@ -1242,10 +1270,10 @@ impl App {
             for (file, token) in &ini.memberships {
                 let Some(key) = ini.files.get(file) else { continue };
                 let name = ini.albums.iter().find(|(t, _)| t == token).map(|(_, n)| n.clone()).unwrap_or_else(|| token.clone());
-                let idx = match self.store.albums.iter().position(|a| a.name == name) {
+                let idx = match self.store.albums.iter().position(|a| a.name == name && !a.server) {
                     Some(i) => i,
                     None => {
-                        self.store.albums.push(Album { name, keys: vec![] });
+                        self.store.albums.push(Album::new(name, vec![]));
                         self.store.albums.len() - 1
                     }
                 };
@@ -1383,7 +1411,7 @@ impl App {
         let mut cache = self.list_cache.borrow_mut();
         let sort = self.store.sort;
         // the folders' order follows the dates taken too
-        let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline) { self.taken_rev } else { 0 };
+        let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline | Source::Server) { self.taken_rev } else { 0 };
         let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown), self.store.timeline_oldest_first);
         if let Some((k, groups)) = cache.as_ref()
             && *k == key {
@@ -1407,11 +1435,12 @@ impl App {
             return vec![(Head::LooksLike, ids)];
         }
         let mut groups: Vec<Group> = match &self.source {
-            Source::Library => self
+            Source::Library | Source::Server => self
                 .folder_dates()
                 .order
                 .iter()
                 .filter_map(|&fi| Some((fi, self.folders.get(fi)?)))
+                .filter(|(_, f)| self.source != Source::Server || crate::remote::is_remote(&f.path))
                 .map(|(fi, f)| (Head::Folder(fi), f.photos.iter().copied().filter(shown).collect::<Vec<_>>()))
                 .filter(|(_, v)| !v.is_empty())
                 .collect(),
@@ -1478,6 +1507,7 @@ impl App {
             Source::Group(g) => self.in_group(id, *g),
             Source::People | Source::Faces(_) => false,
             Source::Picks => self.is_picked(id),
+            Source::Server => self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)),
         }
     }
 
@@ -1520,19 +1550,24 @@ impl App {
             return counts.clone();
         }
         let mut by_year: Vec<(i32, Vec<usize>)> = vec![];
+        let mut server_by_year: Vec<(i32, Vec<usize>)> = vec![];
         for &fi in &self.folder_dates().order {
             let y = self.folder_year(fi);
-            match by_year.last_mut() {
+            let list = if self.folders.get(fi).is_some_and(|f| crate::remote::is_remote(&f.path)) { &mut server_by_year } else { &mut by_year };
+            match list.last_mut() {
                 Some((yy, v)) if *yy == y => v.push(fi),
-                _ => by_year.push((y, vec![fi])),
+                _ => list.push((y, vec![fi])),
             }
         }
+        let local_folders: Vec<(&str, usize)> = self.folders.iter().filter(|f| !crate::remote::is_remote(&f.path)).map(|f| (f.path.as_str(), f.photos.len())).collect();
         let counts = Rc::new(SidebarCounts {
             picks: (0..self.photos.len()).filter(|&i| self.is_picked(i)).count(),
             albums: self.store.albums.iter().map(|a| a.keys.iter().filter(|k| self.key_index.contains_key(*k)).count()).collect(),
             people: self.people(),
             by_year,
-            tree: crate::folder_tree::build(&self.store.roots, &self.folders.iter().map(|f| (f.path.as_str(), f.photos.len())).collect::<Vec<_>>()),
+            server_by_year,
+            server_pictures: self.photos.iter().filter(|p| crate::remote::is_remote(&p.key)).count(),
+            tree: crate::folder_tree::build(&self.store.roots.iter().filter(|r| !crate::remote::is_remote(r)).cloned().collect::<Vec<_>>(), &local_folders),
         });
         self.sidebar_cache = Some(((self.list_rev, self.taken_rev), counts.clone()));
         counts
@@ -2316,7 +2351,20 @@ impl App {
     }
 
     pub fn add_to_album(&mut self, idx: usize, ids: &[usize]) {
-        let keys: Vec<String> = ids.iter().map(|&id| self.photos[id].key.clone()).collect();
+        let mut keys: Vec<String> = ids.iter().map(|&id| self.photos[id].key.clone()).collect();
+        // a server album holds only the server's pictures
+        let server = self.store.albums.get(idx).is_some_and(|a| a.server);
+        let before = keys.len();
+        if server {
+            keys.retain(|k| crate::remote::is_remote(k));
+        }
+        if keys.len() < before {
+            let n = before - keys.len();
+            self.toast(crate::i18n::tr!("immich-album-local-left", n = n));
+        }
+        if keys.is_empty() && before > 0 {
+            return;
+        }
         if let Some(a) = self.store.albums.get_mut(idx) {
             let mut n = 0;
             for k in keys {
@@ -2530,6 +2578,8 @@ impl App {
                 Done::Cached(found, known) => {
                     // only before the first scan's result, which is what is on the disk now
                     if !self.scanned && !self.store.roots.is_empty() {
+                        let mut found = found;
+                        found.extend(self.found_of(true));
                         self.set_library(found, false);
                         for (key, d) in known {
                             let Some(&id) = self.key_index.get(&key) else { continue };
@@ -2547,15 +2597,46 @@ impl App {
                         self.taken_rev += 1;
                     }
                 }
+                Done::ServerFolders(found, known) => {
+                    // the mirror's list only before the first sync's, as the catalogue cache
+                    if known.is_some() && self.server_scanned {
+                        continue;
+                    }
+                    if known.is_none() {
+                        self.server_scanned = true;
+                    }
+                    // the server is gone meanwhile (signed out): nothing of it is shown
+                    if !self.showing_server() {
+                        continue;
+                    }
+                    let mut all = self.found_of(false);
+                    all.extend(found);
+                    self.set_library(all, false);
+                    for (key, d) in known.unwrap_or_default() {
+                        let Some(&id) = self.key_index.get(&key) else { continue };
+                        if let Some(dims) = d.dims {
+                            self.real_dims.insert(id, dims);
+                        }
+                        if let Some(t) = d.taken {
+                            self.taken.insert(id, t);
+                        }
+                    }
+                    self.shape_rev += 1;
+                    self.taken_rev += 1;
+                }
                 Done::Scan(found, truncated, inis) => {
                     self.scanning = false;
                     self.scanned = true;
-                    // sample pictures only for a library without folders: folders that can't
-                    // be reached (a disk not plugged in) show as an empty library that says so
+                    // sample pictures only for a library without folders or server: folders
+                    // that can't be reached (a disk not plugged in) show as an empty library
+                    // that says so
                     if found.is_empty() && self.store.roots.is_empty() {
                         self.set_library(library::sample_folders(), true);
                     } else {
-                        self.set_library_with(found, false, inis);
+                        // the server's pictures stay beside this computer's
+                        let mut all = found;
+                        all.extend(self.found_of(true));
+                        self.set_library_with(all, false, inis);
                         self.catalogue_dirty = true;
                     }
                     self.show_imported_folder();
@@ -2985,14 +3066,21 @@ impl crate::commands::Host for App {
         if self.store.immich.is_none() {
             return Err("not signed in to an Immich server".into());
         }
-        if self.showing_server() {
-            return Err("the window shows the server: switch to this computer's folders first".into());
+        if ids.iter().all(|&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key))) {
+            return Err("these pictures are on the server already: send_to_server sends pictures of this computer".into());
         }
         Ok(App::send_to_immich(self, &ids))
     }
+    fn show_server(&mut self, shown: bool) -> Result<bool, String> {
+        if self.store.immich.is_none() {
+            return Err("not signed in to an Immich server".into());
+        }
+        self.show_immich(shown);
+        Ok(self.showing_server())
+    }
     fn publish_edited(&mut self, ids: Vec<usize>) -> Result<usize, String> {
         if !self.showing_server() {
-            return Err("the window doesn't show an Immich server".into());
+            return Err("no Immich server is signed in to".into());
         }
         Ok(App::publish_edited(self, &ids))
     }

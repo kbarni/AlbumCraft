@@ -178,7 +178,7 @@ impl App {
             self.add_to_album(i, ids);
         }
         if new_album {
-            self.dialog = Some(Dialog::NewAlbum { name: String::new() });
+            self.dialog = Some(Dialog::NewAlbum { name: String::new(), server: false });
         }
     }
 
@@ -341,9 +341,16 @@ impl App {
                 self.open_immich_dialog();
                 ui.close();
             }
-        } else if ui.button(tr!("menu-immich-sign-out")).clicked() {
-            self.sign_out_immich();
-            ui.close();
+        } else {
+            let shown = self.showing_server();
+            if ui.button(if shown { tr!("menu-immich-hide") } else { tr!("menu-immich-show") }).clicked() {
+                self.show_immich(!shown);
+                ui.close();
+            }
+            if ui.button(tr!("menu-immich-sign-out")).clicked() {
+                self.sign_out_immich();
+                ui.close();
+            }
         }
         ui.separator();
         if ui.add(egui::Button::new(tr!("menu-select-all")).shortcut_text("Ctrl+A")).clicked() {
@@ -425,7 +432,7 @@ impl App {
                         .size(12.0)
                         .weak(),
                     );
-                    if self.scanning && !self.showing_server() {
+                    if self.scanning {
                         ui.spinner();
                         ui.label(RichText::new(tr!("scanning")).size(12.0));
                     }

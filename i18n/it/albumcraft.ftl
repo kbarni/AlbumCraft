@@ -2002,11 +2002,16 @@ immich-not-signed-in = Accedi prima al server Immich.
 immich-send-stopped = { $n } non inviate: { $error }
 immich-notes-unreadable = Le note salvate per questo server non sono leggibili ({ $error }); sono state lasciate com'erano.
 immich-not-here = Non disponibile per le foto di un server Immich.
-immich-switch-first = Mostra prima le cartelle di questo computer.
-immich-switch-server = Immich
-immich-switch-local = Questo computer
 immich-switch-hint = Le foto di { $server }
-immich-switch-local-hint = Le cartelle di questo computer
+immich-section = Immich – { $name }
+immich-all-pictures = Tutte le foto del server
+immich-new-album = Nuovo album sul server
+immich-sync-now = Leggi le modifiche ora
+immich-empty = Ancora nessuna foto sul server.
+immich-album-local-left = { $n ->
+    [one] 1 foto di questo computer è stata lasciata fuori: un album del server contiene solo le sue foto. Inviala prima al server.
+   *[other] { $n } foto di questo computer sono state lasciate fuori: un album del server contiene solo le sue foto. Inviale prima al server.
+}
 immich-syncing = Immich: lettura delle modifiche…
 immich-up-to-date = Immich: aggiornato
 immich-offline = Immich: non in linea
@@ -2014,6 +2019,8 @@ immich-signed-out = Immich: disconnesso
 immich-reading-tags = Lettura dei tag { $done } / { $total }
 menu-immich-connect = Connetti a Immich…
 menu-immich-sign-out = Esci da Immich
+menu-immich-show = Mostra le foto del server
+menu-immich-hide = Nascondi le foto del server
 # XMP (xmp_view.rs, backend.rs, settings_view.rs)
 ctx-write-xmp = Scrivi le note in XMP
 ctx-write-xmp-hint = Mettere valutazione, didascalia, tag, persone e modifiche nell'XMP delle foto, per gli altri programmi di foto

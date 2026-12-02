@@ -11,7 +11,7 @@ impl App {
     pub(crate) fn demo_setup(&mut self) {
         // A fixed, private demo state for the automatic picture.
         self.set_library(library::sample_folders(), true);
-        self.store.albums.push(Album { name: "Best of the year".into(), keys: vec![] });
+        self.store.albums.push(Album::new("Best of the year", vec![]));
         for (i, p) in [0usize, 3, 10, 17].iter().enumerate() {
             if *p < self.photos.len() {
                 let key = self.photos[*p].key.clone();
@@ -328,7 +328,7 @@ impl App {
             self.error("Your library could not be saved: no space left on the disk.\nYour latest changes are only in this window for now; AlbumCraft keeps trying.");
         }
         if shot_view == "dialog" {
-            self.dialog = Some(Dialog::NewAlbum { name: "Best of 2009".into() });
+            self.dialog = Some(Dialog::NewAlbum { name: "Best of 2009".into(), server: false });
         }
         if shot_view == "recrop" && self.photos.len() > 5 {
             // a picture adjusted, cropped and turned: the sliders keep their values and the crop

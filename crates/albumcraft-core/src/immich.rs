@@ -576,7 +576,7 @@ impl Engine {
         for (id, (name, keys)) in &albums {
             let old = sent.albums.get(id);
             if old != Some(&(name.clone(), keys.clone())) {
-                ch.albums.push(AlbumChange { was: old.map(|o| o.0.clone()), album: Album { name: name.clone(), keys: keys.clone() } });
+                ch.albums.push(AlbumChange { was: old.map(|o| o.0.clone()), album: Album { name: name.clone(), keys: keys.clone(), server: true } });
             }
         }
         for (id, (name, _)) in &sent.albums {
@@ -1257,7 +1257,7 @@ mod tests {
         store.meta.entry(key2.clone()).or_default().flag = Flag::None;
         store.albums[0].name = "March 2025".into();
         store.albums[0].keys.push(key2.clone());
-        store.albums.push(Album { name: "New".into(), keys: vec![key2.clone()] });
+        store.albums.push(Album { name: "New".into(), keys: vec![key2.clone()], server: true });
         assert!(e.queue_from(&store) > 0);
         let q = ops(&e);
         let has = |op: &Op| q.contains(op);
@@ -1360,7 +1360,7 @@ mod tests {
         }
         store.tag_parents.insert("Test sea".into(), "AlbumCraft tests".into());
         store.meta.entry(keys[1].clone()).or_default().flag = Flag::Reject;
-        store.albums.push(Album { name: album.clone(), keys: keys.clone() });
+        store.albums.push(Album { name: album.clone(), keys: keys.clone(), server: true });
         let queued = e.queue_from(&store);
         println!("{queued} changes queued: {:?}", ops(&e));
         // until all is sent (a picture just written to waits a moment)

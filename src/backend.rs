@@ -168,6 +168,10 @@ pub trait Library {
     /// `Done::TagProposals(asked, …)`.
     fn propose_tags(&self, pack: String, asked: u64, examples: Arc<crate::tag_proposals::Examples>, targets: Vec<crate::tag_proposals::Picture>);
 
+    /// Read the server's changes now; its pictures arrive as `Done::ServerFolders` (nothing
+    /// without a server). This computer's folders are not scanned.
+    fn sync_server(&self) {}
+
     /// How the connection to the server is doing; None for the folders on this computer.
     fn remote_status(&self) -> Option<crate::immich::Status> {
         None

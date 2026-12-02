@@ -363,7 +363,7 @@ impl Engine {
         // albums, by name; one album gone and one new together is a rename
         let mut matched: HashSet<String> = HashSet::new();
         let mut new_local = vec![];
-        for al in &store.albums {
+        for al in store.albums.iter().filter(|a| a.server) {
             let found = albums.iter().find(|(id, (n, _))| *n == al.name && !matched.contains(*id)).map(|(id, _)| id.clone());
             match found {
                 Some(id) => {

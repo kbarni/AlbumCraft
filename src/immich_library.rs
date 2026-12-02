@@ -1,17 +1,20 @@
-//! `ImmichLibrary`: the pictures of an Immich server as the window's library (see
-//! `immich-integration.md` in the project notes; core's `immich.rs` does the server side).
+//! `ImmichLibrary`: this computer's folders and the pictures of an Immich server side by side
+//! in the window's library (see `immich-integration.md` in the project notes; core's
+//! `immich.rs` does the server side).
 //!
 //! It wraps the window's `LocalLibrary` and hands it most of the work: since the core's
 //! picture readers understand server keys (`remote.rs`), thumbnails, previews, export, print
-//! and collages work unchanged. What differs:
-//! - the notes: the window keeps one `Store`; while the server is shown, its library part
-//!   (notes, albums, folders) is the server's, saved in the connection's own `library.json`,
-//!   and this computer's part waits here (`stash`) and is saved with the settings as usual;
-//! - the pictures come from the sync stream (`Done::Scan` / `Done::ServerNotes`), not a scan;
+//! and collages work unchanged for both. What differs:
+//! - the notes: the window keeps one `Store` holding both libraries' notes (server pictures'
+//!   keys and folders start with `remote::PREFIX`, server albums are marked `server`); saving
+//!   writes the server's part to the connection's own `library.json` and the rest, with the
+//!   settings, to this computer's as always (`Store::server_part` / `without_server`);
+//! - the server's pictures come from the sync stream, sent to the window as
+//!   `Done::ServerFolders`, apart from the scan of this computer's folders (`Done::Scan`);
 //! - saving also compares the notes with what was last agreed with the server and queues the
 //!   differences, which the engine sends (core `immich/write.rs`);
-//! - trashing goes to Immich's trash; files can't be moved, renamed or deleted for good, and
-//!   nothing is analysed on this computer (Immich has its own faces and search).
+//! - server pictures go to Immich's trash; they can't be moved, renamed or deleted for good,
+//!   and nothing is analysed on this computer for them (Immich has its own faces and search).
 
 use crate::backend::{GpsBatches, Library, Pictures, Task};
 use crate::exifinfo::CameraInfo;
@@ -19,7 +22,8 @@ use crate::geo::{FileStamp, LatLon};
 use crate::i18n::tr;
 use crate::imaging::EditOp;
 use crate::immich::{Account, Engine, Status};
-use crate::library::{self, Done, Job, LibraryPart, Loaded, Report, Store};
+use crate::library::{self, Done, Job, LibraryPart, Loaded, Report, ServerPart, Store};
+use crate::remote::is_remote;
 use crate::slides::SlideSettings;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +31,8 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-/// The library of this computer's folders, which can show an Immich server's pictures instead.
+/// The library of this computer's folders, with an Immich server's pictures beside them once
+/// signed in.
 pub struct ImmichLibrary {
     /// This computer's library, which does the work that isn't the server's.
     local: Box<dyn Library>,
@@ -40,8 +45,6 @@ pub struct ImmichLibrary {
 
 struct Server {
     engine: Arc<Engine>,
-    /// This computer's notes, albums and folders while the server's are in the window's `Store`.
-    stash: LibraryPart,
     stop: Arc<AtomicBool>,
 }
 
@@ -54,8 +57,8 @@ impl ImmichLibrary {
         ImmichLibrary { local, server: None, send, saving: None, saved: None }
     }
 
-    /// Show the server's pictures: its notes go into `store` (this computer's are kept aside)
-    /// and the sync starts.
+    /// Show the server's pictures beside this computer's: its notes go into `store` and the
+    /// sync starts.
     fn enter(&mut self, store: &mut Store, account: Account) -> Result<(), String> {
         let engine = Engine::open(account)?;
         let mut part = match engine.notes_path().map(|p| LibraryPart::load_from(&p)) {
@@ -63,28 +66,42 @@ impl ImmichLibrary {
             Some(Err(e)) => return Err(tr!("immich-notes-unreadable", error = e)),
             None => LibraryPart::default(),
         };
-        // the server is the library's one folder
+        // the server is its library's one folder; nothing of another server stays
         part.roots = vec![engine.root()];
         part.excluded.clear();
-        store.swap_library(&mut part);
+        part.imported_ini.clear();
+        part.meta.retain(|k, _| is_remote(k));
+        drop(store.take_server());
+        store.put_server(ServerPart::of(part));
         crate::remote::set(Some(engine.clone()));
         let stop = Arc::new(AtomicBool::new(false));
-        engine.clone().run(self.send.clone(), stop.clone());
-        self.server = Some(Server { engine, stash: part, stop });
+        // the server's pictures arrive apart from the scan of this computer's folders
+        let send = self.send.clone();
+        let to_window: Arc<dyn Fn(Done) + Send + Sync> = Arc::new(move |d| match d {
+            Done::Scan(found, _, _) => send(Done::ServerFolders(found, None)),
+            other => send(other),
+        });
+        engine.clone().run(to_window, stop.clone());
+        self.server = Some(Server { engine, stop });
         Ok(())
     }
 
-    /// Back to this computer's folders: the server's notes are saved, this computer's put back.
+    /// Stop showing the server: its notes are saved and taken out of `store`.
     fn leave(&mut self, store: &mut Store) {
         if self.server.is_none() {
             return;
         }
         self.save(store, true);
         let _ = self.take_saved(true);
-        if let Some(mut s) = self.server.take() {
+        drop(store.take_server());
+        self.close_server();
+    }
+
+    /// Stop the server's engine (its notes saved already, or not in the window's store).
+    fn close_server(&mut self) {
+        if let Some(s) = self.server.take() {
             s.stop.store(true, Ordering::Relaxed);
             crate::remote::set(None);
-            store.swap_library(&mut s.stash);
         }
     }
 
@@ -92,15 +109,6 @@ impl ImmichLibrary {
         let mut r = Report::failed(tr!("immich-not-here"));
         r.task = Some(task.id);
         (self.send)(Done::Report(r));
-    }
-
-    /// The server's part of `store` as bytes for its `library.json` (the store keeps it).
-    fn server_snapshot(store: &mut Store) -> Result<Vec<u8>, String> {
-        let mut part = LibraryPart::default();
-        store.swap_library(&mut part);
-        let bytes = part.snapshot();
-        store.swap_library(&mut part);
-        bytes
     }
 }
 
@@ -110,7 +118,7 @@ impl Library for ImmichLibrary {
     }
 
     fn save(&mut self, store: &mut Store, now: bool) {
-        let Some(server) = &mut self.server else { return self.local.save(store, now) };
+        let Some(server) = &self.server else { return self.local.save(store, now) };
         // what changed in the notes goes to the server's write queue (saved before it is sent)
         if server.engine.queue_from(store) > 0 {
             server.engine.send_soon();
@@ -122,7 +130,7 @@ impl Library for ImmichLibrary {
                 self.saved = Some(r);
             }
         }
-        match (server.engine.notes_path(), Self::server_snapshot(store)) {
+        match (server.engine.notes_path(), store.server_part().snapshot()) {
             (Some(path), Ok(bytes)) if now => {
                 if let Err(e) = library::write_library(&path, &bytes) {
                     self.saved = Some(Err(e));
@@ -133,23 +141,20 @@ impl Library for ImmichLibrary {
             (_, Err(e)) => self.saved = Some(Err(e)),
         }
         // the settings with this computer's notes, in library.json as always
-        store.swap_library(&mut server.stash);
-        self.local.save(store, now);
-        store.swap_library(&mut server.stash);
+        let local = &mut self.local;
+        store.without_server(|s| local.save(s, now));
     }
 
     fn relocate(&mut self, store: &mut Store, folder: Option<PathBuf>) -> Result<library::Relocated, String> {
-        if self.server.is_some() {
-            return Err(tr!("immich-switch-first"));
-        }
-        self.local.relocate(store, folder)
+        let local = &mut self.local;
+        store.without_server(|s| local.relocate(s, folder))
     }
 
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String> {
-        if self.server.is_some() {
-            return Err(tr!("immich-switch-first"));
-        }
-        self.local.open_library_in(folder)
+        // the window saved its notes first; the opened library says whether to show a server
+        let store = self.local.open_library_in(folder)?;
+        self.close_server();
+        Ok(store)
     }
 
     fn saving(&self) -> bool {
@@ -184,26 +189,30 @@ impl Library for ImmichLibrary {
     }
 
     fn scan(&self, roots: Vec<String>, excluded: Vec<String>, ini_done: Vec<String>) {
-        match &self.server {
-            // the engine answers with Done::Scan after its next sync (or at once when offline)
-            Some(s) => s.engine.poke(),
-            None => self.local.scan(roots, excluded, ini_done),
+        // the engine answers with Done::ServerFolders after its next sync (at once when offline)
+        if let Some(s) = &self.server {
+            s.engine.poke();
         }
+        self.local.scan(roots.into_iter().filter(|r| !is_remote(r)).collect(), excluded, ini_done);
     }
 
     fn cached(&self, roots: Vec<String>, excluded: Vec<String>) {
-        let Some(s) = &self.server else { return self.local.cached(roots, excluded) };
-        let (folders, known) = s.engine.folders();
-        if !folders.is_empty() {
-            (self.send)(Done::Cached(folders, known));
+        if let Some(s) = &self.server {
+            let (folders, known) = s.engine.folders();
+            if !folders.is_empty() {
+                (self.send)(Done::ServerFolders(folders, Some(known)));
+            }
+        }
+        let roots: Vec<String> = roots.into_iter().filter(|r| !is_remote(r)).collect();
+        if !roots.is_empty() {
+            self.local.cached(roots, excluded);
         }
     }
 
-    fn save_catalogue(&self, cat: crate::catalogue::Catalogue, now: bool) {
+    fn save_catalogue(&self, mut cat: crate::catalogue::Catalogue, now: bool) {
         // for a server, the mirror is the catalogue; the cache file is this computer's folders'
-        if self.server.is_none() {
-            self.local.save_catalogue(cat, now);
-        }
+        cat.folders.retain(|f| !is_remote(&f.path));
+        self.local.save_catalogue(cat, now);
     }
 
     fn request(&self, job: Job, urgent: bool) {
@@ -235,41 +244,54 @@ impl Library for ImmichLibrary {
     }
 
     fn trash(&self, task: Task, files: Vec<String>) {
-        let Some(s) = &self.server else { return self.local.trash(task, files) };
-        // to Immich's trash, where the pictures can be restored
+        let (server, local): (Vec<String>, Vec<String>) = files.into_iter().partition(|k| is_remote(k));
+        if server.is_empty() {
+            return self.local.trash(task, local);
+        }
+        let Some(s) = &self.server else { return self.not_here(task) };
+        // server pictures to Immich's trash, where they can be restored; this computer's to
+        // the system's trash, as always (its report follows)
         let (engine, send) = (s.engine.clone(), self.send.clone());
+        let both = !local.is_empty();
+        let task_id = task.id;
+        if both {
+            self.local.trash(task, local);
+        }
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.trash(&files)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.trash(&server)));
             let mut report = match r {
                 Ok(Ok(n)) => Report::done(tr!("immich-trashed", n = n)),
                 Ok(Err(e)) => Report::failed(tr!("immich-failed", error = e.to_string())),
                 Err(_) => Report::failed(tr!("fail-trash")),
             };
-            report.task = Some(task.id);
+            // with this computer's pictures too, their report ends the task
+            if !both {
+                report.task = Some(task_id);
+            }
             send(Done::Report(report));
         });
     }
 
     fn move_path(&self, from: &str, to: &str) -> Result<(), String> {
-        if self.server.is_some() {
+        if is_remote(from) || is_remote(to) {
             return Err(tr!("immich-not-here"));
         }
         self.local.move_path(from, to)
     }
 
     fn same_disk(&self, from: &str, to: &str) -> bool {
-        self.server.is_none() && self.local.same_disk(from, to)
+        !is_remote(from) && !is_remote(to) && self.local.same_disk(from, to)
     }
 
     fn move_across(&self, task: Task, pairs: Vec<(String, String)>) {
-        if self.server.is_some() {
+        if pairs.iter().any(|(a, b)| is_remote(a) || is_remote(b)) {
             return self.not_here(task);
         }
         self.local.move_across(task, pairs);
     }
 
     fn delete_permanently(&self, task: Task, paths: Vec<String>) {
-        if self.server.is_some() {
+        if paths.iter().any(|p| is_remote(p)) {
             return self.not_here(task);
         }
         self.local.delete_permanently(task, paths);
@@ -317,7 +339,7 @@ impl Library for ImmichLibrary {
 
     fn analyse(&self, files: Vec<FileStamp>) {
         // Immich analyses its own pictures (faces, smart search)
-        self.local.analyse(if self.server.is_some() { vec![] } else { files });
+        self.local.analyse(files.into_iter().filter(|f| !is_remote(&f.0)).collect());
     }
 
     fn pause_analysis(&self, paused: bool) {
@@ -350,13 +372,13 @@ impl Library for ImmichLibrary {
 
     fn index_xmp(&self, files: Vec<FileStamp>, seen: std::collections::HashMap<String, (crate::xmp_sync::Stamp, Option<crate::xmp_sync::Stamp>)>, stop: Arc<AtomicBool>) {
         // a server's pictures have no sidecar files on this computer
-        if self.server.is_none() {
-            self.local.index_xmp(files, seen, stop);
-        }
+        let files: Vec<FileStamp> = files.into_iter().filter(|f| !is_remote(&f.0)).collect();
+        self.local.index_xmp(files, seen, stop);
     }
 
     fn write_xmp(&self, task: Task, jobs: Vec<(String, crate::xmp::XmpNotes)>, embedded_ok: bool) {
-        if self.server.is_some() {
+        let jobs: Vec<(String, crate::xmp::XmpNotes)> = jobs.into_iter().filter(|j| !is_remote(&j.0)).collect();
+        if jobs.is_empty() {
             return self.not_here(task);
         }
         self.local.write_xmp(task, jobs, embedded_ok);
@@ -380,6 +402,12 @@ impl Library for ImmichLibrary {
 
     fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>) {
         self.local.read_geotag(asked, gpx, photos);
+    }
+
+    fn sync_server(&self) {
+        if let Some(s) = &self.server {
+            s.engine.poke();
+        }
     }
 
     fn remote_status(&self) -> Option<Status> {
