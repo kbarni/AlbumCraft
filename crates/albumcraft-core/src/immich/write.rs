@@ -21,6 +21,7 @@
 use super::*;
 use crate::library::{Meta, Store};
 use std::collections::HashSet;
+use std::path::Path;
 
 /// One change to send.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -42,12 +43,15 @@ pub enum Op {
     AlbumRename { album: String, name: String },
     AlbumDelete { album: String },
     PersonName { person: String, name: String },
+    /// The whole edit recipe (`edits.rs`): kept in the picture's metadata, its turns and crop
+    /// also as Immich's own edits.
+    Edits { asset: String, ops: Vec<crate::imaging::EditOp> },
 }
 
 impl Op {
     fn asset(&self) -> Option<&str> {
         match self {
-            Op::Favorite { asset, .. } | Op::Rating { asset, .. } | Op::Caption { asset, .. } | Op::Date { asset, .. } | Op::Place { asset, .. } | Op::Tag { asset, .. } => Some(asset),
+            Op::Favorite { asset, .. } | Op::Rating { asset, .. } | Op::Caption { asset, .. } | Op::Date { asset, .. } | Op::Place { asset, .. } | Op::Tag { asset, .. } | Op::Edits { asset, .. } => Some(asset),
             _ => None,
         }
     }
@@ -66,6 +70,7 @@ impl Op {
             (Favorite { asset: a, .. }, Favorite { asset: b, .. }) | (Rating { asset: a, .. }, Rating { asset: b, .. }) | (Caption { asset: a, .. }, Caption { asset: b, .. }) | (Date { asset: a, .. }, Date { asset: b, .. }) | (Place { asset: a, .. }, Place { asset: b, .. }) => a == b,
             (Tag { asset: a, path: p, .. }, Tag { asset: b, path: q, .. }) => a == b && p.eq_ignore_ascii_case(q),
             (PersonName { person: a, .. }, PersonName { person: b, .. }) => a == b,
+            (Edits { asset: a, .. }, Edits { asset: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -109,6 +114,7 @@ struct Fields {
     rating: bool,
     caption: bool,
     tags: bool,
+    edits: bool,
 }
 
 impl Pending {
@@ -129,6 +135,7 @@ impl Pending {
                 Op::Tag { .. } => f.tags = true,
                 Op::Rating { .. } => f.rating = true,
                 Op::Caption { .. } => f.caption = true,
+                Op::Edits { .. } => f.edits = true,
                 _ => {}
             }
         }
@@ -154,6 +161,9 @@ impl Pending {
         }
         if f.tags {
             n.tags = s.tags.clone();
+        }
+        if f.edits {
+            n.edits = s.edits.clone();
         }
         n
     }
@@ -289,6 +299,11 @@ impl Engine {
                     push(&mut q, Op::Tag { asset: id.clone(), path, on: false });
                 }
                 s.tags = wt;
+            }
+            // the edit recipe (one of a newer AlbumCraft is never written over)
+            if !s.edits_newer && w.edits != s.edits {
+                push(&mut q, Op::Edits { asset: id.clone(), ops: w.edits.clone() });
+                s.edits = w.edits.clone();
             }
             // people: only a person renamed everywhere can be sent (below)
             if w.people != s.people {
@@ -508,11 +523,12 @@ impl Engine {
                         fields.entry(asset.clone()).or_default().push((*seq, op.clone()));
                     }
                 }
-                Op::Tag { .. } => {}
+                Op::Tag { .. } | Op::Edits { .. } => {}
                 _ => albums.push((*seq, op.clone())),
             }
         }
-        // tags wait for the pictures written to now, too
+        // tags and edits wait for the pictures written to now, too
+        let written_now: HashSet<String> = fields.keys().cloned().collect();
         for (seq, op) in &ops {
             if let Op::Tag { asset, path, on } = op
                 && !resting.contains(asset)
@@ -628,6 +644,16 @@ impl Engine {
             // tags are not in the sync stream: the mirror is saved here
             let _ = self.save_mirror();
         }
+        // edit recipes, for pictures not written to in this round
+        for (seq, op) in &ops {
+            let Op::Edits { asset, ops: recipe } = op else { continue };
+            if resting.contains(asset) || written_now.contains(asset) {
+                continue;
+            }
+            rest(std::slice::from_ref(asset));
+            let r = self.send_edits(asset, recipe);
+            finish(&[*seq], r, &self.names(std::slice::from_ref(asset)))?;
+        }
         // albums and people, in the order they were made
         for (seq, _) in albums {
             // as the queue has it now (an album made just before has its real id)
@@ -657,6 +683,45 @@ impl Engine {
             finish(&[seq], r, &label)?;
         }
         Ok(sent)
+    }
+
+    /// Write a picture's recipe to its metadata, and its turns and crop as Immich's own edits
+    /// (an Immich mirror there is kept: AlbumCraft has no such step).
+    fn send_edits(&self, asset: &str, recipe: &[crate::imaging::EditOp]) -> Result<(), api::Error> {
+        use super::edits::{self, Action};
+        let current = edits::immich_of(&self.mirror.read().unwrap_or_else(PoisonError::into_inner), asset);
+        let dims = self.plain_dims(asset);
+        let list: Vec<Action> = match dims {
+            Some(d) => edits::to_immich(recipe, d).into_iter().chain(current.iter().filter(|a| matches!(a, Action::Mirror(_))).cloned()).collect(),
+            // the size unknown: Immich's edits stay as they are
+            None => current.clone(),
+        };
+        let value = edits::recipe_value(recipe, &edits::hash(&list));
+        if serde_json::to_vec(&value).map_or(true, |b| b.len() > edits::MAX_RECIPE) {
+            return Err(api::Error::Invalid(crate::msg!("immich-recipe-too-large", "the edits are too large to keep on the server").into()));
+        }
+        // Immich's edits first: a stop between the two leaves a recipe that reads them back
+        let new_edits = if list == current {
+            None
+        } else if list.is_empty() {
+            self.client.delete_edits(asset)?;
+            Some(vec![])
+        } else {
+            Some(self.client.set_edits(asset, &list.iter().map(Action::edit).collect::<Vec<_>>())?)
+        };
+        self.client.put_metadata(asset, edits::KEY, &value)?;
+        // the mirror as the server has it now (the sync says the same later)
+        let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(new) = new_edits {
+            m.edits.retain(|_, e| e.asset_id != asset);
+            for e in new {
+                m.edits.insert(e.id.clone(), e);
+            }
+        }
+        m.metadata.entry(asset.to_string()).or_default().insert(edits::KEY.into(), value);
+        drop(m);
+        let _ = self.save_mirror();
+        Ok(())
     }
 
     /// Remove sent (or dropped) ops from the queue and save it.
@@ -711,6 +776,42 @@ impl Engine {
             names.push(format!("+{}", ids.len() - 3));
         }
         names.join(", ")
+    }
+
+    /// Publish an edited version of a picture (blocking): `file` (rendered by the caller) is
+    /// uploaded, marked as made from it (`RENDERED_FROM`), stacked on it and shown for the
+    /// stack, so the Immich apps show the picture as edited in AlbumCraft. A version published
+    /// before is moved to the trash. Returns the new picture's id.
+    pub fn publish(&self, key: &str, file: &Path) -> Result<String, api::Error> {
+        let id = self.asset_of(key).ok_or_else(|| api::Error::Invalid("not a picture of this server".into()))?.to_string();
+        let bytes = std::fs::read(file).map_err(|e| api::Error::Invalid(format!("{}: {e}", file.display())))?;
+        let (created, before): (String, Vec<String>) = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            let a = m.assets.get(&id);
+            let created = a.and_then(|a| a.file_created_at.clone().or(a.local_date_time.clone())).unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+            let before = m
+                .metadata
+                .iter()
+                .filter(|(_, md)| md.get(RENDERED_FROM).and_then(|v| v.get("source")).and_then(|v| v.as_str()) == Some(id.as_str()))
+                .map(|(a, _)| a.clone())
+                .collect();
+            (created, before)
+        };
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "edited.jpg".into());
+        let device_id = format!("albumcraft-edited-{id}-{}", now_secs());
+        let (new, _) = self.client.upload(&name, &bytes, &device_id, &created)?;
+        let value = serde_json::json!({ "source": id, "format": 1 });
+        // hidden here at once, before the sync brings the new picture
+        self.mirror.write().unwrap_or_else(PoisonError::into_inner).metadata.entry(new.clone()).or_default().insert(RENDERED_FROM.into(), value.clone());
+        self.client.put_metadata(&new, RENDERED_FROM, &value)?;
+        let old: Vec<String> = before.into_iter().filter(|b| *b != new).collect();
+        if !old.is_empty() {
+            self.client.trash(&old)?;
+        }
+        self.client.create_stack(&[new.clone(), id])?;
+        let _ = self.save_mirror();
+        self.poke();
+        Ok(new)
     }
 
     /// Move pictures to Immich's trash (blocking: call off the window's thread).

@@ -1980,6 +1980,21 @@ immich-waiting = { $n ->
     }
 immich-waiting-hint = Changes made here that the server has not received yet. They are kept on this computer and sent as soon as the server answers.
 immich-refused = The server refused a change ({ $what }): { $error }
+immich-edits-taken = { $n ->
+        [one] A crop or turn made in Immich was taken into the edits of 1 picture.
+       *[other] Crops or turns made in Immich were taken into the edits of { $n } pictures.
+    }
+immich-recipe-too-large = the edits are too large to keep on the server
+ctx-publish-edited = Publish edited version to Immich
+ctx-publish-edited-hint = Upload the picture as edited here, stacked on the original, so Immich's apps show it with all its edits. Uses space on the server; publishing again replaces it.
+task-publish = { $n ->
+        [one] Publishing 1 edited picture
+       *[other] Publishing { $n } edited pictures
+    }
+immich-published = { $n ->
+        [one] Published 1 edited picture to the server.
+       *[other] Published { $n } edited pictures to the server.
+    }
 immich-notes-unreadable = The notes kept for this server can't be read ({ $error }); they were left as they are.
 immich-not-here = Not available for the pictures of an Immich server.
 immich-switch-first = Show this computer's folders first.

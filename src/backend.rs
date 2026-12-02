@@ -173,6 +173,17 @@ pub trait Library {
         None
     }
 
+    /// Render these server pictures with their edits at full size and publish each to its
+    /// server, stacked on the original (`immich::Engine::publish`), as a task.
+    fn publish_edited(&self, task: Task, _jobs: Vec<crate::commands::ExportJob>, _opts: crate::export::Options, _with_location: bool) {
+        let mut r = Report::failed(tr!("immich-not-here"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
+    /// Send a report (the end of a task) to the window.
+    fn report(&self, _r: Report) {}
+
     /// What changed in the server's notes since last taken (after `Done::ServerChanged`). Taken
     /// on the window's thread, which applies them to the `Store` before its next save: the
     /// save compares the notes with this record to find what to send.
@@ -507,6 +518,10 @@ impl Library for LocalLibrary {
             let report = if failed.is_empty() { Report::done(msg) } else { Report::failed(msg) };
             if ok > 0 { report.showing(dir) } else { report }
         });
+    }
+
+    fn report(&self, r: Report) {
+        self.sender()(Done::Report(r));
     }
 
     fn trash(&self, task: Task, files: Vec<String>) {

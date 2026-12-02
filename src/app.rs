@@ -2352,6 +2352,22 @@ impl App {
         self.lib.trash(task, keys);
     }
 
+    /// Publish edited versions of these server pictures to the server (those with edits), in
+    /// the background; how many.
+    pub fn publish_edited(&mut self, ids: &[usize]) -> usize {
+        let ids: Vec<usize> = ids.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)) && !self.edits(id).is_empty()).collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let jobs: Vec<crate::commands::ExportJob> = ids.iter().map(|&id| crate::commands::export_job(self, id)).collect();
+        let task = self.start_task(crate::i18n::tr!("task-publish", n = jobs.len()));
+        // full size, good quality, with the camera information; never a signature
+        let mut opts = self.store.export_options(0, 92);
+        opts.signature = None;
+        self.lib.publish_edited(task, jobs, opts, self.store.export_location);
+        ids.len()
+    }
+
     /// Email: small copies of these pictures, attached to a new message in the mail program, in
     /// the background.
     pub fn email(&mut self, ids: &[usize]) {
@@ -2937,6 +2953,12 @@ impl crate::commands::Host for App {
     }
     fn delete_face_data(&mut self) -> Result<(), String> {
         self.delete_all_face_data()
+    }
+    fn publish_edited(&mut self, ids: Vec<usize>) -> Result<usize, String> {
+        if !self.showing_server() {
+            return Err("the window doesn't show an Immich server".into());
+        }
+        Ok(App::publish_edited(self, &ids))
     }
 }
 

@@ -43,6 +43,14 @@ impl App {
             return;
         }
         if crate::remote::is_remote(&p.key) {
+            // an edited version for Immich's own apps (they know only crops and turns)
+            if tray.iter().any(|&t| !self.edits(t).is_empty()) {
+                ui.separator();
+                if ui.button(tr!("ctx-publish-edited")).on_hover_text(tr!("ctx-publish-edited-hint")).clicked() {
+                    self.publish_edited(tray);
+                    ui.close();
+                }
+            }
             // Immich's trash, where they can be restored
             ui.separator();
             if ui.button(tr!("ctx-trash")).clicked() {

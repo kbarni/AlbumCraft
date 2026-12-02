@@ -1974,6 +1974,21 @@ immich-waiting = { $n ->
     }
 immich-waiting-hint = Alterações feitas aqui que o servidor ainda não recebeu. Ficam guardadas neste computador e são enviadas assim que o servidor responder.
 immich-refused = O servidor recusou uma alteração ({ $what }): { $error }
+immich-edits-taken = { $n ->
+        [one] Um recorte ou rotação feitos no Immich foram incluídos nas edições de 1 foto.
+       *[other] Recortes ou rotações feitos no Immich foram incluídos nas edições de { $n } fotos.
+    }
+immich-recipe-too-large = as edições são demasiado grandes para guardar no servidor
+ctx-publish-edited = Publicar a versão editada no Immich
+ctx-publish-edited-hint = Enviar a foto tal como foi editada aqui, empilhada sobre a original, para que as aplicações do Immich a mostrem com todas as edições. Ocupa espaço no servidor; publicar de novo substitui-a.
+task-publish = { $n ->
+        [one] A publicar 1 foto editada
+       *[other] A publicar { $n } fotos editadas
+    }
+immich-published = { $n ->
+        [one] 1 foto editada publicada no servidor.
+       *[other] { $n } fotos editadas publicadas no servidor.
+    }
 immich-notes-unreadable = As notas guardadas para este servidor não podem ser lidas ({ $error }); foram deixadas como estavam.
 immich-not-here = Não disponível para as fotografias de um servidor Immich.
 immich-switch-first = Mostre primeiro as pastas deste computador.

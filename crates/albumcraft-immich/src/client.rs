@@ -17,8 +17,9 @@ const JSON_LIMIT: u64 = 64 << 20;
 const IMAGE_LIMIT: u64 = 32 << 20;
 /// Largest original: 4 GB (some panoramas and raw files are large).
 const ORIGINAL_LIMIT: u64 = 4 << 30;
-/// Longest line of the sync stream: 4 MB (a line is one asset, about 700 bytes).
-const LINE_LIMIT: usize = 4 << 20;
+/// Longest line of the sync stream read: 8 MB (a line is one asset, about 700 bytes; a
+/// picture's metadata can be larger, and such a line is skipped).
+const LINE_LIMIT: usize = 8 << 20;
 
 /// How the client proves who it is.
 #[derive(Clone, PartialEq, Eq)]
@@ -424,6 +425,77 @@ impl Client {
         check_id(person)?;
         self.send(Method::Put, &format!("/people/{person}"), &serde_json::json!({ "name": name })).map(|_| ())
     }
+
+    /// Keep a value (a JSON object) under `key` in a picture's metadata (`PUT
+    /// /assets/{id}/metadata`); the sync stream gives it to every client of the account.
+    pub fn put_metadata(&self, asset: &str, key: &str, value: &serde_json::Value) -> Result<(), Error> {
+        check_id(asset)?;
+        self.send(Method::Put, &format!("/assets/{asset}/metadata"), &serde_json::json!({ "items": [{ "key": key, "value": value }] })).map(|_| ())
+    }
+
+    /// Replace Immich's own edits of a picture (crop, rotate, mirror; the crop first); returns
+    /// them as the server keeps them.
+    pub fn set_edits(&self, asset: &str, edits: &[crate::sync::Edit]) -> Result<Vec<crate::sync::Edit>, Error> {
+        check_id(asset)?;
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            edits: Vec<crate::sync::Edit>,
+        }
+        let list: Vec<serde_json::Value> = edits.iter().map(|e| serde_json::json!({ "action": e.action, "parameters": e.parameters })).collect();
+        let a: Answer = self.send_json(Method::Put, &format!("/assets/{asset}/edits"), &serde_json::json!({ "edits": list }))?;
+        Ok(a.edits.into_iter().enumerate().map(|(i, mut e)| {
+            e.asset_id = asset.to_string();
+            e.sequence = i as i64;
+            e
+        }).collect())
+    }
+
+    /// Remove Immich's own edits of a picture.
+    pub fn delete_edits(&self, asset: &str) -> Result<(), Error> {
+        check_id(asset)?;
+        self.send(Method::Delete, &format!("/assets/{asset}/edits"), &serde_json::json!({})).map(|_| ())
+    }
+
+    /// Upload a picture file (`POST /assets`, multipart); returns its id and whether the server
+    /// had the same file already (then that one's id).
+    pub fn upload(&self, name: &str, bytes: &[u8], device_asset_id: &str, created: &str) -> Result<(String, bool), Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            id: String,
+            #[serde(default)]
+            status: String,
+        }
+        let boundary = format!("albumcraft-{:016x}", fnv(bytes) ^ fnv(device_asset_id.as_bytes()));
+        let mut body = Vec::with_capacity(bytes.len() + 1024);
+        let field = |body: &mut Vec<u8>, name: &str, value: &str| {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        };
+        field(&mut body, "deviceAssetId", device_asset_id);
+        field(&mut body, "deviceId", "AlbumCraft");
+        field(&mut body, "fileCreatedAt", created);
+        field(&mut body, "fileModifiedAt", created);
+        // the file name as a quoted header value: no quotes, backslashes or line breaks in it
+        let safe: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let req = self.authorize(self.long.post(self.url("/assets")).header("Accept", "application/json").content_type(format!("multipart/form-data; boundary={boundary}")));
+        let mut resp = checked(req.send(&body[..]))?;
+        let a: Answer = json_of(&mut resp)?;
+        check_id(&a.id)?;
+        Ok((a.id, a.status == "duplicate"))
+    }
+
+    /// Stack pictures; the first one is shown for the stack.
+    pub fn create_stack(&self, ids: &[String]) -> Result<(), Error> {
+        check_ids(ids)?;
+        self.send(Method::Post, "/stacks", &serde_json::json!({ "assetIds": ids })).map(|_| ())
+    }
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
 }
 
 #[derive(Clone, Copy)]

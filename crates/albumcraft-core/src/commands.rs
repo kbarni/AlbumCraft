@@ -64,6 +64,11 @@ pub trait Host {
     fn delete_face_data(&mut self) -> Result<(), String> {
         crate::faces::delete_face_files()
     }
+    /// Publish edited versions of these server pictures to their Immich server, in the
+    /// background; how many were started. Only the window showing a server can.
+    fn publish_edited(&mut self, _ids: Vec<usize>) -> Result<usize, String> {
+        Err("publishing edited versions needs the window open on an Immich server".into())
+    }
 }
 
 /// The position to use for a picture: the place set by the user, else the file's GPS.
@@ -484,6 +489,11 @@ Call `rescan` afterwards to see the new pictures in the library.",
             name: "trash_pictures",
             description: "Move picture files to the system's trash: they are removed from their folders, and the user can get them back from the trash until it is emptied. Ask the user first, then call with confirm: true.",
             schema: || keys_schema(json!({ "confirm": { "type": "boolean", "description": "Must be true: the user agreed to move these files to the trash" } })),
+        },
+        Spec {
+            name: "publish_edited",
+            description: "For pictures of an Immich server that have edits: render each edited picture at full size and upload it to the server, stacked on the original and shown for the stack, so Immich's own apps show the picture as edited in AlbumCraft (Immich keeps only crops and turns of its own). A version published before is moved to the server's trash. Runs in the background; uses the server's storage.",
+            schema: || keys_schema(json!({})),
         },
         Spec {
             name: "trash_folder",
@@ -1726,6 +1736,17 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 let report = crate::analysis::download_pack(&id, &|_, _| true);
                 if report.ok { Ok(Reply::json(json!({ "downloaded": id, "message": report.text }))) } else { Err(report.text) }
             })))
+        }
+        "publish_edited" => {
+            let chosen = ids(host, args)?;
+            if let Some(&id) = chosen.iter().find(|&&id| !crate::remote::is_remote(&host.photos()[id].key)) {
+                return Err(format!("{} is not a picture of an Immich server", host.photos()[id].key));
+            }
+            if let Some(&id) = chosen.iter().find(|&&id| edits_of(host, id).is_empty()) {
+                return Err(format!("{} has no edits", host.photos()[id].key));
+            }
+            let started = host.publish_edited(chosen)?;
+            now(json!({ "started": started }))
         }
         "delete_face_data" => {
             if opt_bool(args, "confirm")? != Some(true) {
@@ -2970,6 +2991,8 @@ mod tests {
             ("trash_rejected", json!({ "keys": [k], "confirm": true })),
             ("set_sort_order", json!({ "order": "colour" })),
             ("trash_pictures", json!({ "keys": [k] })),
+            ("publish_edited", json!({})),
+            ("publish_edited", json!({ "keys": [k] })),
             ("trash_folder", json!({ "path": dir.join("pics").to_string_lossy() })),
             ("trash_folder", json!({ "path": "/no/such/folder", "confirm": true })),
             ("delete_permanently", json!({ "paths": [k] })),

@@ -187,8 +187,19 @@ impl App {
         if !self.showing_server() {
             return;
         }
+        let mut from_immich = 0;
         for (key, c) in &ch.notes {
             c.apply(self.store.meta.entry(key.clone()).or_default());
+            // new edits: the tile is drawn again from the unedited thumbnail
+            if c.edits.is_some()
+                && let Some(&id) = self.key_index.get(key)
+            {
+                self.refresh_thumb(id);
+                from_immich += usize::from(c.edits_from_immich);
+            }
+        }
+        if from_immich > 0 {
+            self.toast(tr!("immich-edits-taken", n = from_immich));
         }
         for name in &ch.removed_albums {
             if let Some(i) = self.store.albums.iter().position(|a| a.name == *name) {

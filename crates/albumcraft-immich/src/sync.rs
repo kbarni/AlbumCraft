@@ -25,8 +25,12 @@ pub struct Line {
     pub ack: String,
 }
 
-/// Read JSON lines, calling `each` for every one; lines over `limit` bytes or that aren't
-/// JSON are errors (the stream is then not trusted any further).
+/// The kind given to a line longer than the limit, which is skipped unread: another client may
+/// keep a large value in a picture's metadata, and one such line must not stop the sync.
+pub const TOO_LONG: &str = "AlbumCraftTooLongLine";
+
+/// Read JSON lines, calling `each` for every one; a line that isn't JSON is an error (the
+/// stream is then not trusted any further); one over `limit` bytes is skipped (`TOO_LONG`).
 pub fn read_lines(reader: impl Read, limit: usize, each: &mut dyn FnMut(Line) -> bool) -> Result<(), Error> {
     #[derive(Deserialize)]
     struct Raw {
@@ -46,7 +50,17 @@ pub fn read_lines(reader: impl Read, limit: usize, each: &mut dyn FnMut(Line) ->
             return Ok(());
         }
         if buf.len() > limit {
-            return Err(Error::Invalid(format!("a sync line is longer than {limit} bytes")));
+            // the rest of the line, read in pieces and dropped
+            while buf.last() != Some(&b'\n') {
+                buf.clear();
+                if (&mut r).take(1 << 20).read_until(b'\n', &mut buf).map_err(|e| Error::Network(e.to_string()))? == 0 {
+                    break;
+                }
+            }
+            if !each(Line { kind: TOO_LONG.into(), data: serde_json::Value::Null, ack: String::new() }) {
+                return Ok(());
+            }
+            continue;
         }
         let text = buf.trim_ascii();
         if text.is_empty() {
@@ -211,6 +225,9 @@ pub struct Mirror {
     pub complete: bool,
     /// Lines that could not be read (kept as a count, for the status).
     pub skipped: u64,
+    /// The size of each picture before Immich's own edits (`width` / `height` of an asset that
+    /// isn't edited), for pictures whose EXIF doesn't give it.
+    pub plain_dims: BTreeMap<String, (u32, u32)>,
 }
 
 fn str_field(v: &serde_json::Value, name: &str) -> Option<String> {
@@ -227,10 +244,16 @@ impl Mirror {
         let d = line.data;
         let ok = match line.kind.as_str() {
             "AssetV1" | "AssetV2" => parse::<Asset>(d).filter(|a| !a.id.is_empty()).map(|a| {
+                if !a.is_edited
+                    && let (Some(w), Some(h)) = (a.width, a.height)
+                {
+                    self.plain_dims.insert(a.id.clone(), (w, h));
+                }
                 self.assets.insert(a.id.clone(), a);
             }),
             "AssetDeleteV1" => str_field(&d, "assetId").map(|id| {
                 self.assets.remove(&id);
+                self.plain_dims.remove(&id);
                 self.exif.remove(&id);
                 self.metadata.remove(&id);
             }),
@@ -286,6 +309,7 @@ impl Mirror {
                     }
                 }
             }),
+            TOO_LONG => None,
             "SyncCompleteV1" => {
                 self.complete = true;
                 Some(())
@@ -416,8 +440,16 @@ mod tests {
     fn broken_streams_are_errors_not_crashes() {
         let mut m = Mirror::default();
         assert!(read_lines("not json\n".as_bytes(), 1 << 20, &mut |l| m.apply(l)).is_err());
-        let long = format!("{{\"type\":\"AssetV2\",\"data\":{{\"id\":\"{}\"}}}}\n", "x".repeat(2000));
-        assert!(read_lines(long.as_bytes(), 1000, &mut |l| m.apply(l)).is_err());
+        // a line over the limit is skipped, and the lines after it are read
+        let long = format!("{{\"type\":\"AssetMetadataV1\",\"data\":{{\"v\":\"{}\"}}}}\n{{\"type\":\"AssetV2\",\"data\":{{\"id\":\"after\",\"type\":\"IMAGE\"}},\"ack\":\"AssetV2|7\"}}\n", "x".repeat(5000));
+        let mut m = Mirror::default();
+        assert!(read_lines(long.as_bytes(), 1000, &mut |l| {
+            m.apply(l);
+            true
+        })
+        .is_ok());
+        assert!(m.assets.contains_key("after"));
+        assert_eq!(m.skipped, 1);
         // a cut last line
         assert!(read_lines(r#"{"type":"AssetV2","data":{"id":"#.as_bytes(), 1000, &mut |l| m.apply(l)).is_err());
         // a wrong shape for a known type is skipped, not fatal

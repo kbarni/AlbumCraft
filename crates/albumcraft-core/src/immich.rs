@@ -27,6 +27,7 @@ use api::{Address, Auth, Client, Size};
 
 use crate::library::{Album, Done, Flag, ScannedFolder};
 
+pub mod edits;
 mod write;
 pub use write::{local_text, Op};
 
@@ -192,6 +193,12 @@ pub struct ServerNote {
     pub caption: String,
     pub tags: Vec<String>,
     pub people: Vec<String>,
+    /// The edit recipe (`edits.rs`), with Immich's own edits taken in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<crate::imaging::EditOp>,
+    /// The recipe is of a newer AlbumCraft: neither shown nor written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edits_newer: bool,
 }
 
 /// What changed on the server for one picture: only the fields given.
@@ -202,6 +209,9 @@ pub struct NoteChange {
     pub caption: Option<String>,
     pub tags: Option<Vec<String>>,
     pub people: Option<Vec<String>>,
+    pub edits: Option<Vec<crate::imaging::EditOp>>,
+    /// The new edits come from a crop or turn made in an Immich app.
+    pub edits_from_immich: bool,
 }
 
 impl NoteChange {
@@ -214,6 +224,8 @@ impl NoteChange {
             caption: (old.caption != new.caption).then(|| new.caption.clone()),
             tags: (old.tags != new.tags).then(|| new.tags.clone()),
             people: (old.people != new.people).then(|| new.people.clone()),
+            edits: (!new.edits_newer && old.edits != new.edits).then(|| new.edits.clone()),
+            edits_from_immich: false,
         };
         (c != NoteChange::default()).then_some(c)
     }
@@ -234,6 +246,9 @@ impl NoteChange {
         }
         if let Some(p) = &self.people {
             m.people = p.clone();
+        }
+        if let Some(e) = &self.edits {
+            m.edits = e.clone();
         }
     }
 }
@@ -334,7 +349,7 @@ impl Engine {
         let mirror = data.as_ref().and_then(|d| read_json::<Mirror>(&d.join("mirror.json"))).unwrap_or_default();
         let sent = data.as_ref().and_then(|d| read_json::<Sent>(&d.join("sent.json"))).unwrap_or_default();
         let queue = data.as_ref().and_then(|d| read_json::<write::Queue>(&d.join("queue.json"))).unwrap_or_default();
-        let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| a.shown()).count(), waiting: queue.ops.len(), ..Status::default() };
+        let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| shown(&mirror, a)).count(), waiting: queue.ops.len(), ..Status::default() };
         Ok(Arc::new(Engine {
             account,
             client: Client::new(address, auth),
@@ -400,13 +415,13 @@ impl Engine {
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
         let mut months: BTreeMap<String, Vec<(String, i64, u64)>> = BTreeMap::new();
         let mut known = vec![];
-        for a in m.assets.values().filter(|a| a.shown()) {
+        for a in m.assets.values().filter(|a| shown(&m, a)) {
             let exif = m.exif.get(&a.id);
             let taken = taken_of(a);
             let month = a.local_date_time.as_deref().or(a.file_created_at.as_deref()).and_then(|t| t.get(..7)).filter(|t| t.len() == 7).unwrap_or("0000-00");
             let key = self.key_of(a);
             let bytes = exif.and_then(|e| e.file_size_in_byte).unwrap_or(0);
-            known.push((key.clone(), crate::catalogue::Details { dims: dims_of(a, exif), taken, secs: None }));
+            known.push((key.clone(), crate::catalogue::Details { dims: dims_of(a, exif, m.plain_dims.get(&a.id).copied()), taken, secs: None }));
             months.entry(format!("{}/{month}", self.root())).or_default().push((key, taken.unwrap_or(0), bytes));
         }
         (months.into_iter().collect(), known)
@@ -434,9 +449,11 @@ impl Engine {
             names.sort();
             names.dedup();
         }
+        // pictures with a recipe or Immich's own edits
+        let edited: BTreeSet<&str> = m.edits.values().map(|e| e.asset_id.as_str()).chain(m.metadata.iter().filter(|(_, md)| md.contains_key(edits::KEY)).map(|(a, _)| a.as_str())).collect();
         m.assets
             .values()
-            .filter(|a| a.shown())
+            .filter(|a| shown(m, a))
             .map(|a| {
                 let exif = m.exif.get(&a.id);
                 let paths = by_asset.get(a.id.as_str()).cloned().unwrap_or_default();
@@ -456,7 +473,13 @@ impl Engine {
                     caption: exif.and_then(|e| e.description.clone()).unwrap_or_default(),
                     tags,
                     people: people.get(a.id.as_str()).cloned().unwrap_or_default(),
+                    ..Default::default()
                 };
+                let mut note = note;
+                if edited.contains(a.id.as_str()) {
+                    let e = edits::server_edits(m, &a.id, dims_of(a, exif, m.plain_dims.get(&a.id).copied()));
+                    (note.edits, note.edits_newer) = (e.ops, e.newer);
+                }
                 (self.key_of(a), note)
             })
             .collect()
@@ -465,7 +488,7 @@ impl Engine {
     fn server_albums(&self, m: &Mirror) -> BTreeMap<String, (String, Vec<String>)> {
         let mut keys: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (album, asset) in &m.album_assets {
-            if let Some(a) = m.assets.get(asset).filter(|a| a.shown()) {
+            if let Some(a) = m.assets.get(asset).filter(|a| shown(m, a)) {
                 keys.entry(album.as_str()).or_default().push(self.key_of(a));
             }
         }
@@ -525,8 +548,13 @@ impl Engine {
             }
         }
         let mut ch = Changes::default();
+        let from_immich: BTreeSet<String> = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            ch_edited_by_immich(&m, &notes, &sent.notes, self)
+        };
         for (key, n) in &notes {
-            if let Some(c) = NoteChange::between(sent.notes.get(key), n) {
+            if let Some(mut c) = NoteChange::between(sent.notes.get(key), n) {
+                c.edits_from_immich = c.edits.is_some() && from_immich.contains(key);
                 ch.notes.push((key.clone(), c));
             }
         }
@@ -763,6 +791,12 @@ impl Engine {
         Some((a, e))
     }
 
+    /// The size of a picture as shown, before any edit (Immich's or AlbumCraft's).
+    pub fn plain_dims(&self, id: &str) -> Option<(u32, u32)> {
+        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+        dims_of(m.assets.get(id)?, m.exif.get(id), m.plain_dims.get(id).copied())
+    }
+
     /// The original file, downloaded into the cache once.
     pub fn original(&self, key: &str) -> Option<PathBuf> {
         let (a, _) = self.asset(key)?;
@@ -864,13 +898,12 @@ impl crate::remote::Source for Engine {
     }
 
     fn dims(&self, key: &str) -> Option<(u32, u32)> {
-        let (a, e) = self.asset(key)?;
-        dims_of(&a, e.as_ref())
+        self.plain_dims(self.asset_of(key)?)
     }
 
     fn details(&self, key: &str) -> Option<crate::catalogue::Details> {
-        let (a, e) = self.asset(key)?;
-        Some(crate::catalogue::Details { dims: dims_of(&a, e.as_ref()), taken: taken_of(&a), secs: None })
+        let (a, _) = self.asset(key)?;
+        Some(crate::catalogue::Details { dims: self.plain_dims(&a.id), taken: taken_of(&a), secs: None })
     }
 
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo> {
@@ -917,21 +950,45 @@ impl crate::remote::Source for Engine {
     }
 }
 
+/// The metadata key of an edited version AlbumCraft published (`Engine::publish`): its value
+/// names the picture it was made from.
+pub const RENDERED_FROM: &str = "albumcraft.rendered-from";
+
+/// Shown in AlbumCraft: what `Asset::shown` says, except the edited versions AlbumCraft
+/// published (the picture they come from is shown, with its edits).
+fn shown(m: &Mirror, a: &Asset) -> bool {
+    a.shown() && !m.metadata.get(&a.id).is_some_and(|md| md.contains_key(RENDERED_FROM))
+}
+
 /// The last part of a tag path: `Places/France/Paris` → `Paris`.
 fn leaf(path: &str) -> &str {
     path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(path)
 }
 
 /// The size as shown: the file's size with its EXIF orientation (Immich's own `width` /
-/// `height` are the edited size when it cropped the picture).
-fn dims_of(a: &Asset, e: Option<&api::sync::Exif>) -> Option<(u32, u32)> {
+/// `height` are the edited size when it cropped the picture), else the size Immich gave before
+/// it was edited (`plain`).
+fn dims_of(a: &Asset, e: Option<&api::sync::Exif>, plain: Option<(u32, u32)>) -> Option<(u32, u32)> {
     let from_exif = e.and_then(|e| {
         let (w, h) = (e.exif_image_width?, e.exif_image_height?);
         let turned = e.orientation.as_deref().and_then(|o| o.parse::<u32>().ok()).is_some_and(|o| (5..=8).contains(&o));
         Some(if turned { (h, w) } else { (w, h) })
     });
-    let d = if a.is_edited { from_exif } else { from_exif.or(a.width.zip(a.height)) };
+    let d = if a.is_edited { from_exif.or(plain) } else { from_exif.or(a.width.zip(a.height)).or(plain) };
     d.filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+/// The pictures whose edits as the server has them now come from Immich's own edits changed
+/// since AlbumCraft wrote them (for the window's notice).
+fn ch_edited_by_immich(m: &Mirror, notes: &BTreeMap<String, ServerNote>, sent: &BTreeMap<String, ServerNote>, e: &Engine) -> BTreeSet<String> {
+    notes
+        .iter()
+        .filter(|(k, n)| sent.get(*k).is_none_or(|s| s.edits != n.edits))
+        .filter_map(|(k, _)| {
+            let id = e.asset_of(k)?;
+            edits::server_edits(m, id, dims_of(m.assets.get(id)?, m.exif.get(id), m.plain_dims.get(id).copied())).from_immich.then(|| k.clone())
+        })
+        .collect()
 }
 
 /// When it was taken, as the library counts it (the place's local time read as this
@@ -1313,8 +1370,16 @@ mod tests {
         drop(m);
         // a change made on the server (as the Immich app would) comes back as a change
         e.client.update_assets(std::slice::from_ref(&id0), serde_json::json!({ "rating": 2 })).unwrap_or_else(|e| panic!("{e}"));
-        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
-        let ch = e.take_changes();
+        // the stream may give it a moment later
+        let mut ch = Changes::default();
+        for _ in 0..15 {
+            e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+            ch = e.take_changes();
+            if !ch.notes.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
         assert!(ch.notes.iter().any(|(k, c)| *k == keys[0] && c.rating == Some(2)), "{:?}", ch.notes);
         for (k, c) in &ch.notes {
             c.apply(store.meta.entry(k.clone()).or_default());
@@ -1337,6 +1402,76 @@ mod tests {
         assert!(!m.tags_of(&id1).iter().any(|t| t == REJECT_TAG));
         assert_eq!(m.exif.get(&id0).and_then(|x| x.rating).unwrap_or(0).max(0) as u8, before[0].rating);
         drop(m);
+        let _ = e.client.logout();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Edits on a test Immich server, both ways: AlbumCraft's recipe and its framing as
+    /// Immich's edits, and a crop made in Immich taken back. Needs a picture named
+    /// `orient6.jpg` there (800 × 1200 as shown). Same variables as `immich_writes`.
+    #[test]
+    #[ignore]
+    fn immich_edits() {
+        use crate::imaging::EditOp;
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n} is not set"));
+        let address = var("ALBUMCRAFT_IMMICH_TEST");
+        assert!(!address.contains("demo.immich.app"), "never against the public demo");
+        let (account, auth) = sign_in(&address, &var("ALBUMCRAFT_IMMICH_EMAIL"), &var("ALBUMCRAFT_IMMICH_PASSWORD")).unwrap_or_else(|e| panic!("sign in: {e}"));
+        let tmp = std::env::temp_dir().join(format!("albumcraft-immich-edits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        save_secret_in(&tmp, &auth).unwrap_or_else(|e| panic!("secret: {e}"));
+        let e = Engine::open_in(account, Some(tmp.clone()), None).unwrap_or_else(|e| panic!("open: {e}"));
+        let stop = AtomicBool::new(false);
+        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+        let id = e.mirror.read().unwrap_or_else(PoisonError::into_inner).assets.values().find(|a| a.original_file_name == "orient6.jpg").map(|a| a.id.clone()).unwrap_or_else(|| panic!("orient6.jpg on the server"));
+        let key = e.key_of(&e.mirror.read().unwrap_or_else(PoisonError::into_inner).assets[&id].clone());
+        assert_eq!(e.plain_dims(&id), Some((800, 1200)), "the size as shown, before edits");
+        let send_all = |e: &Engine| {
+            let t0 = Instant::now();
+            while e.waiting() > 0 && t0.elapsed() < Duration::from_secs(60) {
+                e.send_queue(&|m| panic!("refused: {m}")).unwrap_or_else(|e| panic!("send: {e}"));
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            assert_eq!(e.waiting(), 0);
+        };
+        let server_list = |e: &Engine| edits::immich_of(&e.mirror.read().unwrap_or_else(PoisonError::into_inner), &id);
+        // start from nothing
+        let mut store = store_of(&e.take_changes());
+        store.meta.entry(key.clone()).or_default().edits.clear();
+        e.queue_from(&store);
+        send_all(&e);
+        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+        assert!(server_list(&e).is_empty(), "{:?}", server_list(&e));
+        // AlbumCraft's edits: turned right, the top half of the turned picture, a colour fix
+        let mine = vec![EditOp::Rotate(1), EditOp::Crop([0.0, 0.0, 1.0, 0.5]), EditOp::Lucky];
+        store.meta.entry(key.clone()).or_default().edits = mine.clone();
+        assert_eq!(e.queue_from(&store), 1);
+        send_all(&e);
+        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+        // turned right, the top half of the turned picture is the left half of the upright one
+        assert_eq!(server_list(&e), vec![edits::Action::Crop([0, 0, 400, 1200]), edits::Action::Rotate(90)]);
+        assert_eq!(edits::recipe_of(&e.mirror.read().unwrap_or_else(PoisonError::into_inner), &id), edits::Recipe::Ops { ops: mine.clone(), immich: edits::hash(&server_list(&e)) });
+        let ch = e.take_changes();
+        assert!(ch.notes.iter().all(|(k, c)| *k != key || c.edits.is_none()), "read back the same: {:?}", ch.notes);
+        let a = e.mirror.read().unwrap_or_else(PoisonError::into_inner).assets[&id].clone();
+        println!("Immich's size of the edited picture: {:?} x {:?}", a.width, a.height);
+        assert_eq!((a.width, a.height), (Some(1200), Some(400)), "Immich shows it framed as in AlbumCraft");
+        // cropped in an Immich app: taken in, the colour fix kept
+        e.client.set_edits(&id, &[edits::Action::Crop([0, 600, 800, 600]).edit()]).unwrap_or_else(|e| panic!("{e}"));
+        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+        let ch = e.take_changes();
+        let c = ch.notes.iter().find(|(k, _)| *k == key).map(|(_, c)| c.clone()).unwrap_or_else(|| panic!("a change: {:?}", ch.notes));
+        assert!(c.edits_from_immich);
+        let got = c.edits.clone().unwrap_or_default();
+        assert!(matches!(got.as_slice(), [EditOp::Crop(r), EditOp::Lucky] if (r[1] - 0.5).abs() < 1e-3 && (r[3] - 1.0).abs() < 1e-3), "{got:?}");
+        c.apply(store.meta.entry(key.clone()).or_default());
+        // and back to nothing
+        store.meta.entry(key.clone()).or_default().edits.clear();
+        e.queue_from(&store);
+        send_all(&e);
+        e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
+        assert!(server_list(&e).is_empty());
+        assert!(e.take_changes().notes.iter().all(|(k, c)| *k != key || c.edits.is_none()));
         let _ = e.client.logout();
         let _ = std::fs::remove_dir_all(&tmp);
     }

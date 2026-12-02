@@ -386,6 +386,50 @@ impl Library for ImmichLibrary {
         self.server.as_ref().map(|s| s.engine.status())
     }
 
+    fn report(&self, r: Report) {
+        (self.send)(Done::Report(r));
+    }
+
+    fn publish_edited(&self, task: Task, jobs: Vec<crate::commands::ExportJob>, opts: crate::export::Options, with_location: bool) {
+        let Some(s) = &self.server else { return self.not_here(task) };
+        let (engine, send) = (s.engine.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            let work = || {
+                let dir = std::env::temp_dir().join(format!("albumcraft-publish-{}-{}", std::process::id(), task.id));
+                let mut ok = 0;
+                let mut failed = vec![];
+                for (i, job) in jobs.iter().enumerate() {
+                    send(Done::Progress { task: task.id, done: i, total: jobs.len() });
+                    if task.stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = std::fs::create_dir_all(&dir);
+                    // the full picture, edited here, as an export would make it
+                    let r = crate::export::export_one(&job.key, &job.edits, &dir, &format!("{} (edited)", job.stem()), &opts, &job.carried(with_location), None)
+                        .and_then(|file| {
+                            let r = engine.publish(&job.key, &file).map_err(|e| e.to_string());
+                            let _ = std::fs::remove_file(&file);
+                            r
+                        });
+                    match r {
+                        Ok(_) => ok += 1,
+                        Err(e) => failed.push(format!("{}: {e}", job.name)),
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+                let mut text = tr!("immich-published", n = ok);
+                for f in failed.iter().take(10) {
+                    text.push_str("\n• ");
+                    text.push_str(f);
+                }
+                if failed.is_empty() { Report::done(text) } else { Report::failed(text) }
+            };
+            let mut report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Report::failed(tr!("immich-failed", error = "unexpected")));
+            report.task = Some(task.id);
+            send(Done::Report(report));
+        });
+    }
+
     fn server_changes(&mut self) -> Option<crate::immich::Changes> {
         Some(self.server.as_ref()?.engine.take_changes()).filter(|c| !c.is_empty())
     }
