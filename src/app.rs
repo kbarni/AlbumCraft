@@ -2403,6 +2403,11 @@ impl App {
     /// Send these pictures of this computer to the Immich server signed in to, with their
     /// notes, in the background; how many were given to send.
     pub fn send_to_immich(&mut self, ids: &[usize]) -> usize {
+        self.send_to_immich_into(ids, None)
+    }
+
+    /// `send_to_immich`, the pictures also put in the server's album `album` (by name).
+    pub fn send_to_immich_into(&mut self, ids: &[usize], album: Option<String>) -> usize {
         let Some(account) = self.store.immich.clone() else { return 0 };
         let jobs: Vec<crate::immich::send::Job> = ids
             .iter()
@@ -2413,7 +2418,7 @@ impl App {
                 crate::immich::send::Job {
                     key: p.key.clone(),
                     tag_paths: meta.tags.iter().map(|t| crate::immich::tag_path(t, &self.store.tag_parents)).collect(),
-                    albums: self.store.albums.iter().filter(|a| a.keys.contains(&p.key)).map(|a| a.name.clone()).collect(),
+                    albums: self.store.albums.iter().filter(|a| a.keys.contains(&p.key)).map(|a| a.name.clone()).chain(album.clone()).collect(),
                     meta,
                 }
             })
@@ -2425,6 +2430,70 @@ impl App {
         let task = self.start_task(crate::i18n::tr!("task-send", n = n));
         self.lib.send_to_server(task, account, jobs);
         n
+    }
+
+    /// Copy these server pictures into `folder`, a folder of this computer, in the background;
+    /// how many. Each new file gets the notes of the picture it came from
+    /// (`Done::CopiedFromServer` → `copied_from_server`).
+    pub fn copy_from_server(&mut self, ids: &[usize], folder: &str) -> usize {
+        let jobs: Vec<crate::immich::copy::Job> = ids
+            .iter()
+            .filter_map(|&id| self.photos.get(id))
+            .filter(|p| crate::remote::is_remote(&p.key))
+            .map(|p| crate::immich::copy::Job { key: p.key.clone(), modified: p.modified })
+            .collect();
+        if jobs.is_empty() || crate::remote::is_remote(folder) {
+            return 0;
+        }
+        let n = jobs.len();
+        let task = self.start_task(crate::i18n::tr!("task-copy-from-server", n = n));
+        self.lib.copy_from_server(task, jobs, std::path::PathBuf::from(folder));
+        n
+    }
+
+    /// Server pictures were copied into a folder here: each new file gets the picture's notes
+    /// (its edits too: they are for the same original), and the folders are scanned again to
+    /// show it.
+    pub fn copied_from_server(&mut self, pairs: Vec<(String, std::path::PathBuf)>) {
+        if pairs.is_empty() {
+            return;
+        }
+        for (from, to) in pairs {
+            let to = to.to_string_lossy().to_string();
+            if let Some(m) = self.store.meta.get(&from).cloned().filter(|m| !m.is_empty()) {
+                self.store.meta.insert(to.clone(), m);
+            }
+            // this computer's albums that hold the server picture get its copy too
+            for a in self.store.albums.iter_mut().filter(|a| !a.server && a.keys.contains(&from)) {
+                if !a.keys.contains(&to) {
+                    a.keys.push(to.clone());
+                }
+            }
+        }
+        self.dirty = true;
+        self.rescan();
+    }
+
+    /// Pictures dropped on the server (`album`: on one of its albums): this computer's are sent
+    /// to it (and put in that album), the server's own are put in the album.
+    pub fn drop_on_server(&mut self, ids: &[usize], album: Option<usize>) {
+        let (server, local): (Vec<usize>, Vec<usize>) = ids.iter().partition(|&&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)));
+        if let Some(i) = album
+            && !server.is_empty()
+        {
+            self.add_to_album(i, &server);
+        }
+        let name = album.and_then(|i| self.store.albums.get(i)).filter(|a| a.server).map(|a| a.name.clone());
+        self.send_to_immich_into(&local, name);
+    }
+
+    /// Pictures dropped on a folder of this computer: the server's are copied into it.
+    pub fn drop_on_folder(&mut self, fi: usize, ids: &[usize]) {
+        let Some(path) = self.folders.get(fi).map(|f| f.path.clone()) else { return };
+        if crate::remote::is_remote(&path) {
+            return;
+        }
+        self.copy_from_server(ids, &path);
     }
 
     /// Publish edited versions of these server pictures to the server (those with edits), in
@@ -2597,6 +2666,7 @@ impl App {
                         self.taken_rev += 1;
                     }
                 }
+                Done::CopiedFromServer(pairs) => self.copied_from_server(pairs),
                 Done::ServerFolders(found, known) => {
                     // the mirror's list only before the first sync's, as the catalogue cache
                     if known.is_some() && self.server_scanned {
@@ -3062,14 +3132,20 @@ impl crate::commands::Host for App {
     fn delete_face_data(&mut self) -> Result<(), String> {
         self.delete_all_face_data()
     }
-    fn send_to_server(&mut self, ids: Vec<usize>) -> Result<usize, String> {
+    fn copy_from_server(&mut self, ids: Vec<usize>, folder: String) -> Result<usize, String> {
+        if !self.showing_server() {
+            return Err("no Immich server is shown (show_server)".into());
+        }
+        Ok(App::copy_from_server(self, &ids, &folder))
+    }
+    fn send_to_server(&mut self, ids: Vec<usize>, album: Option<String>) -> Result<usize, String> {
         if self.store.immich.is_none() {
             return Err("not signed in to an Immich server".into());
         }
         if ids.iter().all(|&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key))) {
             return Err("these pictures are on the server already: send_to_server sends pictures of this computer".into());
         }
-        Ok(App::send_to_immich(self, &ids))
+        Ok(App::send_to_immich_into(self, &ids, album))
     }
     fn show_server(&mut self, shown: bool) -> Result<bool, String> {
         if self.store.immich.is_none() {

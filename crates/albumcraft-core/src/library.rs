@@ -2302,6 +2302,10 @@ pub enum Done {
     /// The server's pictures as folders (by month), shown beside this computer's: after a sync
     /// (`known` None), or from its mirror before the first one (`known` Some, as `Cached`).
     ServerFolders(Vec<ScannedFolder>, Option<crate::catalogue::KnownDetails>),
+    /// Server pictures copied into a folder of this computer (`Library::copy_from_server`):
+    /// (server key, new file), for the window to give each file the picture's notes. The
+    /// task's `Report` follows.
+    CopiedFromServer(Vec<(String, PathBuf)>),
     /// How a piece of background work ended, to tell the user.
     Report(Report),
     /// Pictures' XMP read by the background index (`xmp_sync::index`).

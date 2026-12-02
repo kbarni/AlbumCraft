@@ -27,6 +27,7 @@ use api::{Address, Auth, Client, Size};
 
 use crate::library::{Album, Done, Flag, ScannedFolder};
 
+pub mod copy;
 pub mod edits;
 pub mod send;
 mod write;

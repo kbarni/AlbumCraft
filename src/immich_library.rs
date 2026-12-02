@@ -404,6 +404,42 @@ impl Library for ImmichLibrary {
         self.local.read_geotag(asked, gpx, photos);
     }
 
+    fn copy_from_server(&self, task: Task, jobs: Vec<crate::immich::copy::Job>, dest: PathBuf) {
+        let Some(s) = &self.server else { return self.not_here(task) };
+        let (engine, send) = (s.engine.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            let step = |done: usize, total: usize| {
+                send(Done::Progress { task: task.id, done, total });
+                !task.stop.load(Ordering::Relaxed)
+            };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.copy_originals(&jobs, &dest, &step)));
+            let mut report = match r {
+                Ok(c) => {
+                    let (copied, already) = (c.copied.len(), c.already);
+                    let folder = crate::files::name_of(&dest.to_string_lossy());
+                    let mut text = tr!("immich-copied", copied = copied, already = already, folder = folder);
+                    if c.stopped {
+                        text.push('\n');
+                        text.push_str(&tr!("immich-copy-was-stopped"));
+                    }
+                    for f in c.failed.iter().take(10) {
+                        text.push_str("\n• ");
+                        text.push_str(f);
+                    }
+                    if c.failed.len() > 10 {
+                        text.push_str(&format!("\n… +{}", c.failed.len() - 10));
+                    }
+                    send(Done::CopiedFromServer(c.copied));
+                    let r = if c.failed.is_empty() { Report::done(text) } else { Report::failed(text) };
+                    r.showing(dest.clone())
+                }
+                Err(_) => Report::failed(tr!("immich-failed", error = "unexpected")),
+            };
+            report.task = Some(task.id);
+            send(Done::Report(report));
+        });
+    }
+
     fn sync_server(&self) {
         if let Some(s) = &self.server {
             s.engine.poke();

@@ -69,10 +69,16 @@ pub trait Host {
     fn publish_edited(&mut self, _ids: Vec<usize>) -> Result<usize, String> {
         Err("publishing edited versions needs the window open with an Immich server signed in to".into())
     }
-    /// Send these pictures of this computer to the Immich server signed in to, in the
-    /// background; how many. Only the window, signed in to a server, can.
-    fn send_to_server(&mut self, _ids: Vec<usize>) -> Result<usize, String> {
+    /// Send these pictures of this computer to the Immich server signed in to (and into its
+    /// album `album`, by name), in the background; how many. Only the window, signed in to a
+    /// server, can.
+    fn send_to_server(&mut self, _ids: Vec<usize>, _album: Option<String>) -> Result<usize, String> {
         Err("sending pictures to Immich needs the window open, signed in to a server".into())
+    }
+    /// Copy these server pictures into `folder`, a folder of this computer's library, in the
+    /// background; how many. Only the window, signed in to a server, can.
+    fn copy_from_server(&mut self, _ids: Vec<usize>, _folder: String) -> Result<usize, String> {
+        Err("copying pictures from Immich needs the window open, signed in to a server".into())
     }
     /// Show the server signed in to beside this computer's folders, or no longer; whether it
     /// is shown now. Only the window can.
@@ -516,8 +522,14 @@ Call `rescan` afterwards to see the new pictures in the library.",
             description: "Send pictures of this computer (by `keys`, or every picture of a library `folder` and the folders under it) to the Immich server the user signed in to. Only files the server doesn't have yet are uploaded (checked by their SHA-1, so sending twice uploads nothing the second time); each one's pick (as favourite), reject, rating, caption, tags, date and place set, edits and albums follow. The files on this computer are not changed. Runs in the background.",
             schema: || json!({ "type": "object", "properties": {
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "Pictures, by key (the file path, as listed by search_photos)" },
-                "folder": { "type": "string", "description": "A folder, as listed by list_folders" }
+                "folder": { "type": "string", "description": "A folder, as listed by list_folders" },
+                "album": { "type": "string", "description": "Also put them in this album of the server (by name; made when missing)" }
             } }),
+        },
+        Spec {
+            name: "copy_from_server",
+            description: "Copy pictures of the Immich server signed in to (keys starting with immich://) into a folder of this computer's library: each original is downloaded and copied there, never over a file (a taken name gets \" (2)\"; the same picture already there is not copied again), and each copy gets the server picture's notes (pick, rating, caption, tags, people, date, place, edits). Nothing changes on the server. Runs in the background.",
+            schema: || keys_schema(json!({ "folder": { "type": "string", "description": "A folder of this computer's library, as listed by list_folders" } })),
         },
         Spec {
             name: "trash_folder",
@@ -1788,7 +1800,20 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             if let Some(&id) = chosen.iter().find(|&&id| crate::remote::is_remote(&host.photos()[id].key) || host.photos()[id].is_sample()) {
                 return Err(format!("{} is not a file on this computer", host.photos()[id].key));
             }
-            let started = host.send_to_server(chosen)?;
+            let album = args.get("album").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
+            let started = host.send_to_server(chosen, album)?;
+            now(json!({ "started": started }))
+        }
+        "copy_from_server" => {
+            let chosen = ids(host, args)?;
+            let folder = str_arg(args, "folder")?.to_string();
+            if let Some(&id) = chosen.iter().find(|&&id| !crate::remote::is_remote(&host.photos()[id].key)) {
+                return Err(format!("{} is not a picture of an Immich server", host.photos()[id].key));
+            }
+            if crate::remote::is_remote(&folder) || !host.folders().iter().any(|f| f.path == folder) {
+                return Err(format!("{folder} is not a folder of this computer's library (see list_folders)"));
+            }
+            let started = host.copy_from_server(chosen, folder)?;
             now(json!({ "started": started }))
         }
         "show_server" => {

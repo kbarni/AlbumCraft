@@ -1998,6 +1998,25 @@ task-send = { $n ->
     }
 immich-sent = Enviadas para o servidor: { $uploaded }. Já lá estavam: { $already }.
 immich-send-was-stopped = Parado antes do fim: envie de novo para enviar o resto.
+task-copy-from-server = { $n ->
+        [one] A copiar 1 foto do Immich
+       *[other] A copiar { $n } fotos do Immich
+    }
+drop-to-album = { $n ->
+        [one] Pôr 1 foto em { $name }
+       *[other] Pôr { $n } fotos em { $name }
+    }
+drop-send-immich = { $n ->
+        [one] Enviar 1 foto para o Immich
+       *[other] Enviar { $n } fotos para o Immich
+    }
+drop-copy-here = { $n ->
+        [one] Copiar 1 foto do Immich para { $folder }
+       *[other] Copiar { $n } fotos do Immich para { $folder }
+    }
+immich-copied = Copiadas do servidor para { $folder }: { $copied }. Já lá estavam: { $already }.
+immich-copy-was-stopped = Parado antes do fim: copie de novo para copiar o resto.
+immich-no-original = não foi possível transferir o original
 immich-not-signed-in = Inicie sessão primeiro no servidor Immich.
 immich-send-stopped = { $n } não enviadas: { $error }
 immich-notes-unreadable = As notas guardadas para este servidor não podem ser lidas ({ $error }); foram deixadas como estavam.

@@ -2004,6 +2004,25 @@ task-send = { $n ->
     }
 immich-sent = Sent to the server: { $uploaded }. Already there: { $already }.
 immich-send-was-stopped = Stopped before the end: send again to send the rest.
+task-copy-from-server = { $n ->
+        [one] Copying 1 picture from Immich
+       *[other] Copying { $n } pictures from Immich
+    }
+drop-to-album = { $n ->
+        [one] Put 1 picture in { $name }
+       *[other] Put { $n } pictures in { $name }
+    }
+drop-send-immich = { $n ->
+        [one] Send 1 picture to Immich
+       *[other] Send { $n } pictures to Immich
+    }
+drop-copy-here = { $n ->
+        [one] Copy 1 picture from Immich into { $folder }
+       *[other] Copy { $n } pictures from Immich into { $folder }
+    }
+immich-copied = Copied from the server into { $folder }: { $copied }. Already there: { $already }.
+immich-copy-was-stopped = Stopped before the end: copy again to copy the rest.
+immich-no-original = the original could not be downloaded
 immich-not-signed-in = Sign in to the Immich server first.
 immich-send-stopped = { $n } not sent: { $error }
 immich-notes-unreadable = The notes kept for this server can't be read ({ $error }); they were left as they are.

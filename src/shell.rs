@@ -21,13 +21,20 @@ fn flat_selection(flat: &[usize], selection: &std::collections::BTreeSet<usize>)
     flat.iter().copied().filter(|id| selection.contains(id)).collect()
 }
 
-/// While pictures are dragged: their number next to the pointer.
+/// Where a sidebar row that takes dragged pictures leaves what the drop will do, for
+/// `paint_dragged` (one frame).
+const DROP_HINT: &str = "drop_hint";
+
+/// While pictures are dragged: their number next to the pointer (or what dropping them on the
+/// row under it will do).
 pub fn paint_dragged(ctx: &egui::Context) {
     let Some(d) = egui::DragAndDrop::payload::<DraggedPictures>(ctx) else { return };
     let Some(p) = ctx.pointer_latest_pos() else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let n = d.0.len();
-    let text = tr!("count-pictures", n = n);
+    // over a row that takes them: what the drop will do
+    let hint = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::new(DROP_HINT)));
+    let text = hint.unwrap_or_else(|| tr!("count-pictures", n = n));
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged_pictures")));
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), t().text_strong);
     let r = Rect::from_min_size(p + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(16.0, 8.0));
@@ -573,7 +580,12 @@ impl App {
                                 for &fi in fis {
                                     let Some(f) = self.folders.get(fi) else { continue };
                                     let sub = self.store.folder_captions.get(&f.path).map(String::as_str);
-                                    let r = nav_row_with(ui, icons::FOLDER, &f.name.clone(), sub, Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Library);
+                                    let name = f.name.clone();
+                                    let r = nav_row_with(ui, icons::FOLDER, &name, sub, Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Library);
+                                    let copy_hint = |n: usize| tr!("drop-copy-here", n = n, folder = name.as_str());
+                                    if let Some(ids) = self.drop_onto(ui, &r, |p| crate::remote::is_remote(&p.key), copy_hint) {
+                                        self.drop_on_folder(fi, &ids);
+                                    }
                                     if r.clicked() {
                                         self.source = Source::Library;
                                         self.scroll_to_folder = Some(fi);
@@ -590,6 +602,22 @@ impl App {
             });
     }
 
+    /// Dragged pictures over the row `r`: the ones `accept` takes, outlined and announced with
+    /// `hint(how many)` while they hover, returned when they are dropped there.
+    fn drop_onto(&self, ui: &egui::Ui, r: &egui::Response, accept: impl Fn(&crate::library::Photo) -> bool, hint: impl Fn(usize) -> String) -> Option<Vec<usize>> {
+        let take = |d: &DraggedPictures| d.0.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| !p.is_sample() && accept(p))).collect::<Vec<usize>>();
+        if let Some(d) = r.dnd_hover_payload::<DraggedPictures>() {
+            let n = take(&d).len();
+            if n > 0 {
+                ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, t().accent), StrokeKind::Inside);
+                let text = hint(n);
+                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::new(DROP_HINT), text));
+            }
+        }
+        let ids = take(&*r.dnd_release_payload::<DraggedPictures>()?);
+        (!ids.is_empty()).then_some(ids)
+    }
+
     /// The albums of this computer, or of the server (`server`), as sidebar rows: a click shows
     /// one, pictures dropped on one go in it, the right-click menu renames, deletes, maps it.
     fn album_rows(&mut self, ui: &mut egui::Ui, server: bool, counts: &SidebarCounts) {
@@ -599,11 +627,14 @@ impl App {
             let n = counts.albums.get(i).copied().unwrap_or(0);
             let name = self.store.albums[i].name.clone();
             let r = nav_row(ui, icons::ALBUM, &name, Some(n), self.source == Source::Album(i));
-            if r.dnd_hover_payload::<DraggedPictures>().is_some() {
-                ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, t().accent), StrokeKind::Inside);
-            }
-            if let Some(dropped) = r.dnd_release_payload::<DraggedPictures>() {
-                self.add_to_album(i, &dropped.0);
+            // into a server album: the server's pictures, and this computer's sent there
+            let to_album = |n: usize| tr!("drop-to-album", n = n, name = name.as_str());
+            if let Some(ids) = self.drop_onto(ui, &r, |_| true, to_album) {
+                if server {
+                    self.drop_on_server(&ids, Some(i));
+                } else {
+                    self.add_to_album(i, &ids);
+                }
             }
             if r.clicked() {
                 self.source = Source::Album(i);
@@ -665,6 +696,11 @@ impl App {
         }
         let address = self.store.immich.as_ref().map(|a| a.address.clone()).unwrap_or_default();
         let r = nav_row(ui, icons::WEB, &tr!("immich-all-pictures"), Some(counts.server_pictures), self.source == Source::Server && self.list_pick.is_none() && !self.searching());
+        let local = |p: &crate::library::Photo| !crate::remote::is_remote(&p.key);
+        let send_hint = |n: usize| tr!("drop-send-immich", n = n);
+        if let Some(ids) = self.drop_onto(ui, &r, local, send_hint) {
+            self.drop_on_server(&ids, None);
+        }
         if r.clicked() {
             self.source = Source::Server;
             self.selection.clear();
@@ -698,6 +734,10 @@ impl App {
                     for &fi in fis {
                         let Some(f) = self.folders.get(fi) else { continue };
                         let r = nav_row(ui, icons::CALENDAR, &f.name.clone(), Some(f.photos.len()), current_folder == Some(fi) && self.source == Source::Server);
+                        // a month only shows what the server has: dropped there, sent to it
+                        if let Some(ids) = self.drop_onto(ui, &r, local, send_hint) {
+                            self.drop_on_server(&ids, None);
+                        }
                         if r.clicked() {
                             self.source = Source::Server;
                             self.scroll_to_folder = Some(fi);
@@ -810,6 +850,10 @@ impl App {
             };
             let r = nav_row_with(ui, icons::FOLDER, &node.name, sub.as_deref(), Some(count), is_current);
             if let Some(fi) = node.folder {
+                let copy_hint = |n: usize| tr!("drop-copy-here", n = n, folder = node.name.as_str());
+                if let Some(ids) = app.drop_onto(ui, &r, |p| crate::remote::is_remote(&p.key), copy_hint) {
+                    app.drop_on_folder(fi, &ids);
+                }
                 if r.clicked() {
                     app.source = Source::Library;
                     app.scroll_to_folder = Some(fi);

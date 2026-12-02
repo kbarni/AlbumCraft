@@ -168,6 +168,14 @@ pub trait Library {
     /// `Done::TagProposals(asked, …)`.
     fn propose_tags(&self, pack: String, asked: u64, examples: Arc<crate::tag_proposals::Examples>, targets: Vec<crate::tag_proposals::Picture>);
 
+    /// Copy these server pictures' originals into `dest`, a folder of this computer, as a task
+    /// (`immich::Engine::copy_originals`); `Done::CopiedFromServer`, then the report.
+    fn copy_from_server(&self, task: Task, _jobs: Vec<crate::immich::copy::Job>, _dest: PathBuf) {
+        let mut r = Report::failed(tr!("immich-not-signed-in"));
+        r.task = Some(task.id);
+        self.report(r);
+    }
+
     /// Read the server's changes now; its pictures arrive as `Done::ServerFolders` (nothing
     /// without a server). This computer's folders are not scanned.
     fn sync_server(&self) {}
