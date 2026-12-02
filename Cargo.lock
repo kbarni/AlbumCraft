@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "albumcraft-core",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-ai"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "craft-atomic",
  "dirs",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-core"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "albumcraft-ai",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-edit"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-immich"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
