@@ -8,8 +8,10 @@
 //!   (notes, albums, folders) is the server's, saved in the connection's own `library.json`,
 //!   and this computer's part waits here (`stash`) and is saved with the settings as usual;
 //! - the pictures come from the sync stream (`Done::Scan` / `Done::ServerNotes`), not a scan;
-//! - files can't be moved, renamed or deleted, and nothing is analysed on this computer
-//!   (Immich has its own faces and search).
+//! - saving also compares the notes with what was last agreed with the server and queues the
+//!   differences, which the engine sends (core `immich/write.rs`);
+//! - trashing goes to Immich's trash; files can't be moved, renamed or deleted for good, and
+//!   nothing is analysed on this computer (Immich has its own faces and search).
 
 use crate::backend::{GpsBatches, Library, Pictures, Task};
 use crate::exifinfo::CameraInfo;
@@ -109,6 +111,10 @@ impl Library for ImmichLibrary {
 
     fn save(&mut self, store: &mut Store, now: bool) {
         let Some(server) = &mut self.server else { return self.local.save(store, now) };
+        // what changed in the notes goes to the server's write queue (saved before it is sent)
+        if server.engine.queue_from(store) > 0 {
+            server.engine.send_soon();
+        }
         // the server's notes, in the connection's folder
         if let Some(h) = self.saving.take() {
             let r = h.join().unwrap_or_else(|_| Err("the save stopped unexpectedly".into()));
@@ -229,10 +235,19 @@ impl Library for ImmichLibrary {
     }
 
     fn trash(&self, task: Task, files: Vec<String>) {
-        if self.server.is_some() {
-            return self.not_here(task);
-        }
-        self.local.trash(task, files);
+        let Some(s) = &self.server else { return self.local.trash(task, files) };
+        // to Immich's trash, where the pictures can be restored
+        let (engine, send) = (s.engine.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.trash(&files)));
+            let mut report = match r {
+                Ok(Ok(n)) => Report::done(tr!("immich-trashed", n = n)),
+                Ok(Err(e)) => Report::failed(tr!("immich-failed", error = e.to_string())),
+                Err(_) => Report::failed(tr!("fail-trash")),
+            };
+            report.task = Some(task.id);
+            send(Done::Report(report));
+        });
     }
 
     fn move_path(&self, from: &str, to: &str) -> Result<(), String> {
@@ -369,6 +384,10 @@ impl Library for ImmichLibrary {
 
     fn remote_status(&self) -> Option<Status> {
         self.server.as_ref().map(|s| s.engine.status())
+    }
+
+    fn server_changes(&mut self) -> Option<crate::immich::Changes> {
+        Some(self.server.as_ref()?.engine.take_changes()).filter(|c| !c.is_empty())
     }
 
     fn show_server(&mut self, store: &mut Store, account: Option<Account>) -> Result<(), String> {

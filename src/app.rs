@@ -2521,7 +2521,11 @@ impl App {
                     }
                 }
                 Done::Toast(m) => self.toast(m),
-                Done::ServerNotes(ch) => self.on_server_notes(*ch),
+                Done::ServerChanged => {
+                    if let Some(ch) = self.lib.server_changes() {
+                        self.on_server_notes(ch);
+                    }
+                }
                 // the status bar reads it each frame
                 Done::RemoteStatus => {}
                 Done::ThumbsForgotten(keys) => self.thumbs_forgotten(keys),

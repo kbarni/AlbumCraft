@@ -1958,21 +1958,28 @@ video-unreadable = This video can't be played.
 
 ## Immich server
 immich-title = Connect to an Immich server
-immich-intro = AlbumCraft shows the server's pictures with their ratings, favourites, captions, tags, people and albums. For now, changes made here stay on this computer.
+immich-intro = AlbumCraft shows the server's pictures with their ratings, favourites, captions, tags, people and albums. What you change here is sent back to the server, so the Immich apps show it too.
 immich-address = Server address
 immich-email = Email
 immich-password = Password
-immich-key = API key
-immich-use-key = Use an API key instead
-immich-use-password = Use email and password instead
 immich-sign-in = Sign in
 immich-signing-in = Signing in…
 immich-bad-address = This address can't be used: { $why }
 immich-unreachable = The server can't be reached: { $error }
 immich-wrong-login = The email or password is wrong.
-immich-no-password = This server signs in through OAuth only: use an API key (Immich › Account settings › API keys).
+immich-no-password = This server signs in through OAuth only, which AlbumCraft can't do yet.
 immich-too-old = Immich { $version } is not supported: update the server to the latest Immich.
 immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] Moved 1 picture to the server's trash.
+       *[other] Moved { $n } pictures to the server's trash.
+    }
+immich-waiting = { $n ->
+        [one] 1 change waiting
+       *[other] { $n } changes waiting
+    }
+immich-waiting-hint = Changes made here that the server has not received yet. They are kept on this computer and sent as soon as the server answers.
+immich-refused = The server refused a change ({ $what }): { $error }
 immich-notes-unreadable = The notes kept for this server can't be read ({ $error }); they were left as they are.
 immich-not-here = Not available for the pictures of an Immich server.
 immich-switch-first = Show this computer's folders first.

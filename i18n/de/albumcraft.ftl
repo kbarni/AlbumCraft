@@ -1952,21 +1952,28 @@ video-unreadable = Dieses Video kann nicht abgespielt werden.
 
 ## Immich server
 immich-title = Mit einem Immich-Server verbinden
-immich-intro = AlbumCraft zeigt die Bilder des Servers mit ihren Bewertungen, Favoriten, Beschriftungen, Schlagwörtern, Personen und Alben. Vorerst bleiben Änderungen, die hier gemacht werden, auf diesem Computer.
+immich-intro = AlbumCraft zeigt die Bilder des Servers mit ihren Bewertungen, Favoriten, Beschriftungen, Schlagwörtern, Personen und Alben. Was Sie hier ändern, wird an den Server zurückgeschickt, sodass die Immich-Apps es ebenfalls zeigen.
 immich-address = Serveradresse
 immich-email = E-Mail
 immich-password = Passwort
-immich-key = API-Schlüssel
-immich-use-key = Stattdessen einen API-Schlüssel verwenden
-immich-use-password = Stattdessen E-Mail und Passwort verwenden
 immich-sign-in = Anmelden
 immich-signing-in = Anmeldung…
 immich-bad-address = Diese Adresse kann nicht verwendet werden: { $why }
 immich-unreachable = Der Server ist nicht erreichbar: { $error }
 immich-wrong-login = E-Mail oder Passwort ist falsch.
-immich-no-password = Dieser Server meldet nur über OAuth an: Verwenden Sie einen API-Schlüssel (Immich › Kontoeinstellungen › API-Schlüssel).
+immich-no-password = Dieser Server meldet nur über OAuth an; das kann AlbumCraft noch nicht.
 immich-too-old = Immich { $version } wird nicht unterstützt: Aktualisieren Sie den Server auf das neueste Immich.
 immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] 1 Bild in den Papierkorb des Servers verschoben.
+       *[other] { $n } Bilder in den Papierkorb des Servers verschoben.
+    }
+immich-waiting = { $n ->
+        [one] 1 Änderung wartet
+       *[other] { $n } Änderungen warten
+    }
+immich-waiting-hint = Hier gemachte Änderungen, die der Server noch nicht erhalten hat. Sie bleiben auf diesem Computer und werden gesendet, sobald der Server antwortet.
+immich-refused = Der Server hat eine Änderung abgelehnt ({ $what }): { $error }
 immich-notes-unreadable = Die für diesen Server gespeicherten Notizen sind nicht lesbar ({ $error }); sie wurden unverändert gelassen.
 immich-not-here = Für die Bilder eines Immich-Servers nicht verfügbar.
 immich-switch-first = Zeigen Sie zuerst die Ordner dieses Computers an.

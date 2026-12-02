@@ -1952,21 +1952,28 @@ video-unreadable = Cette vidéo ne peut pas être lue.
 
 ## Immich server
 immich-title = Se connecter à un serveur Immich
-immich-intro = AlbumCraft affiche les photos du serveur avec leurs notes, favoris, légendes, étiquettes, personnes et albums. Pour l'instant, les modifications faites ici restent sur cet ordinateur.
+immich-intro = AlbumCraft affiche les photos du serveur avec leurs notes, favoris, légendes, étiquettes, personnes et albums. Ce que vous modifiez ici est renvoyé au serveur, et les applications Immich l'affichent aussi.
 immich-address = Adresse du serveur
 immich-email = E-mail
 immich-password = Mot de passe
-immich-key = Clé d'API
-immich-use-key = Utiliser plutôt une clé d'API
-immich-use-password = Utiliser plutôt l'e-mail et le mot de passe
 immich-sign-in = Se connecter
 immich-signing-in = Connexion…
 immich-bad-address = Cette adresse ne peut pas être utilisée : { $why }
 immich-unreachable = Le serveur est injoignable : { $error }
 immich-wrong-login = L'e-mail ou le mot de passe est incorrect.
-immich-no-password = Ce serveur ne se connecte que par OAuth : utilisez une clé d'API (Immich › Paramètres du compte › Clés d'API).
+immich-no-password = Ce serveur ne se connecte que par OAuth, ce qu'AlbumCraft ne sait pas encore faire.
 immich-too-old = Immich { $version } n'est pas pris en charge : mettez le serveur à jour vers la dernière version d'Immich.
 immich-failed = Immich : { $error }
+immich-trashed = { $n ->
+        [one] 1 photo mise dans la corbeille du serveur.
+       *[other] { $n } photos mises dans la corbeille du serveur.
+    }
+immich-waiting = { $n ->
+        [one] 1 modification en attente
+       *[other] { $n } modifications en attente
+    }
+immich-waiting-hint = Des modifications faites ici que le serveur n'a pas encore reçues. Elles sont gardées sur cet ordinateur et envoyées dès que le serveur répond.
+immich-refused = Le serveur a refusé une modification ({ $what }) : { $error }
 immich-notes-unreadable = Les notes gardées pour ce serveur sont illisibles ({ $error }) ; elles ont été laissées telles quelles.
 immich-not-here = Indisponible pour les photos d'un serveur Immich.
 immich-switch-first = Affichez d'abord les dossiers de cet ordinateur.

@@ -1952,21 +1952,28 @@ video-unreadable = Questo video non può essere riprodotto.
 
 ## Immich server
 immich-title = Connettersi a un server Immich
-immich-intro = AlbumCraft mostra le foto del server con valutazioni, preferiti, didascalie, tag, persone e album. Per ora le modifiche fatte qui restano su questo computer.
+immich-intro = AlbumCraft mostra le foto del server con valutazioni, preferiti, didascalie, tag, persone e album. Ciò che modifichi qui viene rimandato al server, così anche le app di Immich lo mostrano.
 immich-address = Indirizzo del server
 immich-email = E-mail
 immich-password = Password
-immich-key = Chiave API
-immich-use-key = Usa invece una chiave API
-immich-use-password = Usa invece e-mail e password
 immich-sign-in = Accedi
 immich-signing-in = Accesso in corso…
 immich-bad-address = Questo indirizzo non si può usare: { $why }
 immich-unreachable = Il server non è raggiungibile: { $error }
 immich-wrong-login = L'e-mail o la password non sono corrette.
-immich-no-password = Questo server consente l'accesso solo tramite OAuth: usa una chiave API (Immich › Impostazioni account › Chiavi API).
+immich-no-password = Questo server accede solo tramite OAuth, che AlbumCraft non supporta ancora.
 immich-too-old = Immich { $version } non è supportato: aggiorna il server all'ultima versione di Immich.
 immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] 1 foto spostata nel cestino del server.
+       *[other] { $n } foto spostate nel cestino del server.
+    }
+immich-waiting = { $n ->
+        [one] 1 modifica in attesa
+       *[other] { $n } modifiche in attesa
+    }
+immich-waiting-hint = Modifiche fatte qui che il server non ha ancora ricevuto. Restano su questo computer e vengono inviate appena il server risponde.
+immich-refused = Il server ha rifiutato una modifica ({ $what }): { $error }
 immich-notes-unreadable = Le note salvate per questo server non sono leggibili ({ $error }); sono state lasciate com'erano.
 immich-not-here = Non disponibile per le foto di un server Immich.
 immich-switch-first = Mostra prima le cartelle di questo computer.

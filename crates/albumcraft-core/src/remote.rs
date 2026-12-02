@@ -34,6 +34,8 @@ pub trait Source: Send + Sync {
     fn details(&self, key: &str) -> Option<crate::catalogue::Details>;
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo>;
     fn gps(&self, key: &str) -> Option<crate::geo::LatLon>;
+    /// Move pictures to the server's trash (blocking); how many went.
+    fn trash(&self, keys: &[String]) -> Result<usize, String>;
 }
 
 static SOURCE: RwLock<Option<Arc<dyn Source>>> = RwLock::new(None);
@@ -45,6 +47,11 @@ pub fn set(source: Option<Arc<dyn Source>>) {
 
 fn get() -> Option<Arc<dyn Source>> {
     SOURCE.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Move server pictures to their server's trash (`library::trash_files` sends them here).
+pub fn trash(keys: &[String]) -> Result<usize, String> {
+    get().ok_or_else(|| "the server is not open".to_string())?.trash(keys)
 }
 
 /// `Some(answer)` for a server key (the answer itself None when the server can't give it),

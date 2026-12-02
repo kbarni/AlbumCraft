@@ -39,7 +39,16 @@ impl App {
     pub fn picture_file_menu(&mut self, ui: &mut egui::Ui, id: usize, tray: &[usize]) {
         let Some(p) = self.photos.get(id) else { return };
         // a server's picture is no file on this computer: nothing to open, rename or move
-        if p.is_sample() || crate::remote::is_remote(&p.key) {
+        if p.is_sample() {
+            return;
+        }
+        if crate::remote::is_remote(&p.key) {
+            // Immich's trash, where they can be restored
+            ui.separator();
+            if ui.button(tr!("ctx-trash")).clicked() {
+                self.ask_trash(tray);
+                ui.close();
+            }
             return;
         }
         let key = p.key.clone();

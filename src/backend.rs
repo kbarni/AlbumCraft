@@ -173,6 +173,13 @@ pub trait Library {
         None
     }
 
+    /// What changed in the server's notes since last taken (after `Done::ServerChanged`). Taken
+    /// on the window's thread, which applies them to the `Store` before its next save: the
+    /// save compares the notes with this record to find what to send.
+    fn server_changes(&mut self) -> Option<crate::immich::Changes> {
+        None
+    }
+
     /// Show this Immich server's pictures (None: this computer's folders again). The library
     /// part of `store` (notes, albums, folders) is swapped for the one shown.
     fn show_server(&mut self, _store: &mut Store, _account: Option<crate::immich::Account>) -> Result<(), String> {

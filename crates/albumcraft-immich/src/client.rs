@@ -176,6 +176,26 @@ impl Client {
         checked(req.send(&bytes[..]))
     }
 
+    /// A call with a JSON body and any method (PUT, PATCH, DELETE).
+    fn send(&self, method: Method, path: &str, body: &serde_json::Value) -> Result<ureq::http::Response<ureq::Body>, Error> {
+        let bytes = serde_json::to_vec(body).map_err(|e| Error::Invalid(e.to_string()))?;
+        let url = self.url(path);
+        let req = match method {
+            Method::Put => self.quick.put(url),
+            Method::Patch => self.quick.patch(url),
+            Method::Post => self.quick.post(url),
+            // Immich's DELETE calls take their ids in a JSON body
+            Method::Delete => self.quick.delete(url).force_send_body(),
+        };
+        let req = self.authorize(req.header("Accept", "application/json").content_type("application/json"));
+        checked(req.send(&bytes[..]))
+    }
+
+    fn send_json<T: serde::de::DeserializeOwned>(&self, method: Method, path: &str, body: &serde_json::Value) -> Result<T, Error> {
+        let mut resp = self.send(method, path, body)?;
+        json_of(&mut resp)
+    }
+
     fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let mut resp = self.get(&self.quick, path)?;
         json_of(&mut resp)
@@ -311,6 +331,111 @@ impl Client {
         let more = a.assets.next_page.is_some_and(|v| !v.is_null());
         Ok((a.assets.items.into_iter().map(|i| i.id).collect(), more))
     }
+
+    // -------------------------------------------------------------- writing
+
+    /// Change the same fields of several pictures (`PUT /assets`): `isFavorite`, `rating`
+    /// (1–5, or null for none), `latitude` / `longitude`, `visibility`…
+    pub fn update_assets(&self, ids: &[String], fields: serde_json::Value) -> Result<(), Error> {
+        check_ids(ids)?;
+        let mut body = fields;
+        if let Some(o) = body.as_object_mut() {
+            o.insert("ids".into(), serde_json::json!(ids));
+        }
+        self.send(Method::Put, "/assets", &body).map(|_| ())
+    }
+
+    /// Change fields of one picture (`PUT /assets/{id}`): `description`, `dateTimeOriginal`…
+    pub fn update_asset(&self, id: &str, fields: serde_json::Value) -> Result<(), Error> {
+        check_id(id)?;
+        self.send(Method::Put, &format!("/assets/{id}"), &fields).map(|_| ())
+    }
+
+    /// The tags with these full names (`a/b/c`), made when missing (`PUT /tags`).
+    pub fn upsert_tags(&self, paths: &[String]) -> Result<Vec<crate::sync::Tag>, Error> {
+        self.send_json(Method::Put, "/tags", &serde_json::json!({ "tags": paths }))
+    }
+
+    /// Put these tags on these pictures (`PUT /tags/assets`).
+    pub fn tag_assets(&self, tags: &[String], ids: &[String]) -> Result<(), Error> {
+        check_ids(tags)?;
+        check_ids(ids)?;
+        self.send(Method::Put, "/tags/assets", &serde_json::json!({ "tagIds": tags, "assetIds": ids })).map(|_| ())
+    }
+
+    /// Take a tag off these pictures (`DELETE /tags/{id}/assets`).
+    pub fn untag_assets(&self, tag: &str, ids: &[String]) -> Result<(), Error> {
+        check_id(tag)?;
+        check_ids(ids)?;
+        self.send(Method::Delete, &format!("/tags/{tag}/assets"), &serde_json::json!({ "ids": ids })).map(|_| ())
+    }
+
+    /// Make an album with these pictures (`POST /albums`); returns its id.
+    pub fn create_album(&self, name: &str, ids: &[String]) -> Result<String, Error> {
+        check_ids(ids)?;
+        #[derive(Deserialize)]
+        struct Answer {
+            id: String,
+        }
+        let a: Answer = self.send_json(Method::Post, "/albums", &serde_json::json!({ "albumName": name, "assetIds": ids }))?;
+        check_id(&a.id)?;
+        Ok(a.id)
+    }
+
+    /// Add pictures to an album (pictures already in it are not an error).
+    pub fn add_to_album(&self, album: &str, ids: &[String]) -> Result<(), Error> {
+        check_id(album)?;
+        check_ids(ids)?;
+        self.send(Method::Put, &format!("/albums/{album}/assets"), &serde_json::json!({ "ids": ids })).map(|_| ())
+    }
+
+    /// Take pictures out of an album (the pictures stay in the library).
+    pub fn remove_from_album(&self, album: &str, ids: &[String]) -> Result<(), Error> {
+        check_id(album)?;
+        check_ids(ids)?;
+        self.send(Method::Delete, &format!("/albums/{album}/assets"), &serde_json::json!({ "ids": ids })).map(|_| ())
+    }
+
+    pub fn rename_album(&self, album: &str, name: &str) -> Result<(), Error> {
+        check_id(album)?;
+        self.send(Method::Patch, &format!("/albums/{album}"), &serde_json::json!({ "albumName": name })).map(|_| ())
+    }
+
+    /// Remove an album (its pictures stay in the library).
+    pub fn delete_album(&self, album: &str) -> Result<(), Error> {
+        check_id(album)?;
+        self.send(Method::Delete, &format!("/albums/{album}"), &serde_json::json!({})).map(|_| ())
+    }
+
+    /// Move pictures to Immich's trash (`DELETE /assets` without `force`): restorable there.
+    pub fn trash(&self, ids: &[String]) -> Result<(), Error> {
+        check_ids(ids)?;
+        self.send(Method::Delete, "/assets", &serde_json::json!({ "ids": ids, "force": false })).map(|_| ())
+    }
+
+    /// Take pictures back out of the trash.
+    pub fn restore(&self, ids: &[String]) -> Result<(), Error> {
+        check_ids(ids)?;
+        self.send(Method::Post, "/trash/restore/assets", &serde_json::json!({ "ids": ids })).map(|_| ())
+    }
+
+    /// Name a person (`PUT /people/{id}`).
+    pub fn rename_person(&self, person: &str, name: &str) -> Result<(), Error> {
+        check_id(person)?;
+        self.send(Method::Put, &format!("/people/{person}"), &serde_json::json!({ "name": name })).map(|_| ())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Method {
+    Put,
+    Patch,
+    Post,
+    Delete,
+}
+
+fn check_ids(ids: &[String]) -> Result<(), Error> {
+    ids.iter().try_for_each(|i| check_id(i))
 }
 
 /// A UUID as Immich writes them; anything else is refused before it goes into a URL.

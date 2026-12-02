@@ -2,16 +2,18 @@
 //!
 //! Immich is the photo server: it keeps the originals, makes thumbnails and previews and runs
 //! its own apps. This crate is the HTTP side only: checking an address, signing in, reading
-//! the sync stream, fetching thumbnails, previews and originals. It has no window code and no
-//! notes of its own; `albumcraft-core` turns what it reads into the library.
+//! the sync stream, fetching thumbnails, previews and originals, and the calls that change
+//! the account's notes (ratings, favourites, captions, dates, places, tags, albums, people's
+//! names, the trash). It has no window code and no notes of its own; `albumcraft-core` turns
+//! what it reads into the library and decides what to write.
 //!
 //! Rules kept here:
 //! - every failure is an `Error` value, never a panic: the server and the network are input;
 //! - the password is sent once to sign in and never kept; tokens and keys never appear in
 //!   `Debug` output or error texts;
-//! - nothing is written to the server's pictures in this version (download only); the only
-//!   calls that change anything on the server are signing in and out and the sync stream's
-//!   position (`ack`), which belongs to this app's own session.
+//! - pictures' files are never uploaded or replaced here: only their notes change, and a
+//!   deletion is always to Immich's trash (`force: false`);
+//! - every id put into a URL or a body is checked to be a UUID first (`check_id`).
 
 pub mod address;
 pub mod client;

@@ -1979,6 +1979,14 @@ pub struct Trashed {
 /// Move these files to the system's trash (see `move_to_trash`).
 pub fn trash_files(files: &[String], step: &dyn Fn(usize, usize) -> bool) -> Trashed {
     let mut t = Trashed { moved: 0, failed: vec![], refused: vec![], stopped: false };
+    // a server's pictures go to the server's trash, in one call
+    let (remote, files): (Vec<String>, Vec<String>) = files.iter().cloned().partition(|f| crate::remote::is_remote(f));
+    if !remote.is_empty() {
+        match crate::remote::trash(&remote) {
+            Ok(n) => t.moved += n,
+            Err(e) => t.failed.extend(remote.iter().map(|f| format!("{}: {e}", crate::files::name_of(f)))),
+        }
+    }
     for (i, f) in files.iter().enumerate() {
         if !step(i, files.len()) {
             t.stopped = true;
@@ -2154,8 +2162,8 @@ pub enum Done {
     Dropped(Vec<String>),
     /// A short progress note for the toast.
     Toast(String),
-    /// What changed in the notes of a server's pictures (`immich::Engine`).
-    ServerNotes(Box<crate::immich::Changes>),
+    /// The server's notes may have changed: the window takes them (`Library::server_changes`).
+    ServerChanged,
     /// The server connection's status changed (`Library::remote_status`).
     RemoteStatus,
     /// Files or folders moved to another disk in the background (`Library::move_across`):

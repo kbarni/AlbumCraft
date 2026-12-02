@@ -1952,21 +1952,28 @@ video-unreadable = Este vídeo não pode ser reproduzido.
 
 ## Immich server
 immich-title = Ligar a um servidor Immich
-immich-intro = O AlbumCraft mostra as fotografias do servidor com as classificações, favoritos, legendas, etiquetas, pessoas e álbuns. Por agora, as alterações feitas aqui ficam neste computador.
+immich-intro = O AlbumCraft mostra as fotos do servidor com as suas classificações, favoritos, legendas, etiquetas, pessoas e álbuns. O que alterar aqui é enviado de volta ao servidor, e as aplicações do Immich também o mostram.
 immich-address = Endereço do servidor
 immich-email = E-mail
 immich-password = Palavra-passe
-immich-key = Chave de API
-immich-use-key = Usar antes uma chave de API
-immich-use-password = Usar antes e-mail e palavra-passe
 immich-sign-in = Iniciar sessão
 immich-signing-in = A iniciar sessão…
 immich-bad-address = Este endereço não pode ser usado: { $why }
 immich-unreachable = Não é possível contactar o servidor: { $error }
 immich-wrong-login = O e-mail ou a palavra-passe estão errados.
-immich-no-password = Este servidor só permite iniciar sessão por OAuth: use uma chave de API (Immich › Definições da conta › Chaves de API).
+immich-no-password = Este servidor só inicia sessão por OAuth, o que o AlbumCraft ainda não suporta.
 immich-too-old = O Immich { $version } não é suportado: atualize o servidor para a versão mais recente do Immich.
 immich-failed = Immich: { $error }
+immich-trashed = { $n ->
+        [one] 1 foto movida para o lixo do servidor.
+       *[other] { $n } fotos movidas para o lixo do servidor.
+    }
+immich-waiting = { $n ->
+        [one] 1 alteração pendente
+       *[other] { $n } alterações pendentes
+    }
+immich-waiting-hint = Alterações feitas aqui que o servidor ainda não recebeu. Ficam guardadas neste computador e são enviadas assim que o servidor responder.
+immich-refused = O servidor recusou uma alteração ({ $what }): { $error }
 immich-notes-unreadable = As notas guardadas para este servidor não podem ser lidas ({ $error }); foram deixadas como estavam.
 immich-not-here = Não disponível para as fotografias de um servidor Immich.
 immich-switch-first = Mostre primeiro as pastas deste computador.

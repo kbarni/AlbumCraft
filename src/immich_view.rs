@@ -16,9 +16,6 @@ pub struct ImmichForm {
     pub address: String,
     pub email: String,
     pub password: String,
-    pub key: String,
-    /// Sign in with an API key rather than email and password.
-    pub with_key: bool,
     pub busy: Option<Receiver<Result<(Account, api::Auth), String>>>,
     pub error: String,
 }
@@ -47,8 +44,6 @@ impl App {
             address: a.address,
             email: a.user_email,
             password: String::new(),
-            key: String::new(),
-            with_key: false,
             busy: None,
             error: String::new(),
         })));
@@ -95,20 +90,11 @@ impl App {
                 ui.label(tr!("immich-address"));
                 ui.add(egui::TextEdit::singleline(&mut f.address).hint_text("https://photos.example.com").desired_width(f32::INFINITY));
                 ui.add_space(4.0);
-                if f.with_key {
-                    ui.label(tr!("immich-key"));
-                    ui.add(egui::TextEdit::singleline(&mut f.key).password(true).desired_width(f32::INFINITY));
-                } else {
-                    ui.label(tr!("immich-email"));
-                    ui.add(egui::TextEdit::singleline(&mut f.email).desired_width(f32::INFINITY));
-                    ui.label(tr!("immich-password"));
-                    ui.add(egui::TextEdit::singleline(&mut f.password).password(true).desired_width(f32::INFINITY));
-                }
-                let other = if f.with_key { tr!("immich-use-password") } else { tr!("immich-use-key") };
-                if ui.link(other).clicked() {
-                    f.with_key = !f.with_key;
-                    f.error.clear();
-                }
+                // a password only: Immich's sync stream refuses API keys
+                ui.label(tr!("immich-email"));
+                ui.add(egui::TextEdit::singleline(&mut f.email).desired_width(f32::INFINITY));
+                ui.label(tr!("immich-password"));
+                ui.add(egui::TextEdit::singleline(&mut f.password).password(true).desired_width(f32::INFINITY));
             });
             if !f.error.is_empty() {
                 ui.add_space(4.0);
@@ -116,16 +102,16 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let ready = !f.address.trim().is_empty() && if f.with_key { !f.key.trim().is_empty() } else { !f.email.trim().is_empty() && !f.password.is_empty() };
+                let ready = !f.address.trim().is_empty() && !f.email.trim().is_empty() && !f.password.is_empty();
                 if ui.add_enabled(ready && !busy, egui::Button::new(tr!("immich-sign-in"))).clicked() || (enter && ready && !busy) {
                     f.error.clear();
                     let (tx, rx) = std::sync::mpsc::channel();
-                    let (address, email, key, with_key) = (f.address.clone(), f.email.clone(), f.key.clone(), f.with_key);
+                    let (address, email) = (f.address.clone(), f.email.clone());
                     // the password leaves the form here and is dropped after the one call
                     let password = std::mem::take(&mut f.password);
                     let wake = ui.ctx().clone();
                     std::thread::spawn(move || {
-                        let r = std::panic::catch_unwind(|| if with_key { immich::sign_in_with_key(&address, &key) } else { immich::sign_in(&address, &email, &password) });
+                        let r = std::panic::catch_unwind(|| immich::sign_in(&address, &email, &password));
                         let r = match r {
                             Ok(r) => r.map_err(|e| explain(&e)),
                             Err(_) => Err(tr!("immich-failed", error = "unexpected")),
@@ -258,8 +244,11 @@ impl App {
             }
         } else if let Some(e) = &s.error {
             ui.label(RichText::new(tr!("immich-offline")).size(12.0).color(t().bad)).on_hover_text(e.as_str());
-        } else if s.online {
+        } else if s.online && s.waiting == 0 {
             ui.label(RichText::new(tr!("immich-up-to-date")).size(12.0).weak());
+        }
+        if s.waiting > 0 {
+            ui.label(RichText::new(tr!("immich-waiting", n = s.waiting)).size(12.0).weak()).on_hover_text(tr!("immich-waiting-hint"));
         }
         if let Some((done, total)) = s.tags {
             ui.label(RichText::new(tr!("immich-reading-tags", done = done, total = total)).size(12.0).weak());
