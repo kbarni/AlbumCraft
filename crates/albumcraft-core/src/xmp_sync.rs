@@ -31,16 +31,27 @@ pub struct Seen {
     pub sidecar: Option<Stamp>,
     /// What its XMP said (normalized).
     pub notes: XmpNotes,
+    /// A write succeeded but could not be verified. Keep this observation for comparison.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
-/// What `index` found for one picture: its stamps and its XMP's notes (None: no XMP, or none
-/// that can be read).
+/// A successful observation by the index. None means the picture has no XMP notes.
 #[derive(Clone, Debug)]
 pub struct Read {
     pub key: String,
     pub file: Stamp,
     pub sidecar: Option<Stamp>,
     pub notes: Option<XmpNotes>,
+    pub partial: bool,
+}
+
+/// The last complete and partial observations supplied by the library.
+#[derive(Default)]
+pub struct Known {
+    pub complete: HashMap<String, (Stamp, Option<Stamp>)>,
+    pub recovered: HashMap<String, Stamp>,
+    pub retry: HashSet<String>,
 }
 
 fn stamp_of(path: &Path) -> Option<Stamp> {
@@ -57,19 +68,27 @@ pub fn none_cache_path() -> Option<PathBuf> {
 
 /// Read the XMP of these pictures (key, date, size) where it may have changed since `seen`
 /// (the stamps last seen, by key), handing batches to `send` (false: stop) until `stop`.
+/// Returns the number of failed reads, or zero when cancelled.
 /// Pictures whose file and sidecar are as last seen are not read and not sent, nor are those
 /// `cache` knows had no XMP at the same date and size.
-pub fn index(files: Vec<(String, i64, u64)>, seen: HashMap<String, (Stamp, Option<Stamp>)>, cache: Option<PathBuf>, send: &dyn Fn(Vec<Read>) -> bool, stop: Arc<AtomicBool>) {
+pub fn index(files: Vec<(String, i64, u64)>, seen: Known, cache: Option<PathBuf>, send: &dyn Fn(Vec<Read>) -> bool, stop: Arc<AtomicBool>) -> usize {
     let old_none: HashMap<String, Stamp> = cache.as_deref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut none: HashMap<String, Stamp> = HashMap::new();
     // one listing per folder to find the sidecars, rather than a file test per picture
-    let mut listings: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+    let mut listings: HashMap<PathBuf, Option<HashSet<PathBuf>>> = HashMap::new();
     let mut batch = vec![];
     let mut last_send = std::time::Instant::now();
     let mut read_any = false;
+    let mut failed = 0;
+    let mut failure = |path: &Path, error: &str| {
+        failed += 1;
+        if failed <= 5 {
+            eprintln!("XMP read failed for {path:?}: {error}");
+        }
+    };
     for (key, modified, bytes) in files {
         if stop.load(Ordering::Relaxed) {
-            return;
+            return 0;
         }
         if key.starts_with(crate::imaging::SAMPLE_PREFIX) {
             continue;
@@ -77,40 +96,74 @@ pub fn index(files: Vec<(String, i64, u64)>, seen: HashMap<String, (Stamp, Optio
         let pic = Path::new(&key);
         let Some(dir) = pic.parent() else { continue };
         let names = listings.entry(dir.to_path_buf()).or_insert_with(|| {
-            std::fs::read_dir(dir)
-                .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp"))).collect())
-                .unwrap_or_default()
+            let mut names = HashSet::new();
+            for entry in std::fs::read_dir(dir).ok()? {
+                let path = entry.ok()?.path();
+                if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")) {
+                    names.insert(path);
+                }
+            }
+            Some(names)
         });
+        let Some(names) = names else {
+            failure(pic, "could not list the picture folder");
+            continue;
+        };
         let sidecar = xmp::sidecar_of(pic, &|p| names.contains(p));
-        let side_stamp = sidecar.as_deref().and_then(stamp_of);
+        let side_stamp = match sidecar.as_deref() {
+            Some(path) => {
+                let Some(stamp) = stamp_of(path) else {
+                    failure(path, "could not read the file attributes");
+                    continue;
+                };
+                Some(stamp)
+            }
+            None => None,
+        };
         let file = (modified, bytes);
-        let known = seen.get(&key);
-        if known == Some(&(file, side_stamp)) {
+        let known = seen.complete.get(&key);
+        let retry = seen.retry.contains(&key);
+        if (sidecar.is_none() && seen.recovered.get(&key) == Some(&file)) || (!retry && known == Some(&(file, side_stamp))) {
             continue;
         }
-        if known.is_none() && side_stamp.is_none() && old_none.get(&key) == Some(&file) {
+        if !retry && known.is_none() && side_stamp.is_none() && old_none.get(&key) == Some(&file) {
             none.insert(key, file);
             continue;
         }
         read_any = true;
         // a hostile file must not stop the index
-        let found = std::panic::catch_unwind(|| xmp::read_for(pic, sidecar.as_deref())).unwrap_or_default();
-        if found.notes.is_none() && side_stamp.is_none() {
+        let source = sidecar.as_deref().unwrap_or(pic);
+        let found = match std::panic::catch_unwind(|| xmp::read_for(pic, sidecar.as_deref())) {
+            Ok(Ok(found)) => found,
+            Ok(Err(error)) => {
+                failure(source, &error);
+                continue;
+            }
+            Err(_) => {
+                failure(source, "unexpected error");
+                continue;
+            }
+        };
+        if sidecar.as_deref().and_then(stamp_of) != side_stamp {
+            failure(source, "the sidecar changed while it was being read");
+            continue;
+        }
+        if !found.partial && found.notes.is_none() && side_stamp.is_none() {
             none.insert(key.clone(), file);
-            if known.is_none() {
+            if known.is_none() && !retry {
                 continue;
             }
         }
-        batch.push(Read { key, file, sidecar: side_stamp, notes: found.notes });
+        batch.push(Read { key, file, sidecar: side_stamp, notes: found.notes, partial: found.partial });
         if batch.len() >= 256 || last_send.elapsed().as_millis() > 250 {
             if !send(std::mem::take(&mut batch)) {
-                return;
+                return 0;
             }
             last_send = std::time::Instant::now();
         }
     }
     if !batch.is_empty() && !send(batch) {
-        return;
+        return 0;
     }
     if let Some(p) = cache
         && (read_any || none.len() != old_none.len())
@@ -121,6 +174,7 @@ pub fn index(files: Vec<(String, i64, u64)>, seen: HashMap<String, (Stamp, Optio
         }
         let _ = craft_atomic::atomic_write(&p, &json);
     }
+    if stop.load(Ordering::Relaxed) { 0 } else { failed }
 }
 
 /// Apply what a picture's XMP says now (`new`) to its notes, given what it said when last seen
@@ -359,21 +413,54 @@ pub fn for_copy(meta: &Meta, tag_parents: &BTreeMap<String, String>) -> XmpNotes
 /// Write the notes into a picture's XMP (`xmp::write_for`) and say what is there now, to be
 /// kept as `Store.xmp_seen` so that the next scan doesn't take AlbumCraft's own writing for a
 /// change made elsewhere.
-pub fn write(key: &str, notes: &XmpNotes, embedded_ok: bool) -> Result<(xmp::Written, Seen), String> {
+pub fn write(key: &str, notes: &XmpNotes, embedded_ok: bool) -> Result<(xmp::Written, Option<Seen>), String> {
+    write_and_verify(key, notes, embedded_ok, verify_write)
+}
+
+fn write_and_verify(
+    key: &str, notes: &XmpNotes, embedded_ok: bool,
+    verify: impl FnOnce(&Path, Option<&Path>) -> Option<Seen> + std::panic::UnwindSafe,
+) -> Result<(xmp::Written, Option<Seen>), String> {
     let pic = Path::new(key);
     if key.starts_with(crate::imaging::SAMPLE_PREFIX) {
         return Err("a sample picture has no file".into());
     }
-    let sidecar = xmp::sidecar_of(pic, &|p| p.is_file());
+    let sidecar = xmp::sidecar_of(pic, &|p| match std::fs::symlink_metadata(p) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    });
     let written = xmp::write_for(pic, sidecar.as_deref(), notes, embedded_ok)?;
-    let file = stamp_of(pic).ok_or("the picture can't be read")?;
     let side = match &written {
-        xmp::Written::Sidecar(s) => Some(s.clone()),
-        xmp::Written::Embedded => sidecar,
+        xmp::Written::Sidecar(side) => Some(side.as_path()),
+        xmp::Written::Embedded => None,
     };
-    let found = xmp::read_for(pic, side.as_deref());
-    let seen = Seen { file, sidecar: side.as_deref().and_then(stamp_of), notes: found.notes.unwrap_or_default() };
+    let seen = std::panic::catch_unwind(|| verify(pic, side)).ok().flatten();
+    // Only the readback knows the merged notes and resulting file stamps. Until a
+    // rescan verifies them, keep the old observation and the user's library notes.
     Ok((written, seen))
+}
+
+fn verify_write(pic: &Path, side: Option<&Path>) -> Option<Seen> {
+    let file = stamp_of(pic)?;
+    let sidecar = match side {
+        Some(path) => Some(stamp_of(path)?),
+        None => None,
+    };
+    let found = xmp::read_for(pic, side).ok()?;
+    if found.partial || stamp_of(pic) != Some(file) || side.and_then(stamp_of) != sidecar {
+        return None;
+    }
+    Some(Seen { file, sidecar, notes: found.notes.unwrap_or_default(), retry: false })
+}
+
+/// Record a verified write, or preserve the previous observation until a new scan.
+pub fn record_write(store: &mut crate::library::Store, key: String, seen: Option<Seen>) {
+    store.xmp_recovered.remove(&key);
+    if let Some(seen) = seen {
+        store.xmp_seen.insert(key, seen);
+    } else if let Some(previous) = store.xmp_seen.get_mut(&key) {
+        previous.retry = true;
+    }
 }
 
 #[cfg(test)]
@@ -395,6 +482,160 @@ mod tests {
         assert_eq!(m.people, s(&["Ann"]));
         // nothing new: no change
         assert!(!apply(&mut m, &x, None));
+    }
+
+    #[test]
+    fn failed_sidecar_read_preserves_notes_on_restart() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-xmp-restart-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let picture = crate::export::export_one("sample://2", &[], &dir, "picnic", &Default::default(), &Default::default(), None).unwrap();
+        let key = picture.to_str().unwrap();
+        let path = dir.join("library.json");
+        let cache = dir.join("xmp-none.json");
+        let mut store = crate::library::Store::default();
+        let notes = XmpNotes {
+            rating: Some(5),
+            caption: Some("Family picnic".into()),
+            tags: Some(vec![s(&["Summer"])]),
+            people: Some(s(&["Ann"])),
+            gps: Some([46.0, 14.0]),
+            date: Some(crate::taken::parse("1978").unwrap()),
+            ..Default::default()
+        };
+        let (xmp::Written::Sidecar(side), original) = write(key, &notes, false).unwrap() else { panic!("expected a sidecar") };
+        let original = original.unwrap();
+        let saved_packet = std::fs::read(&side).unwrap();
+        let mut meta = Meta::default();
+        assert!(apply(&mut meta, &original.notes, None));
+        store.meta.insert(key.into(), meta.clone());
+        store.xmp_seen.insert(key.into(), original.clone());
+        store.save_to(&path).unwrap();
+        let scan = || {
+            let (time, size) = stamp_of(&picture).unwrap();
+            let results = std::cell::RefCell::new(Vec::new());
+            let failed = index(
+                vec![(key.into(), time, size)],
+                Known { complete: HashMap::from([(key.into(), (original.file, original.sidecar))]), ..Default::default() },
+                Some(cache.clone()),
+                &|batch| { results.borrow_mut().extend(batch); true },
+                Arc::new(AtomicBool::new(false)),
+            );
+            (results.into_inner(), failed)
+        };
+        let reload = || match crate::library::Store::load_from(&path) {
+            crate::library::Loaded::Store(store) => *store,
+            _ => panic!("expected a saved library"),
+        };
+        let assert_preserved = || {
+            let mut store = reload();
+            let (reads, failed) = scan();
+            assert!(reads.is_empty());
+            assert_eq!(failed, 1, "failed reads must reach the aggregate diagnostic");
+            store.save_to(&path).unwrap();
+            let reopened = reload();
+            assert_eq!(reopened.meta[key], meta);
+            assert_eq!(reopened.xmp_seen[key], original);
+            let negative: HashMap<String, Stamp> = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+            assert!(!negative.contains_key(key));
+        };
+        for broken in [b"\xff\xfe".as_slice(), b"<rdf:RDF>", b"<bad></mismatched>", &saved_packet[..saved_packet.len() - 13]] {
+            std::fs::write(&side, broken).unwrap();
+            assert_preserved();
+        }
+        let oversized = std::fs::File::create(&side).unwrap();
+        oversized.set_len(xmp::MAX_PACKET as u64 + 1).unwrap();
+        drop(oversized);
+        assert_preserved();
+        std::fs::remove_file(&side).unwrap();
+        std::fs::create_dir(&side).unwrap(); // present, but not a readable sidecar
+        assert_preserved();
+        std::fs::remove_dir(&side).unwrap();
+
+        let mut removed = scan().0;
+        assert_eq!(removed.len(), 1);
+        assert!(removed.pop().unwrap().notes.is_none());
+
+        std::fs::write(&side, xmp::merge(None, &XmpNotes::default(), true).unwrap()).unwrap();
+        let empty = scan().0.pop().unwrap().notes.unwrap();
+        assert!(empty.is_empty());
+        let mut cleared = meta.clone();
+        assert!(apply(&mut cleared, &empty, Some(&original.notes)));
+        assert_eq!((cleared.rating, cleared.caption.as_str(), cleared.tags.len()), (0, "", 0));
+
+        let corrected = XmpNotes { caption: Some("Corrected caption".into()), ..notes };
+        std::fs::write(&side, xmp::merge(None, &corrected, true).unwrap()).unwrap();
+        let observed = scan().0.pop().unwrap().notes.unwrap();
+        assert_eq!(observed.caption, corrected.caption);
+        assert_eq!(observed.rating, Some(5));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn embedded_recovery_fills_gaps_without_replacing_the_observation() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-xmp-recovery-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let picture = crate::export::export_one("sample://2", &[], &dir, "recovery", &Default::default(), &Default::default(), None).unwrap();
+        let key = picture.to_str().unwrap();
+        let cache = dir.join("none.json");
+        let jpeg = std::fs::read(&picture).unwrap();
+        let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><rdf:Description xmp:Rating="3"/>"#;
+        std::fs::write(&picture, xmp::jpeg_with_xmp(&jpeg, packet).unwrap()).unwrap();
+        let (time, size) = stamp_of(&picture).unwrap();
+        let scan = |known| {
+            let reads = std::cell::RefCell::new(Vec::new());
+            let failed = index(vec![(key.into(), time, size)], known, Some(cache.clone()),
+                &|batch| { reads.borrow_mut().extend(batch); true }, Arc::new(AtomicBool::new(false)));
+            assert_eq!(failed, 0, "the usable packet was recovered");
+            reads.into_inner()
+        };
+        let observed = scan(Known::default()).pop().unwrap();
+        assert!(observed.partial);
+        let recovered = observed.notes.unwrap();
+        assert_eq!(recovered.rating, Some(3));
+        let mut fresh = Meta::default();
+        apply(&mut fresh, &recovered, None);
+        assert_eq!(fresh.rating, 3);
+
+        let previous = XmpNotes { rating: Some(5), caption: Some("Kept".into()), tags: Some(vec![s(&["Family"])]), ..Default::default() };
+        let mut existing = Meta::default();
+        apply(&mut existing, &previous, None);
+        let before = existing.clone();
+        let known = Known { complete: [(key.into(), ((0, 0), None))].into(), ..Default::default() };
+        let read = scan(known).pop().unwrap();
+        apply(&mut existing, &read.notes.unwrap(), (!read.partial).then_some(&previous));
+        assert_eq!(existing, before);
+        assert!(scan(Known { recovered: [(key.into(), (time, size))].into(), ..Default::default() }).is_empty());
+        let absent: HashMap<String, Stamp> = serde_json::from_slice(&std::fs::read(cache).unwrap()).unwrap();
+        assert!(!absent.contains_key(key));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn committed_write_survives_failed_readback() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-xmp-unverified-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let picture = crate::export::export_one("sample://2", &[], &dir, "write", &Default::default(), &Default::default(), None).unwrap();
+        let key = picture.to_str().unwrap();
+        let (_, before) = write(key, &XmpNotes { rating: Some(5), ..Default::default() }, false).unwrap();
+        let mut store = crate::library::Store::default();
+        record_write(&mut store, key.into(), before.clone());
+        let intended = XmpNotes { rating: Some(3), ..Default::default() };
+        let (xmp::Written::Sidecar(side), observation) = write_and_verify(key, &intended, false, |_, _| None).unwrap() else { panic!("expected a committed sidecar") };
+        assert!(observation.is_none());
+        record_write(&mut store, key.into(), observation);
+        let previous = store.xmp_seen.get(key).unwrap();
+        assert!(previous.retry);
+        assert_eq!(Seen { retry: false, ..previous.clone() }, before.unwrap());
+        assert_eq!(xmp::read_for(&picture, Some(&side)).unwrap().notes.unwrap().rating, Some(3));
+        // Retry even if the filesystem's coarse stamps cannot distinguish the two writes.
+        let (m, bytes) = stamp_of(&picture).unwrap();
+        let stamps = ((m, bytes), stamp_of(&side));
+        let known = Known { complete: [(key.into(), stamps)].into(), retry: [key.into()].into(), ..Default::default() };
+        let reads = std::cell::RefCell::new(Vec::new());
+        assert_eq!(index(vec![(key.into(), m, bytes)], known, None,
+            &|batch| { reads.borrow_mut().extend(batch); true }, Arc::new(AtomicBool::new(false))), 0);
+        assert_eq!(reads.into_inner().pop().unwrap().notes.unwrap().rating, Some(3));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -500,7 +741,7 @@ mod tests {
         let cache = dir.join("none.json");
         let run = |seen: HashMap<String, (Stamp, Option<Stamp>)>| {
             let got = std::sync::Mutex::new(vec![]);
-            index(vec![(key.clone(), m, b)], seen, Some(cache.clone()), &|b| { got.lock().unwrap().extend(b); true }, Arc::new(AtomicBool::new(false)));
+            index(vec![(key.clone(), m, b)], Known { complete: seen, ..Default::default() }, Some(cache.clone()), &|b| { got.lock().unwrap().extend(b); true }, Arc::new(AtomicBool::new(false)));
             got.into_inner().unwrap()
         };
         let got = run(HashMap::new());

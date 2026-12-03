@@ -2053,6 +2053,8 @@ xmp-read = { $n ->
         [one] Notas de uma foto trazidas do seu XMP
        *[other] Notas de { $n } fotos trazidas do seu XMP
     }
+xmp-read-failures = Não foi possível ler o XMP de { $n } imagens. As notas da biblioteca foram preservadas.
+xmp-write-unverified = O XMP foi gravado para { $n } imagens, mas não foi possível verificar as alterações. Faça uma nova verificação para conferir o XMP salvo.
 xmp-task = { $n ->
         [one] A escrever o XMP de uma foto
        *[other] A escrever o XMP de { $n } fotos

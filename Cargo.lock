@@ -225,6 +225,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "miniz_oxide 0.9.1",
+ "quick-xml 0.42.0",
  "rayon",
  "same-file",
  "serde",

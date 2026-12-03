@@ -370,7 +370,7 @@ impl Library for ImmichLibrary {
         self.local.propose_tags(pack, asked, examples, targets);
     }
 
-    fn index_xmp(&self, files: Vec<FileStamp>, seen: std::collections::HashMap<String, (crate::xmp_sync::Stamp, Option<crate::xmp_sync::Stamp>)>, stop: Arc<AtomicBool>) {
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: crate::xmp_sync::Known, stop: Arc<AtomicBool>) {
         // a server's pictures have no sidecar files on this computer
         let files: Vec<FileStamp> = files.into_iter().filter(|f| !is_remote(&f.0)).collect();
         self.local.index_xmp(files, seen, stop);

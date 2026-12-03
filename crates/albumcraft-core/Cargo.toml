@@ -36,6 +36,7 @@ craft-heif.workspace = true
 craft-image-codecs = { workspace = true, optional = true }
 craft-metadata.workspace = true
 craft-tiff.workspace = true
+quick-xml.workspace = true
 dirs.workspace = true
 epaint_default_fonts.workspace = true
 getrandom = "0.4"

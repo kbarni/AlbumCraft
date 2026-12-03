@@ -2059,6 +2059,8 @@ xmp-read = { $n ->
         [one] Notes of one picture brought in from its XMP
        *[other] Notes of { $n } pictures brought in from their XMP
     }
+xmp-read-failures = XMP could not be read for { $n } pictures. Existing library notes were preserved.
+xmp-write-unverified = XMP was written for { $n } pictures whose changes could not be verified. Scan again to check the saved XMP.
 xmp-task = { $n ->
         [one] Writing the XMP of one picture
        *[other] Writing the XMP of { $n } pictures
