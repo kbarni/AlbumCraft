@@ -1533,6 +1533,8 @@ movie-ready =
     Le film est prêt :
     { $path }
 movie-stopped = Le film n'a pas été créé : arrêt demandé.
+movie-symlink = La destination { $path } est un lien symbolique. Choisissez un autre fichier.
+movie-adjusted-exists = Avec .mp4, le fichier { $path } existe déjà. Sélectionnez ce fichier .mp4 pour confirmer son remplacement, ou choisissez un autre nom.
 movie-failed = Impossible de créer le film : { $error }
 collage-saved-many =
     { $n } images enregistrées, la première est :
@@ -2051,6 +2053,8 @@ xmp-read = { $n ->
         [one] Notes d'une photo reprises de son XMP
        *[other] Notes de { $n } photos reprises de leur XMP
     }
+xmp-read-failures = Impossible de lire le XMP de { $n } images. Les notes de la bibliothèque ont été conservées.
+xmp-write-unverified = Le XMP de { $n } images a été écrit, mais les modifications n’ont pas pu être vérifiées. Relancez l’analyse pour vérifier le XMP enregistré.
 xmp-task = { $n ->
         [one] Écriture du XMP d'une photo
        *[other] Écriture du XMP de { $n } photos

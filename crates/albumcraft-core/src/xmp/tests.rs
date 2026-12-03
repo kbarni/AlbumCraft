@@ -243,12 +243,41 @@ fn after_sos(j: &[u8]) -> &[u8] {
 }
 
 #[test]
+fn iptc_is_read_even_when_embedded_xmp_is_corrupt() {
+    // A Photoshop APP13 resource containing the legacy IPTC caption and keyword.
+    let mut iim = Vec::new();
+    for (field, text) in [(120, b"Old caption".as_slice()), (25, b"Archive".as_slice())] {
+        iim.extend_from_slice(&[0x1c, 2, field, 0, text.len() as u8]);
+        iim.extend_from_slice(text);
+    }
+    let mut app13 = b"Photoshop 3.0\0\x38BIM\x04\x04\0\0".to_vec();
+    app13.extend_from_slice(&(iim.len() as u32).to_be_bytes());
+    app13.extend_from_slice(&iim);
+    if iim.len() % 2 != 0 {
+        app13.push(0);
+    }
+    let mut jpeg = jpeg_with_packet("<rdf:RDF><not-closed></rdf:RDF>");
+    let mut segment = vec![0xff, 0xed];
+    segment.extend_from_slice(&((app13.len() + 2) as u16).to_be_bytes());
+    segment.extend_from_slice(&app13);
+    jpeg.splice(2..2, segment);
+    let path = std::env::temp_dir().join(format!("albumcraft-iptc-recovery-{}.jpg", std::process::id()));
+    std::fs::write(&path, jpeg).unwrap();
+    let found = read_for(&path, None).unwrap();
+    assert!(found.partial);
+    let notes = found.notes.unwrap();
+    assert_eq!(notes.caption.as_deref(), Some("Old caption"));
+    assert_eq!(notes.tags, Some(vec![vec!["Archive".into()]]));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn jpeg_packet_replaced_and_picture_data_kept() {
     let dir = tempdir("jpeg");
     let pic = dir.join("a.jpg");
     let file = jpeg_with_packet(ATTRS);
     std::fs::write(&pic, &file).unwrap();
-    let found = read_for(&pic, None);
+    let found = read_for(&pic, None).unwrap();
     assert!(found.embedded);
     assert_eq!(found.notes.unwrap().rating, Some(4));
 
@@ -256,7 +285,7 @@ fn jpeg_packet_replaced_and_picture_data_kept() {
     assert_eq!(w, Written::Embedded);
     let new = std::fs::read(&pic).unwrap();
     assert_eq!(after_sos(&new), after_sos(&file));
-    let back = read_for(&pic, None).notes.unwrap();
+    let back = read_for(&pic, None).unwrap().notes.unwrap();
     assert_eq!(back.rating, Some(1));
     assert_eq!(back.caption.as_deref(), Some("The bridge & the river"));
     assert!(image::load_from_memory(&new).is_ok());
@@ -275,10 +304,10 @@ fn sidecar_when_embedding_is_off_or_impossible() {
     assert_eq!(std::fs::read(&pic).unwrap(), file, "the picture is untouched");
     // the sidecar now wins
     let s = sidecar_of(&pic, &|p| p.exists()).unwrap();
-    assert_eq!(read_for(&pic, Some(&s)).notes.unwrap().rating, Some(5));
+    assert_eq!(read_for(&pic, Some(&s)).unwrap().notes.unwrap().rating, Some(5));
     // and is merged into the next time
     write_for(&pic, Some(&s), &XmpNotes { caption: Some("x".into()), ..Default::default() }, true).unwrap();
-    let back = read_for(&pic, Some(&s)).notes.unwrap();
+    let back = read_for(&pic, Some(&s)).unwrap().notes.unwrap();
     assert_eq!((back.rating, back.caption.as_deref()), (Some(5), Some("x")));
 
     // a picture without XMP inside gets a sidecar too
@@ -324,9 +353,9 @@ fn png_packet_read_and_replaced() {
     let dir = tempdir("png");
     let pic = dir.join("e.png");
     std::fs::write(&pic, &file).unwrap();
-    assert_eq!(read_for(&pic, None).notes.unwrap().rating, Some(4));
+    assert_eq!(read_for(&pic, None).unwrap().notes.unwrap().rating, Some(4));
     assert_eq!(write_for(&pic, None, &XmpNotes { rating: Some(2), ..Default::default() }, true).unwrap(), Written::Embedded);
-    assert_eq!(read_for(&pic, None).notes.unwrap().rating, Some(2));
+    assert_eq!(read_for(&pic, None).unwrap().notes.unwrap().rating, Some(2));
     let decoded = image::open(&pic).unwrap().to_rgb8();
     assert_eq!(decoded, img);
 }
@@ -388,10 +417,10 @@ fn the_files_own_date_is_not_a_date_set() {
     // a sidecar repeating the camera's date (as raw developers write it): none set
     let same = merge(None, &XmpNotes { date: Some(camera), rating: Some(1), ..Default::default() }, true).unwrap();
     std::fs::write(&side, same).unwrap();
-    assert_eq!(read_for(&pic, Some(&side)).notes.unwrap().date, None);
+    assert_eq!(read_for(&pic, Some(&side)).unwrap().notes.unwrap().date, None);
     // another date: set
     let other = merge(None, &XmpNotes { date: Some(crate::taken::parse("1950").unwrap()), ..Default::default() }, true).unwrap();
     std::fs::write(&side, other).unwrap();
-    assert_eq!(read_for(&pic, Some(&side)).notes.unwrap().date.map(|d| d.to_iso()).as_deref(), Some("1950"));
+    assert_eq!(read_for(&pic, Some(&side)).unwrap().notes.unwrap().date.map(|d| d.to_iso()).as_deref(), Some("1950"));
     let _ = std::fs::remove_dir_all(&dir);
 }

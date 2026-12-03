@@ -2567,10 +2567,16 @@ impl App {
 
     /// Make the movie into `out`, the file picked (`make_movie`).
     pub(crate) fn make_movie_to(&mut self, ids: Vec<usize>, size: (u32, u32), out: PathBuf) {
-        let out = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) { out } else { out.with_extension("mp4") };
+        let destination = match crate::movie::Destination::from_save_dialog(out) {
+            Ok(destination) => destination,
+            Err(e) => {
+                self.error(crate::i18n::tr!("movie-failed", error = e.to_string()));
+                return;
+            }
+        };
         let pictures: Vec<(String, Vec<EditOp>)> = ids.iter().filter_map(|&id| Some((self.photos.get(id)?.key.clone(), self.edits(id)))).collect();
         let task = self.start_task(crate::i18n::tr!("task-movie"));
-        self.lib.make_movie(task, pictures, out, size, self.store.slideshow.clone());
+        self.lib.make_movie(task, pictures, destination, size, self.store.slideshow.clone());
     }
 
     // ----------------------------------------------------------------- frame
@@ -2784,7 +2790,7 @@ impl App {
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
                 Done::Xmp(batch) => self.on_xmp(batch),
                 Done::XmpWritten(key, seen) => {
-                    self.store.xmp_seen.insert(key, seen);
+                    crate::xmp_sync::record_write(&mut self.store, key, seen);
                     self.dirty = true;
                 }
                 Done::Analysis(progress) => self.analysis = progress,

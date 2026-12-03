@@ -1538,6 +1538,8 @@ movie-ready =
     The movie is ready:
     { $path }
 movie-stopped = The movie was not made: stopped.
+movie-symlink = The movie destination { $path } is a symbolic link. Choose a different file.
+movie-adjusted-exists = Adding .mp4 gives { $path }, which already exists. Choose the exact .mp4 file to confirm replacement, or choose another name.
 movie-failed = Could not make the movie: { $error }
 collage-saved-many =
     Saved { $n } pictures, the first one is:
@@ -2057,6 +2059,8 @@ xmp-read = { $n ->
         [one] Notes of one picture brought in from its XMP
        *[other] Notes of { $n } pictures brought in from their XMP
     }
+xmp-read-failures = XMP could not be read for { $n } pictures. Existing library notes were preserved.
+xmp-write-unverified = XMP was written for { $n } pictures whose changes could not be verified. Scan again to check the saved XMP.
 xmp-task = { $n ->
         [one] Writing the XMP of one picture
        *[other] Writing the XMP of { $n } pictures

@@ -16,6 +16,7 @@
 use crate::library::Flag;
 use albumcraft_edit::imaging::EditOp;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const NS_X: &str = "adobe:ns:meta/";
@@ -574,33 +575,120 @@ pub struct Found {
     pub notes: Option<XmpNotes>,
     /// The picture has an embedded packet.
     pub embedded: bool,
+    /// The read can supply notes, but cannot establish that missing fields were removed.
+    pub partial: bool,
 }
 
-/// Read a picture's XMP: the sidecar when there is one (it holds the newer notes in the
-/// programs that write sidecars), else the packet inside the file, with what the file's IPTC
-/// says (caption, keywords) where the packet says nothing.
-pub fn read_for(picture: &Path, sidecar: Option<&Path>) -> Found {
-    let sidecar = sidecar.map(Path::to_path_buf);
-    let side_notes = sidecar.as_deref().and_then(|s| {
-        let meta = std::fs::metadata(s).ok()?;
-        if meta.len() as usize > MAX_PACKET {
+/// Read a regular sidecar up to the packet limit, including if it grows while being read.
+fn read_sidecar(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("the XMP sidecar is not a regular file".into());
+    }
+    if meta.len() > MAX_PACKET as u64 {
+        return Err("the XMP file is too large".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PACKET as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_PACKET {
+        return Err("the XMP file is too large".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "the XMP file isn't text".into())
+}
+
+/// The shared metadata parser recovers unclosed elements. Synchronization needs a complete
+/// document before interpreting missing properties as removals.
+fn validate_packet(packet: &str) -> Result<&str, String> {
+    use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult::{Bound, Unknown};
+    let packet = packet.strip_prefix('\u{feff}').unwrap_or(packet).trim_end_matches(['\0', ' ', '\n', '\r', '\t']);
+    let invalid = || "the XMP packet is incomplete or malformed".to_string();
+    if packet.len() > MAX_PACKET {
+        return Err("the XMP file is too large".into());
+    }
+    let mut xml = quick_xml::NsReader::from_str(packet);
+    let mut depth = 0usize;
+    let mut root = false;
+    loop {
+        let (ns, event) = xml.read_resolved_event().map_err(|_| invalid())?;
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                if matches!(ns, Unknown(_)) {
+                    return Err(invalid());
+                }
+                if depth == 0 {
+                    let is_xmp = match (ns, tag.local_name().as_ref()) {
+                        (Bound(ns), "xmpmeta" | "xapmeta") => ns.as_ref() == NS_X,
+                        (Bound(ns), "RDF") => ns.as_ref() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+                        _ => false,
+                    };
+                    if root || !is_xmp {
+                        return Err(invalid());
+                    }
+                    root = true;
+                }
+                for attribute in tag.attributes() {
+                    let attribute = attribute.map_err(|_| invalid())?;
+                    attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|_| invalid())?;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) => depth = depth.checked_sub(1).ok_or_else(invalid)?,
+            Event::Text(text) if depth == 0 && !text.as_ref().bytes().all(|c| c.is_ascii_whitespace()) => return Err(invalid()),
+            Event::DocType(_) => return Err(invalid()),
+            Event::CData(_) if depth == 0 => return Err(invalid()),
+            Event::GeneralRef(entity) => {
+                if depth == 0 || (!matches!(entity.as_ref(), "amp" | "lt" | "gt" | "quot" | "apos")
+                    && entity.resolve_char_ref().map_err(|_| invalid())?.is_none())
+                {
+                    return Err(invalid());
+                }
+            }
+            Event::Eof if depth == 0 && root => break,
+            Event::Eof => return Err(invalid()),
+            _ => {}
+        }
+    }
+    Ok(packet)
+}
+
+fn sync_packet(packet: &str) -> Result<XmpNotes, String> {
+    let packet = validate_packet(packet)?;
+    let data = craft_metadata::parse_xmp_with(packet, NAMESPACES).map_err(|e| e.to_string())?;
+    if data.properties_truncated {
+        return Err("the XMP packet has too many properties".into());
+    }
+    Ok(notes_of(&data))
+}
+
+/// Read the authoritative XMP. A present but unreadable sidecar prevents an embedded fallback.
+/// Only a successful read can report that no notes are present.
+pub fn read_for(picture: &Path, sidecar: Option<&Path>) -> Result<Found, String> {
+    if let Some(path) = sidecar {
+        let mut notes = sync_packet(&read_sidecar(path)?)?;
+        if notes.date.is_some() {
+            let blocks = crate::filemeta::try_blocks(picture).ok_or("the picture could not be read")?;
+            let file = blocks.exif.as_deref().and_then(|e| craft_metadata::try_read_exif(e).ok()).and_then(|m| m.capture_time);
+            drop_file_date(&mut notes, file);
+        }
+        return Ok(Found { sidecar: Some(path.to_path_buf()), notes: Some(notes), embedded: false, partial: false });
+    }
+    let blocks = crate::filemeta::try_blocks(picture).ok_or("the picture could not be read")?;
+    let mut partial = blocks.chunk_walk_incomplete || blocks.xmp_extended_error.is_some();
+    let embedded = blocks.xmp.is_some();
+    // Recover the standard packet as before. XML validation only classifies whether
+    // missing properties can be trusted, so it never blocks recovery or IPTC fallback.
+    let mut notes = blocks.xmp.as_deref().and_then(|packet| {
+        let packet = packet.trim_end_matches(['\0', ' ', '\n', '\r', '\t']);
+        if packet.len() > MAX_PACKET {
+            partial = true;
             return None;
         }
-        let bytes = std::fs::read(s).ok()?;
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        parse(std::str::from_utf8(bytes).ok()?.trim_end_matches(['\0', ' ', '\n', '\r', '\t']))
+        let parsed = craft_metadata::parse_xmp_with(packet, NAMESPACES).ok();
+        partial |= validate_packet(packet).is_err() || parsed.as_ref().is_none_or(|p| p.properties_truncated);
+        parsed.as_ref().map(notes_of)
     });
-    if let Some(mut n) = side_notes {
-        if n.date.is_some() {
-            let file = crate::filemeta::exif(picture).and_then(|m| m.capture_time);
-            drop_file_date(&mut n, file);
-        }
-        return Found { sidecar, notes: Some(n), embedded: false };
-    }
-    let blocks = crate::filemeta::blocks(picture);
-    let emb = embedded_of(&blocks);
-    let embedded = emb.packet.is_some();
-    let mut notes = emb.packet.as_deref().and_then(parse);
     if let Some(iptc) = blocks.iptc.as_deref() {
         let m = craft_metadata::parse_iptc(iptc);
         let n = notes.get_or_insert_with(XmpNotes::default);
@@ -620,7 +708,10 @@ pub fn read_for(picture: &Path, sidecar: Option<&Path>) -> Found {
             notes = None;
         }
     }
-    Found { sidecar, notes, embedded }
+    if partial && notes.as_ref().is_none_or(XmpNotes::is_empty) {
+        return Err("the picture metadata is incomplete and no notes could be recovered".into());
+    }
+    Ok(Found { sidecar: None, notes, embedded, partial })
 }
 
 /// Leave out the XMP's date when it is the file's own (`file`, from its EXIF): programs copy
@@ -649,11 +740,8 @@ pub enum Written {
 /// replaced (Err).
 pub fn write_for(picture: &Path, sidecar: Option<&Path>, notes: &XmpNotes, embedded_ok: bool) -> Result<Written, String> {
     if let Some(side) = sidecar {
-        let old = std::fs::read(side).map_err(|e| e.to_string())?;
-        if old.len() > MAX_PACKET {
-            return Err("the XMP file is too large".into());
-        }
-        let old = String::from_utf8(old).map_err(|_| "the XMP file isn't text")?;
+        let old = read_sidecar(side)?;
+        sync_packet(&old)?;
         let text = merge(Some(&old), notes, true)?;
         write_atomic(side, text.as_bytes())?;
         return Ok(Written::Sidecar(side.to_path_buf()));

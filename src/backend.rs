@@ -15,7 +15,6 @@ use crate::imaging::{self, EditOp};
 use crate::library::{self, Done, IniFolder, Job, Loaded, Pool, Report, Store, Wake};
 use crate::slides::SlideSettings;
 use crate::xmp_sync;
-use std::collections::HashMap;
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -81,7 +80,7 @@ pub trait Library {
     fn index_gps(&self, files: Vec<FileStamp>, stop: Arc<AtomicBool>) -> GpsBatches;
     /// Read the XMP of these pictures where it may have changed since `seen` (stamps by key),
     /// in the background until `stop`; batches arrive as `Done::Xmp`.
-    fn index_xmp(&self, files: Vec<FileStamp>, seen: HashMap<String, (xmp_sync::Stamp, Option<xmp_sync::Stamp>)>, stop: Arc<AtomicBool>);
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: xmp_sync::Known, stop: Arc<AtomicBool>);
     /// Write these notes into the pictures' XMP (`xmp_sync::write`), as a task; each picture
     /// written arrives as `Done::XmpWritten`, the end as `Done::Report`.
     fn write_xmp(&self, task: Task, jobs: Vec<(String, crate::xmp::XmpNotes)>, embedded_ok: bool);
@@ -119,7 +118,7 @@ pub trait Library {
     /// Make a web gallery in a new folder inside `parent`.
     fn make_gallery(&self, task: Task, items: Vec<crate::gallery::Item>, parent: PathBuf, opts: crate::gallery::Options);
     /// Make a movie file.
-    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, out: PathBuf, size: (u32, u32), settings: SlideSettings);
+    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, destination: crate::movie::Destination, size: (u32, u32), settings: SlideSettings);
     /// Save a collage or contact sheet (a PDF, or pictures `px_long` pixels on their longest
     /// side).
     fn make_collage(&self, task: Task, job: crate::collage::Job, out: PathBuf, px_long: u32);
@@ -435,13 +434,16 @@ impl Library for LocalLibrary {
         rx
     }
 
-    fn index_xmp(&self, files: Vec<FileStamp>, seen: HashMap<String, (xmp_sync::Stamp, Option<xmp_sync::Stamp>)>, stop: Arc<AtomicBool>) {
+    fn index_xmp(&self, files: Vec<FileStamp>, seen: xmp_sync::Known, stop: Arc<AtomicBool>) {
         let send = self.sender();
         std::thread::spawn(move || {
-            xmp_sync::index(files, seen, xmp_sync::none_cache_path(), &|batch| {
+            let failed = xmp_sync::index(files, seen, xmp_sync::none_cache_path(), &|batch| {
                 send(Done::Xmp(batch));
-                true
-            }, stop);
+                !stop.load(std::sync::atomic::Ordering::Relaxed)
+            }, stop.clone());
+            if failed > 0 && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                send(Done::Toast(tr!("xmp-read-failures", n = failed)));
+            }
         });
     }
 
@@ -449,6 +451,7 @@ impl Library for LocalLibrary {
         let send = self.sender();
         self.run_task(task, tr!("fail-xmp"), move |step| {
             let (mut sidecars, mut inside) = (0, 0);
+            let mut unverified = 0;
             let mut failed: Vec<String> = vec![];
             let mut stopped = false;
             for (i, (key, notes)) in jobs.iter().enumerate() {
@@ -464,6 +467,7 @@ impl Library for LocalLibrary {
                         } else {
                             sidecars += 1;
                         }
+                        unverified += usize::from(seen.is_none());
                         send(Done::XmpWritten(key.clone(), seen));
                     }
                     Err(e) => failed.push(format!("{name}: {e}")),
@@ -473,6 +477,9 @@ impl Library for LocalLibrary {
             let mut msg = tr!("xmp-result", ok = ok, total = jobs.len(), sidecars = sidecars, inside = inside);
             if stopped {
                 msg.push_str(&format!("\n{}", tr!("xmp-stopped")));
+            }
+            if unverified > 0 {
+                msg.push_str(&format!("\n{}", tr!("xmp-write-unverified", n = unverified)));
             }
             if !failed.is_empty() {
                 msg.push_str(&format!("\n\n{}", tr!("xmp-failed-list")));
@@ -639,10 +646,11 @@ impl Library for LocalLibrary {
         });
     }
 
-    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, out: PathBuf, size: (u32, u32), settings: SlideSettings) {
+    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, destination: crate::movie::Destination, size: (u32, u32), settings: SlideSettings) {
         self.run_task(task, tr!("fail-movie"), move |step| {
             let progress = |f: f32| step((f * 1000.0) as usize, 1000);
-            match crate::movie::make(&out, &pictures, size, &settings, &progress) {
+            let out = destination.path().to_path_buf();
+            match destination.export(&pictures, size, &settings, &progress) {
                 Ok(()) => Report::done(tr!("movie-ready", path = out.display().to_string())).showing(out),
                 Err(e) if e == library::STOPPED => Report::done(tr!("movie-stopped")),
                 Err(e) => Report::failed(tr!("movie-failed", error = e.to_string())),

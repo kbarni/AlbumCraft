@@ -24,7 +24,20 @@ const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// The metadata blocks of a picture file.
 pub fn blocks(path: &Path) -> Embedded {
-    head(path).map(|h| if craft_heif::items::is_heif(&h) { crate::heif::embedded(&h, path) } else { embedded_of(&h, path) }).unwrap_or_default()
+    try_blocks(path).unwrap_or_default()
+}
+
+/// Keep a failed picture read distinguishable from a file without metadata.
+pub(crate) fn try_blocks(path: &Path) -> Option<Embedded> {
+    let head = head(path)?;
+    if craft_heif::items::is_heif(&head) {
+        return Some(crate::heif::embedded(&head, path));
+    }
+    let mut embedded = embedded_of(&head, path);
+    if head.starts_with(&[0xff, 0xd8]) && !(head.ends_with(&[0xff, 0xda]) || head.ends_with(&[0xff, 0xd9])) {
+        embedded.chunk_walk_incomplete = true;
+    }
+    Some(embedded)
 }
 
 /// Everything `craft-metadata` reads from a picture file: EXIF, then IPTC filling gaps, then
