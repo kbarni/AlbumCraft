@@ -426,9 +426,8 @@ impl App {
                     let info = self.selection_info();
                     ui.label(RichText::new(info).size(12.0));
                     ui.separator();
-                    let total_bytes: u64 = self.photos.iter().map(|p| p.bytes).sum();
                     ui.label(
-                        RichText::new(tr!("status-library", folders = self.folders.len(), pictures = self.photos.len(), size = fmt_bytes(total_bytes)))
+                        RichText::new(tr!("status-library", folders = self.folders.len(), pictures = self.photos.len(), size = fmt_bytes(self.library_bytes)))
                         .size(12.0)
                         .weak(),
                     );
