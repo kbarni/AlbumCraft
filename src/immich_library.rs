@@ -317,8 +317,8 @@ impl Library for ImmichLibrary {
         self.local.make_gallery(task, items, parent, opts);
     }
 
-    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, out: PathBuf, size: (u32, u32), settings: SlideSettings) {
-        self.local.make_movie(task, pictures, out, size, settings);
+    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, destination: crate::movie::Destination, size: (u32, u32), settings: SlideSettings) {
+        self.local.make_movie(task, pictures, destination, size, settings);
     }
 
     fn make_collage(&self, task: Task, job: crate::collage::Job, out: PathBuf, px_long: u32) {

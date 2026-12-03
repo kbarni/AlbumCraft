@@ -1533,6 +1533,8 @@ movie-ready =
     La película está lista:
     { $path }
 movie-stopped = No se creó la película: se pidió detenerla.
+movie-symlink = El destino { $path } es un enlace simbólico. Elija otro archivo.
+movie-adjusted-exists = Al añadir .mp4 se obtiene { $path }, que ya existe. Elija ese archivo .mp4 para confirmar su reemplazo o elija otro nombre.
 movie-failed = No se puede crear la película: { $error }
 collage-saved-many =
     { $n } imágenes guardadas, la primera es:

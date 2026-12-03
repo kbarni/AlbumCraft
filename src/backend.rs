@@ -119,7 +119,7 @@ pub trait Library {
     /// Make a web gallery in a new folder inside `parent`.
     fn make_gallery(&self, task: Task, items: Vec<crate::gallery::Item>, parent: PathBuf, opts: crate::gallery::Options);
     /// Make a movie file.
-    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, out: PathBuf, size: (u32, u32), settings: SlideSettings);
+    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, destination: crate::movie::Destination, size: (u32, u32), settings: SlideSettings);
     /// Save a collage or contact sheet (a PDF, or pictures `px_long` pixels on their longest
     /// side).
     fn make_collage(&self, task: Task, job: crate::collage::Job, out: PathBuf, px_long: u32);
@@ -639,10 +639,11 @@ impl Library for LocalLibrary {
         });
     }
 
-    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, out: PathBuf, size: (u32, u32), settings: SlideSettings) {
+    fn make_movie(&self, task: Task, pictures: Vec<(String, Vec<EditOp>)>, destination: crate::movie::Destination, size: (u32, u32), settings: SlideSettings) {
         self.run_task(task, tr!("fail-movie"), move |step| {
             let progress = |f: f32| step((f * 1000.0) as usize, 1000);
-            match crate::movie::make(&out, &pictures, size, &settings, &progress) {
+            let out = destination.path().to_path_buf();
+            match destination.export(&pictures, size, &settings, &progress) {
                 Ok(()) => Report::done(tr!("movie-ready", path = out.display().to_string())).showing(out),
                 Err(e) if e == library::STOPPED => Report::done(tr!("movie-stopped")),
                 Err(e) => Report::failed(tr!("movie-failed", error = e.to_string())),
