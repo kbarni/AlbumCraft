@@ -648,12 +648,16 @@ pub struct IniFolder {
 }
 
 /// A box (left / top / right / bottom as fractions) written in the stored picture, in the
-/// picture as shown, for an EXIF orientation (3, 6, 8; others are left as they are).
+/// picture as shown, for any of the eight EXIF orientations.
 pub fn upright_box(r: [f32; 4], orientation: u8) -> [f32; 4] {
     let [l, t, rr, b] = r;
     match orientation {
+        2 => [1.0 - rr, t, 1.0 - l, b],
         3 => [1.0 - rr, 1.0 - b, 1.0 - l, 1.0 - t],
+        4 => [l, 1.0 - b, rr, 1.0 - t],
+        5 => [t, l, b, rr],
         6 => [1.0 - b, l, 1.0 - t, rr],
+        7 => [1.0 - b, 1.0 - rr, 1.0 - t, 1.0 - l],
         8 => [t, 1.0 - rr, b, 1.0 - l],
         _ => r,
     }
@@ -1854,6 +1858,31 @@ mod store_tests {
 
 #[cfg(test)]
 mod ini_tests {
+    #[test]
+    fn imported_face_box_matches_all_exif_orientations() {
+        let marker = image::Rgba([204, 37, 91, 255]);
+        let mut stored = image::RgbaImage::new(16, 8);
+        for y in 1..3 {
+            for x in 2..7 {
+                stored.put_pixel(x, y, marker);
+            }
+        }
+        let rect = [2.0 / 16.0, 1.0 / 8.0, 7.0 / 16.0, 3.0 / 8.0];
+        let mut wrong = vec![];
+        for exif in 1..=8 {
+            let mut shown = image::DynamicImage::ImageRgba8(stored.clone());
+            shown.apply_orientation(image::metadata::Orientation::from_exif(exif).unwrap());
+            let [l, t, r, b] = super::upright_box(rect, exif);
+            let x = |v: f32| (v * shown.width() as f32).round() as u32;
+            let y = |v: f32| (v * shown.height() as f32).round() as u32;
+            let crop = shown.crop_imm(x(l), y(t), x(r) - x(l), y(b) - y(t)).to_rgba8();
+            if crop.width() * crop.height() != 10 || crop.pixels().any(|p| *p != marker) {
+                wrong.push(exif);
+            }
+        }
+        assert!(wrong.is_empty(), "incorrect EXIF orientations: {wrong:?}");
+    }
+
     use super::*;
 
     #[test]
@@ -1906,6 +1935,42 @@ mod ini_tests {
         let mut listed: Vec<&String> = ini.files.values().collect();
         listed.sort_by_key(|k| k.to_lowercase());
         assert_eq!(listed, all[0].1.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn picasa_faces_follow_mirrored_exif() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::RgbImage::new(32, 16);
+        let mut jpeg = Vec::new();
+        image.write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg)).unwrap();
+        let mut ini = String::from("[Contacts]\n123=Anna\n");
+        for orientation in [1, 2, 4, 5, 7] {
+            let name = format!("IMG_{orientation}.JPG");
+            let ifd = craft_tiff::IfdBuilder::new().with(craft_tiff::tags::ORIENTATION, craft_tiff::Value::Short(vec![orientation]));
+            let exif = crate::filemeta::write_exif_block(&ifd, None).unwrap();
+            std::fs::write(dir.path().join(&name), crate::filemeta::jpeg_with_exif(&jpeg, &exif).unwrap()).unwrap();
+            ini.push_str(&format!("[{name}]\nfaces=rect64(2000300060007000),123\n"));
+        }
+        std::fs::write(dir.path().join(".picasa.ini"), ini).unwrap();
+        let imported = read_picasa_ini(dir.path()).unwrap();
+        assert_eq!(imported.contacts[&0x123], "Anna");
+        assert_eq!(imported.upright_faces.len(), 5);
+        let expected = [
+            [0x2000, 0x3000, 0x6000, 0x7000],
+            [0x9fff, 0x3000, 0xdfff, 0x7000],
+            [0x2000, 0x8fff, 0x6000, 0xcfff],
+            [0x3000, 0x2000, 0x7000, 0x6000],
+            [0x8fff, 0x9fff, 0xcfff, 0xdfff],
+        ];
+        let mut wrong = vec![];
+        for (((key, rect, contact), orientation), expected) in imported.upright_faces.iter().zip([1, 2, 4, 5, 7]).zip(expected) {
+            assert_eq!(key, &format!("img_{orientation}.jpg"));
+            assert_eq!(*contact, 0x123);
+            if rect.iter().zip(expected).any(|(actual, value)| (*actual - value as f32 / 65535.0).abs() > 1e-6) {
+                wrong.push(orientation);
+            }
+        }
+        assert!(wrong.is_empty(), "incorrect imported face boxes for orientations {wrong:?}");
     }
 
     #[test]
