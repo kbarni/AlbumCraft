@@ -1171,6 +1171,34 @@ mod tests {
     }
 
     #[test]
+    fn copy_originals_checks_all_bytes_before_skipping() {
+        let cache = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let mut e = filled();
+        Arc::get_mut(&mut e).unwrap().cache = Some(cache.path().into());
+        let file = cache.path().join("originals").join(ID2).join("b.jpg");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let existing = vec![0_u8; 256 * 1024];
+        let mut original = existing.clone();
+        original[128 * 1024] = 1;
+        std::fs::write(&file, &original).unwrap();
+        let occupied = dest.path().join("b.jpg");
+        std::fs::write(&occupied, &existing).unwrap();
+        let jobs = [copy::Job { key: format!("immich://photos.example.com/{ID2}/b.jpg"), modified: 0 }];
+
+        assert!(e.copy_originals(&jobs, dest.path(), &|_, _| false).stopped);
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
+        let copied = e.copy_originals(&jobs, dest.path(), &|_, _| true);
+        assert!(copied.failed.is_empty());
+        assert_eq!(copied.already, 0);
+        assert_eq!(copied.copied.len(), 1);
+        assert_eq!(std::fs::read(&copied.copied[0].1).unwrap(), original);
+        assert_eq!(std::fs::read(&occupied).unwrap(), existing);
+        assert_eq!(std::fs::read(file).unwrap(), original);
+        assert_eq!(e.copy_originals(&jobs, dest.path(), &|_, _| true).already, 1);
+    }
+
+    #[test]
     fn folders_and_details() {
         let e = filled();
         let (folders, known) = e.folders();
