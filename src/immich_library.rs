@@ -22,7 +22,7 @@ use crate::geo::{FileStamp, LatLon};
 use crate::i18n::tr;
 use crate::imaging::EditOp;
 use crate::immich::{Account, Engine, Status};
-use crate::library::{self, Done, Job, LibraryPart, Loaded, Report, ServerPart, Store};
+use crate::library::{self, Done, Job, Loaded, Report, ServerPart, Store};
 use crate::remote::is_remote;
 use crate::slides::SlideSettings;
 use std::path::PathBuf;
@@ -39,8 +39,9 @@ pub struct ImmichLibrary {
     /// The server, while its pictures are shown.
     server: Option<Server>,
     send: Arc<dyn Fn(Done) + Send + Sync>,
-    saving: Option<JoinHandle<Result<(), String>>>,
     saved: Option<Result<(), String>>,
+    saving: Option<JoinHandle<Result<(), String>>>,
+    deferred_server_changes: bool,
 }
 
 struct Server {
@@ -54,18 +55,14 @@ impl ImmichLibrary {
             let _ = tx.send(d);
             wake();
         });
-        ImmichLibrary { local, server: None, send, saving: None, saved: None }
+        ImmichLibrary { local, server: None, send, saved: None, saving: None, deferred_server_changes: false }
     }
 
     /// Show the server's pictures beside this computer's: its notes go into `store` and the
     /// sync starts.
     fn enter(&mut self, store: &mut Store, account: Account) -> Result<(), String> {
         let engine = Engine::open(account)?;
-        let mut part = match engine.notes_path().map(|p| LibraryPart::load_from(&p)) {
-            Some(Ok(p)) => p,
-            Some(Err(e)) => return Err(tr!("immich-notes-unreadable", error = e)),
-            None => LibraryPart::default(),
-        };
+        let mut part = engine.load_notes().map_err(|e| tr!("immich-notes-unreadable", error = e))?;
         // the server is its library's one folder; nothing of another server stays
         part.roots = vec![engine.root()];
         part.excluded.clear();
@@ -77,9 +74,14 @@ impl ImmichLibrary {
         let stop = Arc::new(AtomicBool::new(false));
         // the server's pictures arrive apart from the scan of this computer's folders
         let send = self.send.clone();
-        let to_window: Arc<dyn Fn(Done) + Send + Sync> = Arc::new(move |d| match d {
-            Done::Scan(found, _, _) => send(Done::ServerFolders(found, None)),
-            other => send(other),
+        let active = stop.clone();
+        let to_window: Arc<dyn Fn(Done) + Send + Sync> = Arc::new(move |d| {
+            if !active.load(Ordering::Relaxed) {
+                match d {
+                    Done::Scan(found, _, _) => send(Done::ServerFolders(found, None)),
+                    other => send(other),
+                }
+            }
         });
         engine.clone().run(to_window, stop.clone());
         self.server = Some(Server { engine, stop });
@@ -87,22 +89,37 @@ impl ImmichLibrary {
     }
 
     /// Stop showing the server: its notes are saved and taken out of `store`.
-    fn leave(&mut self, store: &mut Store) {
-        if self.server.is_none() {
-            return;
+    fn leave(&mut self, store: &mut Store) -> Result<(), String> {
+        if self.server.is_some() {
+            self.save(store, true);
+            self.take_saved(true).transpose()?;
+            if let Some(server) = &self.server {
+                server.engine.retire_after(|| Ok(()))?;
+            }
+            self.close_server();
+            drop(store.take_server());
         }
-        self.save(store, true);
-        let _ = self.take_saved(true);
-        drop(store.take_server());
-        self.close_server();
+        Ok(())
     }
 
     /// Stop the server's engine (its notes saved already, or not in the window's store).
     fn close_server(&mut self) {
         if let Some(s) = self.server.take() {
             s.stop.store(true, Ordering::Relaxed);
+            self.deferred_server_changes = false;
             crate::remote::set(None);
         }
+    }
+
+    fn finish_server_save(&mut self, wait: bool) -> Option<Result<(), String>> {
+        if !self.saving.as_ref().is_some_and(|job| wait || job.is_finished()) {
+            return None;
+        }
+        let result = self.saving.take()?.join().unwrap_or_else(|_| Err("the save stopped unexpectedly".into()));
+        if std::mem::take(&mut self.deferred_server_changes) {
+            (self.send)(Done::ServerChanged);
+        }
+        Some(result)
     }
 
     fn not_here(&self, task: Task) {
@@ -118,27 +135,21 @@ impl Library for ImmichLibrary {
     }
 
     fn save(&mut self, store: &mut Store, now: bool) {
-        let Some(server) = &self.server else { return self.local.save(store, now) };
-        // what changed in the notes goes to the server's write queue (saved before it is sent)
-        if server.engine.queue_from(store) > 0 {
-            server.engine.send_soon();
+        let Some(engine) = self.server.as_ref().map(|server| server.engine.clone()) else { return self.local.save(store, now) };
+        if let Some(Err(e)) = self.finish_server_save(true) {
+            self.saved = Some(Err(e));
         }
-        // the server's notes, in the connection's folder
-        if let Some(h) = self.saving.take() {
-            let r = h.join().unwrap_or_else(|_| Err("the save stopped unexpectedly".into()));
-            if r.is_err() {
-                self.saved = Some(r);
+        let notes = store.server_part();
+        let save = move || {
+            if engine.queue_from(notes)? > 0 {
+                engine.send_soon();
             }
-        }
-        match (server.engine.notes_path(), store.server_part().snapshot()) {
-            (Some(path), Ok(bytes)) if now => {
-                if let Err(e) = library::write_library(&path, &bytes) {
-                    self.saved = Some(Err(e));
-                }
-            }
-            (Some(path), Ok(bytes)) => self.saving = Some(std::thread::spawn(move || library::write_library(&path, &bytes))),
-            (None, _) => self.saved = Some(Err(tr!("backend-no-data-dir"))),
-            (_, Err(e)) => self.saved = Some(Err(e)),
+            Ok(())
+        };
+        if now {
+            self.saved = Some(save());
+        } else {
+            self.saving = Some(std::thread::spawn(save));
         }
         // the settings with this computer's notes, in library.json as always
         let local = &mut self.local;
@@ -152,7 +163,9 @@ impl Library for ImmichLibrary {
 
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String> {
         // the window saved its notes first; the opened library says whether to show a server
-        let store = self.local.open_library_in(folder)?;
+        let Some(server) = &self.server else { return self.local.open_library_in(folder) };
+        let local = &mut self.local;
+        let store = server.engine.retire_after(|| local.open_library_in(folder))?;
         self.close_server();
         Ok(store)
     }
@@ -162,18 +175,13 @@ impl Library for ImmichLibrary {
     }
 
     fn take_saved(&mut self, wait: bool) -> Option<Result<(), String>> {
-        if let Some(r) = self.saved.take() {
-            return Some(r);
+        let local = self.local.take_saved(wait);
+        let server = self.saved.take().or_else(|| self.finish_server_save(wait));
+        match (server, local) {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => Some(Err(e)),
+            (Some(Ok(())), _) | (_, Some(Ok(()))) => Some(Ok(())),
+            _ => None,
         }
-        if self.saving.as_ref().is_some_and(|h| wait || h.is_finished())
-            && let Some(h) = self.saving.take()
-        {
-            let r = h.join().unwrap_or_else(|_| Err("the save stopped unexpectedly".into()));
-            if r.is_err() {
-                return Some(r);
-            }
-        }
-        self.local.take_saved(wait)
     }
 
     fn tidy(&self) {
@@ -526,12 +534,22 @@ impl Library for ImmichLibrary {
         });
     }
 
-    fn server_changes(&mut self) -> Option<crate::immich::Changes> {
-        Some(self.server.as_ref()?.engine.take_changes()).filter(|c| !c.is_empty())
+    fn server_changes(&mut self, store: &Store) -> Option<crate::immich::Changes> {
+        if self.saving.is_some() {
+            self.deferred_server_changes = true;
+            return None;
+        }
+        match self.server.as_ref()?.engine.take_changes(Some(store)) {
+            Ok(changes) => Some(changes).filter(|c| !c.is_empty()),
+            Err(e) => {
+                (self.send)(Done::Report(Report::failed(e)));
+                None
+            }
+        }
     }
 
     fn show_server(&mut self, store: &mut Store, account: Option<Account>) -> Result<(), String> {
-        self.leave(store);
+        self.leave(store)?;
         match account {
             Some(a) => self.enter(store, a),
             None => Ok(()),

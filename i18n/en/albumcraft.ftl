@@ -2228,3 +2228,8 @@ settings-faces-excluded = Left out of face detection
 settings-faces-excluded-none = Nothing is left out. Right-click pictures or a folder to leave them out (paintings, screenshots of games).
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
+
+immich-write-state-error = Could not read or save Immich sync state: { $error }
+immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-writes-paused = Immich changes paused
+immich-write-busy = Immich is still syncing. Try again when it finishes.

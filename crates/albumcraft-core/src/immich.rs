@@ -25,7 +25,7 @@ pub use albumcraft_immich as api;
 use api::sync::{Asset, Mirror};
 use api::{Address, Auth, Client, Size};
 
-use crate::library::{Album, Done, Flag, ScannedFolder};
+use crate::library::{Album, Done, Flag, LibraryPart, Meta, ScannedFolder, Store};
 
 pub mod copy;
 pub mod edits;
@@ -280,11 +280,40 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.albums.is_empty() && self.removed_albums.is_empty() && self.tag_parents.is_empty()
     }
+
+    /// Apply changes in the same order to the live catalogue and its durable checkpoint.
+    /// The window uses the removed indices to keep its current album selection in step.
+    pub fn apply_to(&self, meta: &mut HashMap<String, Meta>, albums: &mut Vec<Album>, tag_parents: &mut BTreeMap<String, String>) -> Vec<usize> {
+        for (key, change) in &self.notes {
+            change.apply(meta.entry(key.clone()).or_default());
+        }
+        let find_album = |albums: &[Album], name: &str| albums.iter().position(|a| a.server && a.name == name);
+        let mut removed = vec![];
+        for name in &self.removed_albums {
+            if let Some(i) = find_album(albums, name) {
+                albums.remove(i);
+                removed.push(i);
+            }
+        }
+        for change in &self.albums {
+            let at = change.was.as_ref().and_then(|name| find_album(albums, name))
+                .or_else(|| find_album(albums, &change.album.name));
+            match at {
+                Some(i) => albums[i] = change.album.clone(),
+                None => albums.push(change.album.clone()),
+            }
+        }
+        for (child, parent) in &self.tag_parents {
+            tag_parents.entry(child.clone()).or_insert_with(|| parent.clone());
+        }
+        removed
+    }
+
 }
 
 /// What was sent to the window last (saved, so a restart sends only what changed since).
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
 struct Sent {
     notes: BTreeMap<String, ServerNote>,
     /// album id → (name, keys)
@@ -297,6 +326,18 @@ struct Sent {
     written: BTreeMap<String, write::Written>,
 }
 
+/// The queue and the notes used to produce it are one checkpoint.
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+struct WriteState {
+    sent: Sent,
+    queue: write::Queue,
+    /// The request may have reached Immich. A restart cannot safely send it again.
+    in_flight: Vec<u64>,
+    notes: Option<LibraryPart>,
+    awaiting_readback: bool,
+}
+
 // ------------------------------------------------------------------ status
 
 /// How the connection is doing, for the status bar.
@@ -306,6 +347,7 @@ pub struct Status {
     /// The last sync worked (false also before the first one).
     pub online: bool,
     pub error: Option<String>,
+    pub write_error: Option<String>,
     /// The sign-in is no longer valid: the user must sign in again.
     pub signed_out: bool,
     pub pictures: usize,
@@ -322,7 +364,10 @@ pub struct Engine {
     conn: String,
     client: Client,
     mirror: RwLock<Mirror>,
-    sent: Mutex<Sent>,
+    mirror_dirty: AtomicBool,
+    writes: Mutex<WriteState>,
+    sending: Mutex<()>,
+    write_lock: Mutex<Option<std::fs::File>>,
     status: Mutex<Status>,
     /// Sync now rather than at the next tick (the window asked for a rescan).
     poke: AtomicBool,
@@ -330,8 +375,6 @@ pub struct Engine {
     cache: Option<PathBuf>,
     /// One original downloaded at a time per picture.
     downloading: Mutex<BTreeSet<String>>,
-    /// Changes to send (`write.rs`), saved in `queue.json`.
-    queue: Mutex<write::Queue>,
     /// Send the queue now rather than at the next try.
     send_now: AtomicBool,
     /// Pictures written to lately, and when (`write.rs`: left alone a moment).
@@ -341,8 +384,9 @@ pub struct Engine {
 impl Engine {
     /// The engine for a signed-in account: the mirror as last saved (works offline).
     pub fn open(account: Account) -> Result<Arc<Engine>, String> {
-        let (data, cache) = (data_dir(&account), cache_dir(&account));
-        Self::open_in(account, data, cache)
+        let data = data_dir(&account).ok_or("no data folder for Immich synchronization")?;
+        let cache = cache_dir(&account);
+        Self::open_in(account, Some(data), cache)
     }
 
     /// `open` with its folders given (None: nothing saved or cached; the tests).
@@ -362,22 +406,42 @@ impl Engine {
     fn open_with(account: Account, auth: Option<Auth>, data: Option<PathBuf>, cache: Option<PathBuf>) -> Result<Arc<Engine>, String> {
         let conn = account.connection();
         let address = Address::parse(&account.address).map_err(|e| e.to_string())?;
-        let mirror = data.as_ref().and_then(|d| read_json::<Mirror>(&d.join("mirror.json"))).unwrap_or_default();
-        let sent = data.as_ref().and_then(|d| read_json::<Sent>(&d.join("sent.json"))).unwrap_or_default();
-        let queue = data.as_ref().and_then(|d| read_json::<write::Queue>(&d.join("queue.json"))).unwrap_or_default();
-        let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| shown(&mirror, a)).count(), waiting: queue.ops.len(), ..Status::default() };
+        let write_lock = data.as_deref().map(lock_write_state).transpose()?;
+        let (mirror, writes) = if let Some(dir) = &data {
+            let mirror = read_state(&dir.join("mirror.json"))?.unwrap_or_default();
+            let writes = match read_state(&dir.join("writes.json"))? {
+                Some(writes) => writes,
+                None => {
+                    let queue = read_state::<write::Queue>(&dir.join("queue.json"))?.unwrap_or_default();
+                    let sent = read_state::<Sent>(&dir.join("sent.json"))?;
+                    if sent.is_none() && !queue.ops.is_empty() {
+                        return Err(write_state_error("queue.json has changes but sent.json is missing"));
+                    }
+                    WriteState { sent: sent.unwrap_or_default(), queue, ..WriteState::default() }
+                }
+            };
+            if !writes.queue.valid() {
+                return Err(write_state_error("invalid sequence numbers in the Immich queue"));
+            }
+            (mirror, writes)
+        } else {
+            (Mirror::default(), WriteState::default())
+        };
+        let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| shown(&mirror, a)).count(), waiting: writes.queue.ops.len(), write_error: (!writes.in_flight.is_empty()).then(|| write::uncertain_write().to_string()), ..Status::default() };
         Ok(Arc::new(Engine {
             account,
             client: Client::new(address, auth),
             cache,
             conn,
             mirror: RwLock::new(mirror),
-            sent: Mutex::new(sent),
+            mirror_dirty: AtomicBool::new(false),
+            writes: Mutex::new(writes),
+            sending: Mutex::new(()),
+            write_lock: Mutex::new(write_lock),
             status: Mutex::new(status),
             poke: AtomicBool::new(true),
             data,
             downloading: Mutex::new(BTreeSet::new()),
-            queue: Mutex::new(queue),
             send_now: AtomicBool::new(true),
             recent: Mutex::new(HashMap::new()),
         }))
@@ -387,9 +451,19 @@ impl Engine {
         &self.conn
     }
 
-    /// Where the window's notes for this server are kept.
-    pub fn notes_path(&self) -> Option<PathBuf> {
-        Some(self.data.as_ref()?.join("library.json"))
+    /// The window's notes come from the same checkpoint as the write queue.
+    /// Older installations keep their notes in a separate library.json.
+    pub fn load_notes(&self) -> Result<LibraryPart, String> {
+        if let Some(notes) = &self.writes.lock().unwrap_or_else(PoisonError::into_inner).notes {
+            return Ok(notes.clone());
+        }
+        let dir = self.data.as_ref().ok_or("no data folder for Immich synchronization")?;
+        let notes: Option<LibraryPart> = read_state(&dir.join("library.json"))?;
+        let mut notes = notes.unwrap_or_default();
+        for meta in notes.meta.values_mut() {
+            meta.upgrade();
+        }
+        Ok(notes)
     }
 
     /// The folder that stands for the whole server (the library's one root).
@@ -540,14 +614,19 @@ impl Engine {
     /// they were sent (the server's value is older). Call it on the thread that applies the
     /// changes to the notes and saves them (the window's): what it returns becomes the
     /// record the notes are compared with.
-    pub fn take_changes(&self) -> Changes {
+    pub fn take_changes(&self, store: Option<&Store>) -> Result<Changes, String> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if writes.awaiting_readback || !writes.in_flight.is_empty() {
+            return Ok(Changes::default());
+        }
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
         let mut notes = self.server_notes(&m);
         let mut albums = self.server_albums(&m);
         let parents = Self::server_tag_parents(&m);
         drop(m);
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        let pending = write::Pending::of(&self.queue.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut next = writes.clone();
+        let pending = write::Pending::of(&next.queue);
+        let sent = &mut next.sent;
         for (key, n) in notes.iter_mut() {
             if let Some(id) = self.asset_of(key) {
                 *n = pending.hold(id, n, sent.notes.get(key));
@@ -592,29 +671,57 @@ impl Engine {
         }
         // every picture is recorded, also those with no notes (the window's first note on
         // one is then found by `queue_from`)
-        let mut save = !ch.is_empty() || sent.notes.len() != notes.len() || sent.albums.len() != albums.len();
-        {
+        let changed = !ch.is_empty() || sent.notes.len() != notes.len() || sent.albums.len() != albums.len();
+        let verified = {
             let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.verify(&m, &mut sent, &mut q) {
-                self.save_queue(&q);
-                self.send_soon();
-                save = true;
-            }
-        }
+            self.verify(&m, sent, &mut next.queue)
+        };
         sent.notes = notes;
         sent.albums = albums;
         sent.tag_parents = parents;
-        if save {
-            self.save_sent(&sent);
+        if changed || verified {
+            if let Some(store) = store {
+                let mut part = store.server_part();
+                ch.apply_to(&mut part.meta, &mut part.albums, &mut part.tag_parents);
+                next.notes = Some(part);
+            }
+            self.commit_writes(&mut writes, next)?;
         }
-        ch
+        if verified {
+            self.send_soon();
+        }
+        Ok(ch)
     }
 
-    fn save_sent(&self, sent: &Sent) {
-        if let (Some(d), Ok(bytes)) = (&self.data, serde_json::to_vec(sent)) {
-            let _ = crate::library::write_library(&d.join("sent.json"), &bytes);
+    fn commit_writes(&self, current: &mut WriteState, next: WriteState) -> Result<(), String> {
+        if let Some(dir) = &self.data {
+            let bytes = serde_json::to_vec(&next).map_err(write_state_error)?;
+            self.persist(&dir.join("writes.json"), &bytes)?;
         }
+        self.set_status(|s| s.waiting = next.queue.ops.len());
+        *current = next;
+        Ok(())
+    }
+
+    fn persist(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let lock = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock.is_none() {
+            return Err(write_state_error("this Immich connection has closed"));
+        }
+        crate::library::write_library(path, bytes).map_err(write_state_error)
+    }
+
+    /// Retire the writer before releasing its account lock. Never block the window on a
+    /// network request that is still in flight.
+    pub fn retire_after<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _sending = match self.sending.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(crate::msg!("immich-write-busy", "Immich is still syncing. Try again when it finishes.").into()),
+        };
+        let result = action()?;
+        self.write_lock.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Ok(result)
     }
 
     fn save_mirror(&self) -> Result<(), String> {
@@ -623,12 +730,13 @@ impl Engine {
             let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
             serde_json::to_vec(&*m).map_err(|e| e.to_string())?
         };
-        crate::library::write_library(&d.join("mirror.json"), &bytes)
+        self.persist(&d.join("mirror.json"), &bytes)
     }
 
     /// Read the sync stream to its end, save the mirror, then acknowledge. Returns whether
     /// anything changed.
     pub fn sync(&self, stop: &AtomicBool) -> Result<bool, api::Error> {
+        let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         if self.client.auth().is_none() {
             return Err(api::Error::Unauthorized);
         }
@@ -641,10 +749,15 @@ impl Engine {
             let reset = self.mirror.read().unwrap_or_else(PoisonError::into_inner).reset_asked;
             if reset {
                 self.mirror.write().unwrap_or_else(PoisonError::into_inner).clear();
+                self.mirror_dirty.store(true, Ordering::Relaxed);
                 changed = true;
             }
             let mut batch = Vec::with_capacity(BATCH);
             let mut apply = |batch: &mut Vec<api::sync::Line>| {
+                if batch.is_empty() {
+                    return;
+                }
+                self.mirror_dirty.store(true, Ordering::Relaxed);
                 let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
                 for line in batch.drain(..) {
                     if line.kind != "SyncCompleteV1" {
@@ -675,11 +788,21 @@ impl Engine {
         if !new_ids.is_empty() {
             self.read_new_tags(&new_ids, stop);
         }
-        if changed {
-            self.save_mirror().map_err(api::Error::Invalid)?;
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.mirror_dirty.load(Ordering::Relaxed) || writes.awaiting_readback {
+            self.save_mirror().map_err(api::Error::Local)?;
+            self.mirror_dirty.store(false, Ordering::Relaxed);
         }
         let acks = self.mirror.read().unwrap_or_else(PoisonError::into_inner).pending_acks();
+        drop(writes);
         self.client.sync_ack(&acks)?;
+        writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if writes.awaiting_readback {
+            let mut next = writes.clone();
+            next.awaiting_readback = false;
+            self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+            changed = true;
+        }
         Ok(changed)
     }
 
@@ -687,7 +810,7 @@ impl Engine {
     /// one request each; past `NEW_TAGS_MAX` the whole reading of the tags is made due instead.
     fn read_new_tags(&self, ids: &[String], stop: &AtomicBool) {
         if ids.len() > NEW_TAGS_MAX {
-            self.sent.lock().unwrap_or_else(PoisonError::into_inner).tags_read = 0;
+            self.writes.lock().unwrap_or_else(PoisonError::into_inner).sent.tags_read = 0;
             return;
         }
         for id in ids {
@@ -736,17 +859,16 @@ impl Engine {
             m.set_tags(tags, tagged);
             changed
         };
-        if changed {
-            self.save_mirror().map_err(api::Error::Invalid)?;
-        }
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        sent.tags_read = now_secs();
-        self.save_sent(&sent);
+        self.save_mirror().map_err(api::Error::Local)?;
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        next.sent.tags_read = now_secs();
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
         Ok(changed)
     }
 
     fn tags_due(&self) -> bool {
-        let read = self.sent.lock().unwrap_or_else(PoisonError::into_inner).tags_read;
+        let read = self.writes.lock().unwrap_or_else(PoisonError::into_inner).sent.tags_read;
         now_secs().saturating_sub(read) >= TAGS_EVERY as i64
     }
 
@@ -773,6 +895,7 @@ impl Engine {
                         Ok(n) => {
                             backoff = Duration::from_secs(5);
                             retry = Instant::now();
+                            self.set_status(|s| s.write_error = None);
                             if n > 0 {
                                 // read back what the server made of it
                                 self.poke();
@@ -782,9 +905,13 @@ impl Engine {
                             retry = Instant::now() + backoff;
                             backoff = (backoff * 2).min(Duration::from_secs(300));
                             self.set_status(|s| {
-                                s.signed_out = e == api::Error::Unauthorized;
-                                s.online = false;
-                                s.error = Some(e.to_string());
+                                if matches!(e, api::Error::Local(_)) {
+                                    s.write_error = Some(e.to_string());
+                                } else {
+                                    s.signed_out = e == api::Error::Unauthorized;
+                                    s.online = false;
+                                    s.error = Some(e.to_string());
+                                }
                             });
                         }
                     }
@@ -1077,8 +1204,31 @@ fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+fn write_state_error(error: impl std::fmt::Display) -> String {
+    crate::msg!("immich-write-state-error", "Could not read or save Immich sync state: {error}", error = error.to_string()).into()
+}
+
+fn lock_write_state(dir: &Path) -> Result<std::fs::File, String> {
+    let path = dir.join("writes.lock");
+    let lock = (|| {
+        std::fs::create_dir_all(dir)?;
+        std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path)
+    })().map_err(|e| write_state_error(format!("{}: {e}", path.display())))?;
+    lock.try_lock().map_err(|e| write_state_error(format!("{}: {e}", path.display())))?;
+    Ok(lock)
+}
+
+fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    let error = |e: &dyn std::fmt::Display| write_state_error(format!("{}: {e}", path.display()));
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(error(&"expected a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error(&e)),
+    }
+    let file = std::fs::File::open(path).map_err(|e| error(&e))?;
+    serde_json::from_reader(std::io::BufReader::new(file)).map(Some)
+        .map_err(|e| error(&e))
 }
 
 /// Mark a cached file as just used (for pruning, least recently used first).
@@ -1152,7 +1302,7 @@ mod tests {
             ];
             m.set_tags(tags, [("t1".to_string(), [ID.to_string()].into()), ("t2".to_string(), [ID.to_string()].into()), ("t3".to_string(), [ID2.to_string()].into())].into());
         }
-        *e.sent.lock().unwrap_or_else(PoisonError::into_inner) = Sent::default();
+        e.writes.lock().unwrap_or_else(PoisonError::into_inner).sent = Sent::default();
         e
     }
 
@@ -1191,7 +1341,7 @@ mod tests {
     #[test]
     fn changes_are_sent_once() {
         let e = filled();
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         let key1 = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
         let key2 = format!("immich://photos.example.com/{ID2}/b.jpg");
         let n1 = ch.notes.iter().find(|(k, _)| *k == key1).map(|(_, c)| c.clone()).unwrap_or_default();
@@ -1206,17 +1356,17 @@ mod tests {
         assert_eq!(ch.albums[0].album.keys, vec![key1.clone()]);
         assert_eq!(ch.tag_parents, vec![("Paris".to_string(), "Places".to_string())]);
         // nothing new: nothing sent
-        assert!(e.take_changes().is_empty());
+        assert!(e.take_changes(None).unwrap().is_empty());
         // only the field that changed on the server
         e.mirror.write().unwrap_or_else(PoisonError::into_inner).apply(line("AssetExifV1", serde_json::json!({"assetId": ID, "description":"Beach","rating":2,"exifImageWidth":4000,"exifImageHeight":3000})));
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         assert_eq!(ch.notes, vec![(key1.clone(), NoteChange { rating: Some(2), ..Default::default() })]);
         let mut m = crate::library::Meta { rating: 5, caption: "mine".into(), ..Default::default() };
         ch.notes[0].1.apply(&mut m);
         assert_eq!((m.rating, m.caption.as_str()), (2, "mine"), "local caption kept");
         // album removed on the server
         e.mirror.write().unwrap_or_else(PoisonError::into_inner).apply(line("AlbumDeleteV1", serde_json::json!({"albumId":"al"})));
-        assert_eq!(e.take_changes().removed_albums, vec!["March".to_string()]);
+        assert_eq!(e.take_changes(None).unwrap().removed_albums, vec!["March".to_string()]);
     }
 
     /// The window's notes after taking the server's changes, as `on_server_notes` makes them.
@@ -1235,14 +1385,14 @@ mod tests {
     }
 
     fn ops(e: &Engine) -> Vec<Op> {
-        e.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.iter().map(|(_, o)| o.clone()).collect()
+        e.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.iter().map(|(_, o)| o.clone()).collect()
     }
 
     #[test]
     fn what_changed_in_the_window_is_queued() {
         let e = filled();
-        let mut store = store_of(&e.take_changes());
-        assert_eq!(e.queue_from(&store), 0, "the notes as the server has them: nothing to send");
+        let mut store = store_of(&e.take_changes(None).unwrap());
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 0, "the notes as the server has them: nothing to send");
         let key1 = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
         let key2 = format!("immich://photos.example.com/{ID2}/b.jpg");
         {
@@ -1259,7 +1409,7 @@ mod tests {
         store.albums[0].name = "March 2025".into();
         store.albums[0].keys.push(key2.clone());
         store.albums.push(Album { name: "New".into(), keys: vec![key2.clone()], server: true });
-        assert!(e.queue_from(&store) > 0);
+        assert!(e.queue_from(store.server_part()).unwrap() > 0);
         let q = ops(&e);
         let has = |op: &Op| q.contains(op);
         assert!(has(&Op::Favorite { asset: ID.into(), on: false }), "{q:?}");
@@ -1275,10 +1425,10 @@ mod tests {
         assert!(q.iter().any(|o| matches!(o, Op::AlbumCreate { name, assets, .. } if name == "New" && *assets == vec![ID2.to_string()])));
         // saving again sends nothing more
         let n = q.len();
-        assert_eq!(e.queue_from(&store), 0);
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 0);
         assert_eq!(ops(&e).len(), n);
         // while they wait, the server's older values are not sent to the window
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         assert!(ch.notes.iter().all(|(k, c)| *k != key1 || (c.rating.is_none() && c.caption.is_none() && c.flag.is_none() && c.tags.is_none())), "{:?}", ch.notes);
         assert!(ch.removed_albums.is_empty() && ch.albums.is_empty(), "{ch:?}");
     }
@@ -1291,17 +1441,87 @@ mod tests {
             m.apply(line("PersonV1", serde_json::json!({"id": "p1", "name": "Ann", "isHidden": false})));
             m.apply(line("AssetFaceV3", serde_json::json!({"id": "f1", "assetId": ID, "personId": "p1", "isVisible": true})));
         }
-        let mut store = store_of(&e.take_changes());
+        let mut store = store_of(&e.take_changes(None).unwrap());
         let key1 = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
         store.meta.entry(key1.clone()).or_default().people = vec!["Anna".into()];
-        e.queue_from(&store);
+        e.queue_from(store.server_part()).unwrap();
         assert_eq!(ops(&e), vec![Op::PersonName { person: "p1".into(), name: "Anna".into() }]);
         // a name typed on one more picture is not a person of the server's: it stays here
         let e = filled();
-        let mut store = store_of(&e.take_changes());
+        let mut store = store_of(&e.take_changes(None).unwrap());
         store.meta.entry(key1).or_default().people = vec!["Bob".into()];
-        assert_eq!(e.queue_from(&store), 0);
-        assert!(e.take_changes().is_empty(), "and the server's people don't undo it");
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 0);
+        assert!(e.take_changes(None).unwrap().is_empty(), "and the server's people don't undo it");
+    }
+
+    #[test]
+    fn damaged_write_state_is_preserved_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("queue.json");
+        let damaged = b"{\"ops\":[";
+        std::fs::write(&file, damaged).unwrap();
+        let account = Account { address: "https://photos.example.com".into(), ..Default::default() };
+        assert!(Engine::open_in(account, Some(dir.path().into()), None).is_err());
+        assert_eq!(std::fs::read(file).unwrap(), damaged);
+    }
+
+    #[test]
+    fn failed_queue_save_never_marks_a_change_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("state");
+        std::fs::create_dir(&data).unwrap();
+        let sample = filled();
+        let e = Engine::open_in(sample.account.clone(), Some(data.clone()), None).unwrap();
+        *e.mirror.write().unwrap() = sample.mirror.read().unwrap().clone();
+        let mut store = store_of(&e.take_changes(None).unwrap());
+        let key = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
+        store.meta.get_mut(&key).unwrap().rating = 5;
+
+        let checkpoint = data.join("writes.json");
+        let backup = data.join("saved.json");
+        let original = std::fs::read(&checkpoint).unwrap();
+        std::fs::rename(&checkpoint, &backup).unwrap();
+        std::fs::create_dir(&checkpoint).unwrap();
+        assert!(e.queue_from(store.server_part()).is_err());
+        assert_eq!(e.waiting(), 0, "an unsaved operation must not be sent");
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+
+        std::fs::remove_dir(&checkpoint).unwrap();
+        std::fs::rename(backup, checkpoint).unwrap();
+        e.queue_from(store.server_part()).unwrap();
+        assert_eq!(e.waiting(), 1, "the failed edit is still eligible for a durable save");
+        let account = e.account.clone();
+        drop(e);
+        let reopened = Engine::open_in(account, Some(data), None).unwrap();
+        assert_eq!(ops(&reopened), vec![Op::Rating { asset: ID.into(), rating: Some(5) }]);
+    }
+
+    #[test]
+    fn restart_uses_notes_from_the_same_checkpoint_as_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = filled();
+        let e = Engine::open_in(sample.account.clone(), Some(dir.path().into()), None).unwrap();
+        *e.mirror.write().unwrap() = sample.mirror.read().unwrap().clone();
+        let mut store = Store::default();
+        let received = e.take_changes(Some(&store)).unwrap();
+        drop(e);
+        let opened = Engine::open_in(sample.account.clone(), Some(dir.path().into()), None).unwrap();
+        let key = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
+        assert_eq!(opened.load_notes().unwrap().meta[&key].rating, 4, "incoming notes were saved before returning them");
+        *opened.mirror.write().unwrap() = sample.mirror.read().unwrap().clone();
+        let e = opened;
+
+        received.apply_to(&mut store.meta, &mut store.albums, &mut store.tag_parents);
+        store.meta.get_mut(&key).unwrap().rating = 5;
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 1);
+        drop(e);
+
+        let opened = Engine::open_in(Account { address: "https://photos.example.com".into(), ..Default::default() }, Some(dir.path().into()), None).unwrap();
+        let mut restored = Store::default();
+        restored.put_server(crate::library::ServerPart::of(opened.load_notes().unwrap()));
+        assert_eq!(restored.meta[&key].rating, 5);
+        assert_eq!(opened.queue_from(restored.server_part()).unwrap(), 0, "a restart must not queue a reversal");
+        assert_eq!(ops(&opened), vec![Op::Rating { asset: ID.into(), rating: Some(5) }]);
     }
 
     #[test]
@@ -1311,16 +1531,16 @@ mod tests {
         let account = Account { address: "https://photos.example.com".into(), ..Default::default() };
         let e = Engine::open_in(account.clone(), Some(tmp.clone()), None).unwrap_or_else(|e| panic!("{e}"));
         e.mirror.write().unwrap_or_else(PoisonError::into_inner).apply(line("AssetV2", serde_json::json!({"id": ID, "type":"IMAGE","visibility":"timeline","originalFileName":"a.jpg","checksum":"x"})));
-        let mut store = store_of(&e.take_changes());
+        let mut store = store_of(&e.take_changes(None).unwrap());
         let key = format!("immich://photos.example.com/{ID}/a.jpg");
         store.meta.entry(key).or_default().rating = 4;
-        assert_eq!(e.queue_from(&store), 1);
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 1);
         drop(e);
         // the app stopped before sending: the change is there at the next start
         let again = Engine::open_in(account, Some(tmp.clone()), None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(ops(&again), vec![Op::Rating { asset: ID.into(), rating: Some(4) }]);
         assert_eq!(again.status().waiting, 1);
-        assert_eq!(again.queue_from(&store), 0, "and it is not queued twice");
+        assert_eq!(again.queue_from(store.server_part()).unwrap(), 0, "and it is not queued twice");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1342,7 +1562,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
         e.read_tags(&stop).unwrap_or_else(|e| panic!("tags: {e}"));
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         let mut store = store_of(&ch);
         let (folders, _) = e.folders();
         let keys: Vec<String> = folders.iter().flat_map(|f| f.1.iter().map(|x| x.0.clone())).take(2).collect();
@@ -1362,7 +1582,7 @@ mod tests {
         store.tag_parents.insert("Test sea".into(), "AlbumCraft tests".into());
         store.meta.entry(keys[1].clone()).or_default().flag = Flag::Reject;
         store.albums.push(Album { name: album.clone(), keys: keys.clone(), server: true });
-        let queued = e.queue_from(&store);
+        let queued = e.queue_from(store.server_part()).unwrap();
         println!("{queued} changes queued: {:?}", ops(&e));
         // until all is sent (a picture just written to waits a moment)
         let send_all = |e: &Engine| {
@@ -1383,7 +1603,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(6));
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
         e.read_tags(&stop).unwrap_or_else(|e| panic!("tags: {e}"));
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         println!("after the round trip: {} notes, {} albums changed", ch.notes.len(), ch.albums.len());
         assert!(ch.notes.iter().all(|(_, c)| c.rating.is_none() && c.caption.is_none() && c.flag.is_none() && c.tags.is_none()), "the server says the same as the window: {:?}", ch.notes);
         let m = e.mirror.read().unwrap_or_else(PoisonError::into_inner);
@@ -1405,7 +1625,7 @@ mod tests {
                 break;
             }
             std::thread::sleep(Duration::from_secs(write::VERIFY_AFTER as u64 + 1));
-            let _ = e.take_changes();
+            let _ = e.take_changes(None).unwrap();
             send_all(&e);
             std::thread::sleep(Duration::from_secs(6));
             e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
@@ -1424,7 +1644,7 @@ mod tests {
         let mut ch = Changes::default();
         for _ in 0..15 {
             e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
-            ch = e.take_changes();
+            ch = e.take_changes(None).unwrap();
             if !ch.notes.is_empty() {
                 break;
             }
@@ -1443,7 +1663,7 @@ mod tests {
             m.tags = b.tags.clone();
         }
         store.albums.retain(|a| a.name != album);
-        e.queue_from(&store);
+        e.queue_from(store.server_part()).unwrap();
         println!("to put back: {:?}", ops(&e));
         send_all(&e);
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
@@ -1486,22 +1706,22 @@ mod tests {
         };
         let server_list = |e: &Engine| edits::immich_of(&e.mirror.read().unwrap_or_else(PoisonError::into_inner), &id);
         // start from nothing
-        let mut store = store_of(&e.take_changes());
+        let mut store = store_of(&e.take_changes(None).unwrap());
         store.meta.entry(key.clone()).or_default().edits.clear();
-        e.queue_from(&store);
+        e.queue_from(store.server_part()).unwrap();
         send_all(&e);
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
         assert!(server_list(&e).is_empty(), "{:?}", server_list(&e));
         // AlbumCraft's edits: turned right, the top half of the turned picture, a colour fix
         let mine = vec![EditOp::Rotate(1), EditOp::Crop([0.0, 0.0, 1.0, 0.5]), EditOp::Lucky];
         store.meta.entry(key.clone()).or_default().edits = mine.clone();
-        assert_eq!(e.queue_from(&store), 1);
+        assert_eq!(e.queue_from(store.server_part()).unwrap(), 1);
         send_all(&e);
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
         // turned right, the top half of the turned picture is the left half of the upright one
         assert_eq!(server_list(&e), vec![edits::Action::Crop([0, 0, 400, 1200]), edits::Action::Rotate(90)]);
         assert_eq!(edits::recipe_of(&e.mirror.read().unwrap_or_else(PoisonError::into_inner), &id), edits::Recipe::Ops { ops: mine.clone(), immich: edits::hash(&server_list(&e)) });
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         assert!(ch.notes.iter().all(|(k, c)| *k != key || c.edits.is_none()), "read back the same: {:?}", ch.notes);
         let a = e.mirror.read().unwrap_or_else(PoisonError::into_inner).assets[&id].clone();
         println!("Immich's size of the edited picture: {:?} x {:?}", a.width, a.height);
@@ -1509,7 +1729,7 @@ mod tests {
         // cropped in an Immich app: taken in, the colour fix kept
         e.client.set_edits(&id, &[edits::Action::Crop([0, 600, 800, 600]).edit()]).unwrap_or_else(|e| panic!("{e}"));
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         let c = ch.notes.iter().find(|(k, _)| *k == key).map(|(_, c)| c.clone()).unwrap_or_else(|| panic!("a change: {:?}", ch.notes));
         assert!(c.edits_from_immich);
         let got = c.edits.clone().unwrap_or_default();
@@ -1517,11 +1737,11 @@ mod tests {
         c.apply(store.meta.entry(key.clone()).or_default());
         // and back to nothing
         store.meta.entry(key.clone()).or_default().edits.clear();
-        e.queue_from(&store);
+        e.queue_from(store.server_part()).unwrap();
         send_all(&e);
         e.sync(&stop).unwrap_or_else(|e| panic!("sync: {e}"));
         assert!(server_list(&e).is_empty());
-        assert!(e.take_changes().notes.iter().all(|(k, c)| *k != key || c.edits.is_none()));
+        assert!(e.take_changes(None).unwrap().notes.iter().all(|(k, c)| *k != key || c.edits.is_none()));
         let _ = e.client.logout();
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1546,9 +1766,9 @@ mod tests {
         let pictures: usize = folders.iter().map(|f| f.1.len()).sum();
         println!("{} months, {pictures} pictures, {} with a shape", folders.len(), known.iter().filter(|k| k.1.dims.is_some()).count());
         assert!(pictures > 1000);
-        let ch = e.take_changes();
+        let ch = e.take_changes(None).unwrap();
         println!("{} notes, {} albums", ch.notes.len(), ch.albums.len());
-        assert!(e.take_changes().is_empty());
+        assert!(e.take_changes(None).unwrap().is_empty());
         // again: nothing new (the acks were taken)
         let t0 = Instant::now();
         let again = e.sync(&stop).unwrap_or_else(|e| panic!("sync again: {e}"));

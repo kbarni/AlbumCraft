@@ -2220,3 +2220,8 @@ settings-faces-excluded = Exclus de la détection des visages
 settings-faces-excluded-none = Rien n'est exclu. Faites un clic droit sur des photos ou un dossier pour les exclure (tableaux, captures d'écran de jeux).
 settings-faces-excluded-remove-hint = Rechercher à nouveau les visages ici
 movie-encode-failed = Le film n'a pas pu être fait : { $error }
+
+immich-write-state-error = Could not read or save Immich sync state: { $error }
+immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-writes-paused = Immich changes paused
+immich-write-busy = Immich is still syncing. Try again when it finishes.

@@ -2722,7 +2722,7 @@ impl App {
                 }
                 Done::Toast(m) => self.toast(m),
                 Done::ServerChanged => {
-                    if let Some(ch) = self.lib.server_changes() {
+                    if let Some(ch) = self.lib.server_changes(&self.store) {
                         self.on_server_notes(ch);
                     }
                 }
