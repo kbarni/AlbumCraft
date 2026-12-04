@@ -1477,14 +1477,17 @@ mod tests {
         let key = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
         store.meta.get_mut(&key).unwrap().rating = 5;
 
-        let backup = dir.path().join("saved");
-        std::fs::rename(&data, &backup).unwrap();
-        std::fs::write(&data, b"cannot create the state file here").unwrap();
+        let checkpoint = data.join("writes.json");
+        let backup = data.join("saved.json");
+        let original = std::fs::read(&checkpoint).unwrap();
+        std::fs::rename(&checkpoint, &backup).unwrap();
+        std::fs::create_dir(&checkpoint).unwrap();
         assert!(e.queue_from(store.server_part()).is_err());
         assert_eq!(e.waiting(), 0, "an unsaved operation must not be sent");
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
 
-        std::fs::remove_file(&data).unwrap();
-        std::fs::rename(backup, &data).unwrap();
+        std::fs::remove_dir(&checkpoint).unwrap();
+        std::fs::rename(backup, checkpoint).unwrap();
         e.queue_from(store.server_part()).unwrap();
         assert_eq!(e.waiting(), 1, "the failed edit is still eligible for a durable save");
         let account = e.account.clone();
