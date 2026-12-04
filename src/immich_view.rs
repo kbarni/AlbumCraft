@@ -6,7 +6,6 @@
 use crate::app::*;
 use crate::i18n::tr;
 use crate::immich::{self, api, Account, Changes};
-use crate::library::Album;
 use crate::theme::t;
 use eframe::egui::{self, RichText};
 use std::sync::mpsc::Receiver;
@@ -58,14 +57,14 @@ impl App {
                     f.busy = None;
                     match immich::save_secret(&account, &auth) {
                         Ok(()) => {
-                            self.store.immich = Some(account);
-                            self.dirty = true;
-                            close = true;
-                            // signed in again (or to another server): the engine starts anew
-                            if self.showing_server() {
-                                self.show_immich(false);
+                            // Close the active writer before changing the recorded account.
+                            self.show_immich(false);
+                            if !self.showing_server() {
+                                self.store.immich = Some(account);
+                                self.dirty = true;
+                                close = true;
+                                self.show_immich(true);
                             }
-                            self.show_immich(true);
                         }
                         Err(e) => f.error = tr!("immich-failed", error = e),
                     }
@@ -211,6 +210,9 @@ impl App {
     /// Forget the server's sign-in (the pictures' notes kept on this computer stay).
     pub fn sign_out_immich(&mut self) {
         self.show_immich(false);
+        if self.showing_server() {
+            return;
+        }
         if let Some(a) = self.store.immich.take() {
             std::thread::spawn(move || immich::sign_out(&a));
         }
@@ -223,47 +225,30 @@ impl App {
         if !self.showing_server() {
             return;
         }
+        let removed = ch.apply_to(&mut self.store.meta, &mut self.store.albums, &mut self.store.tag_parents);
         let mut from_immich = 0;
-        for (key, c) in &ch.notes {
-            c.apply(self.store.meta.entry(key.clone()).or_default());
-            // new edits: the tile is drawn again from the unedited thumbnail
-            if c.edits.is_some()
+        for (key, change) in &ch.notes {
+            if change.edits.is_some()
                 && let Some(&id) = self.key_index.get(key)
             {
                 self.refresh_thumb(id);
-                from_immich += usize::from(c.edits_from_immich);
+                from_immich += usize::from(change.edits_from_immich);
             }
         }
         if from_immich > 0 {
             self.toast(tr!("immich-edits-taken", n = from_immich));
         }
-        // the server's albums only: this computer's may have the same names
-        let server_album = |albums: &[Album], name: &str| albums.iter().position(|a| a.server && a.name == name);
-        for name in &ch.removed_albums {
-            if let Some(i) = server_album(&self.store.albums, name) {
-                self.store.albums.remove(i);
-                // the albums after it moved up one place
-                self.source = match self.source {
-                    Source::Album(s) if s == i => Source::Library,
-                    Source::Album(s) if s > i => Source::Album(s - 1),
-                    ref other => other.clone(),
-                };
-            }
-        }
-        for c in ch.albums {
-            let at = c.was.as_ref().and_then(|w| server_album(&self.store.albums, w)).or_else(|| server_album(&self.store.albums, &c.album.name));
-            match at {
-                Some(i) => self.store.albums[i] = c.album,
-                None => self.store.albums.push(c.album),
-            }
+        for i in removed {
+            self.source = match self.source {
+                Source::Album(s) if s == i => Source::Library,
+                Source::Album(s) if s > i => Source::Album(s - 1),
+                ref other => other.clone(),
+            };
         }
         if let Source::Album(i) = self.source
             && i >= self.store.albums.len()
         {
             self.source = Source::Library;
-        }
-        for (child, parent) in ch.tag_parents {
-            self.store.tag_parents.entry(child).or_insert(parent);
         }
         self.dirty = true;
         self.list_rev += 1;
@@ -281,6 +266,8 @@ impl App {
             if ui.small_button(tr!("immich-sign-in")).clicked() {
                 self.open_immich_dialog();
             }
+        } else if let Some(e) = &s.write_error {
+            ui.label(RichText::new(tr!("immich-writes-paused")).size(12.0).color(t().bad)).on_hover_text(e.as_str());
         } else if let Some(e) = &s.error {
             ui.label(RichText::new(tr!("immich-offline")).size(12.0).color(t().bad)).on_hover_text(e.as_str());
         } else if s.online && s.waiting == 0 {

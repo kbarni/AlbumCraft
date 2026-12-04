@@ -162,11 +162,12 @@ impl Engine {
             }
         }
         {
-            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let q = &mut writes.queue;
             let mut by_album: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (i, id) in &sent {
                 let j = &batch[*i];
-                queue_new(&mut q, id, j);
+                queue_new(q, id, j);
                 for a in &j.albums {
                     by_album.entry(a.clone()).or_default().push(id.clone());
                 }

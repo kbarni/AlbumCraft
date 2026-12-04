@@ -2220,3 +2220,8 @@ settings-faces-excluded = Esclusi dal rilevamento dei volti
 settings-faces-excluded-none = Niente è escluso. Fai clic destro su foto o su una cartella per escluderle (quadri, schermate di giochi).
 settings-faces-excluded-remove-hint = Cerca di nuovo i volti qui
 movie-encode-failed = Non è stato possibile creare il filmato: { $error }
+
+immich-write-state-error = Could not read or save Immich sync state: { $error }
+immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-writes-paused = Immich changes paused
+immich-write-busy = Immich is still syncing. Try again when it finishes.

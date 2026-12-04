@@ -2,7 +2,7 @@
 //!
 //! The window's notes are compared with what was last agreed with the server (`Sent`) each
 //! time the library is saved (`Engine::queue_from`); each difference becomes an `Op` in the
-//! write queue, which is saved (`queue.json`) before anything is sent. The engine's thread
+//! write queue, which is saved with the notes checkpoint before anything is sent. The engine's thread
 //! sends the queue (`Engine::send_queue`), grouping what it can into one call, and removes
 //! each op once the server took it. An op the server refuses (a 4xx answer) is dropped with a
 //! message naming the pictures; one that could not reach the server stays for the next try.
@@ -19,7 +19,7 @@
 //! on this computer.
 
 use super::*;
-use crate::library::{Meta, Store};
+use crate::library::Meta;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -78,13 +78,21 @@ impl Op {
 
 /// The write queue, saved whole after each change.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Queue {
     next: u64,
     pub ops: Vec<(u64, Op)>,
 }
 
 impl Queue {
+    pub(super) fn valid(&self) -> bool {
+        // Leave headroom for allocating new sequence and temporary album ids.
+        self.next <= u64::MAX / 2
+            && self.ops.first().is_none_or(|(seq, _)| *seq > 0)
+            && self.ops.last().is_none_or(|(seq, _)| *seq <= self.next)
+            && self.ops.windows(2).all(|pair| pair[0].0 < pair[1].0)
+    }
+
     pub(super) fn push(&mut self, op: Op) {
         // a newer value of a field replaces the waiting one
         self.ops.retain(|(_, o)| !o.same_field(&op));
@@ -245,43 +253,44 @@ impl Engine {
     /// Compare the window's notes with what was last agreed with the server and queue the
     /// differences (called on the window's thread when the library is saved). Returns how
     /// many changes were queued.
-    pub fn queue_from(&self, store: &Store) -> usize {
+    pub fn queue_from(&self, mut part: LibraryPart) -> Result<usize, String> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        let q = &mut next.queue;
         let before = q.ops.len();
         let mut queued = 0usize;
         let mut push = |q: &mut Queue, op: Op| {
             queued += 1;
             q.push(op);
         };
-        let Sent { notes, written, albums, .. } = &mut *sent;
+        let Sent { notes, written, albums, .. } = &mut next.sent;
         let empty = Meta::default();
         // names of people: on which pictures each was, and what each picture gained
         let mut lost: HashMap<String, Vec<String>> = HashMap::new();
         let mut gained: HashMap<String, Vec<String>> = HashMap::new();
         for (key, s) in notes.iter_mut() {
             let Some(id) = self.asset_of(key).map(str::to_string) else { continue };
-            let w = store.meta.get(key).unwrap_or(&empty);
+            let w = part.meta.get(key).unwrap_or(&empty);
             // pick and reject
             if w.flag != s.flag {
                 let (was_pick, pick) = (s.flag == Flag::Pick, w.flag == Flag::Pick);
                 let (was_reject, reject) = (s.flag == Flag::Reject, w.flag == Flag::Reject);
                 if was_pick != pick {
-                    push(&mut q, Op::Favorite { asset: id.clone(), on: pick });
+                    push(q, Op::Favorite { asset: id.clone(), on: pick });
                 }
                 if was_reject != reject {
-                    push(&mut q, Op::Tag { asset: id.clone(), path: REJECT_TAG.into(), on: reject });
+                    push(q, Op::Tag { asset: id.clone(), path: REJECT_TAG.into(), on: reject });
                 }
                 s.flag = w.flag;
             }
             let rating = w.rating.min(crate::library::MAX_RATING);
             if rating != s.rating {
-                push(&mut q, Op::Rating { asset: id.clone(), rating: (rating > 0).then_some(rating) });
+                push(q, Op::Rating { asset: id.clone(), rating: (rating > 0).then_some(rating) });
                 s.rating = rating;
             }
             if w.caption != s.caption {
-                push(&mut q, Op::Caption { asset: id.clone(), text: w.caption.clone() });
+                push(q, Op::Caption { asset: id.clone(), text: w.caption.clone() });
                 s.caption = w.caption.clone();
             }
             // tags, compared ignoring case
@@ -291,18 +300,18 @@ impl Engine {
                 let (wk, sk) = (keys(&wt), keys(&s.tags));
                 let on_server = m.tags_of(&id);
                 for t in wt.iter().filter(|t| !sk.contains(&crate::tags::key(t))) {
-                    push(&mut q, Op::Tag { asset: id.clone(), path: path_of(t, &store.tag_parents), on: true });
+                    push(q, Op::Tag { asset: id.clone(), path: path_of(t, &part.tag_parents), on: true });
                 }
                 for t in s.tags.iter().filter(|t| !wk.contains(&crate::tags::key(t))) {
                     // the path the server has it under
-                    let path = on_server.iter().find(|p| leaf(p).eq_ignore_ascii_case(t)).cloned().unwrap_or_else(|| path_of(t, &store.tag_parents));
-                    push(&mut q, Op::Tag { asset: id.clone(), path, on: false });
+                    let path = on_server.iter().find(|p| leaf(p).eq_ignore_ascii_case(t)).cloned().unwrap_or_else(|| path_of(t, &part.tag_parents));
+                    push(q, Op::Tag { asset: id.clone(), path, on: false });
                 }
                 s.tags = wt;
             }
             // the edit recipe (one of a newer AlbumCraft is never written over)
             if !s.edits_newer && w.edits != s.edits {
-                push(&mut q, Op::Edits { asset: id.clone(), ops: w.edits.clone() });
+                push(q, Op::Edits { asset: id.clone(), ops: w.edits.clone() });
                 s.edits = w.edits.clone();
             }
             // people: only a person renamed everywhere can be sent (below)
@@ -321,7 +330,7 @@ impl Engine {
             if taken.is_some() && taken != wr.taken
                 && let Some(when) = taken.clone()
             {
-                push(&mut q, Op::Date { asset: id.clone(), when });
+                push(q, Op::Date { asset: id.clone(), when });
                 (wr.at, wr.tries) = (now_secs(), 0);
             }
             wr.taken = taken;
@@ -332,7 +341,7 @@ impl Engine {
             if place.is_some() && place != wr.place
                 && let Some((lat, lon)) = place
             {
-                push(&mut q, Op::Place { asset: id.clone(), lat, lon });
+                push(q, Op::Place { asset: id.clone(), lat, lon });
                 (wr.at, wr.tries) = (now_secs(), 0);
             }
             wr.place = place;
@@ -351,7 +360,7 @@ impl Engine {
             if m.people.values().any(|p| p.name == new) {
                 continue;
             }
-            push(&mut q, Op::PersonName { person: person.id.clone(), name: new.clone() });
+            push(q, Op::PersonName { person: person.id.clone(), name: new.clone() });
             for k in keys {
                 if let Some(s) = notes.get_mut(k) {
                     s.people.retain(|n| n != name);
@@ -363,12 +372,12 @@ impl Engine {
         // albums, by name; one album gone and one new together is a rename
         let mut matched: HashSet<String> = HashSet::new();
         let mut new_local = vec![];
-        for al in store.albums.iter().filter(|a| a.server) {
+        for al in part.albums.iter().filter(|a| a.server) {
             let found = albums.iter().find(|(id, (n, _))| *n == al.name && !matched.contains(*id)).map(|(id, _)| id.clone());
             match found {
                 Some(id) => {
                     matched.insert(id.clone());
-                    self.queue_album_keys(&mut q, albums, &id, al);
+                    self.queue_album_keys(q, albums, &id, al);
                 }
                 None => new_local.push(al),
             }
@@ -387,14 +396,14 @@ impl Engine {
             match best {
                 Some((i, l)) if only_pair || l >= 0.5 => {
                     let al = new_local.remove(i);
-                    push(&mut q, Op::AlbumRename { album: id.clone(), name: al.name.clone() });
+                    push(q, Op::AlbumRename { album: id.clone(), name: al.name.clone() });
                     if let Some(e) = albums.get_mut(&id) {
                         e.0 = al.name.clone();
                     }
-                    self.queue_album_keys(&mut q, albums, &id, al);
+                    self.queue_album_keys(q, albums, &id, al);
                 }
                 _ => {
-                    push(&mut q, Op::AlbumDelete { album: id.clone() });
+                    push(q, Op::AlbumDelete { album: id.clone() });
                     albums.remove(&id);
                 }
             }
@@ -402,16 +411,18 @@ impl Engine {
         for al in new_local {
             let temp = q.temp_album();
             let assets: Vec<String> = al.keys.iter().filter_map(|k| self.asset_of(k)).map(str::to_string).collect();
-            push(&mut q, Op::AlbumCreate { album: temp.clone(), name: al.name.clone(), assets });
+            push(q, Op::AlbumCreate { album: temp.clone(), name: al.name.clone(), assets });
             albums.insert(temp, (al.name.clone(), sorted_keys(&al.keys)));
         }
-        if queued > 0 || q.ops.len() != before {
-            self.save_queue(&q);
-            self.save_sent(&sent);
-            let waiting = q.ops.len();
-            self.set_status(|s| s.waiting = waiting);
+        if self.data.is_some() {
+            part.meta.retain(|_, meta| !meta.is_empty());
+            next.notes = Some(part);
         }
-        queued
+        if queued > 0 || q.ops.len() != before || next.notes != writes.notes {
+            drop(m);
+            self.commit_writes(&mut writes, next)?;
+        }
+        Ok(queued)
     }
 
     /// Dates and places written a while ago that the server doesn't show are sent again (at
@@ -469,22 +480,23 @@ impl Engine {
         entry.1 = sorted_keys(&al.keys);
     }
 
-    pub(super) fn save_queue(&self, q: &Queue) {
-        if let (Some(d), Ok(bytes)) = (&self.data, serde_json::to_vec(q)) {
-            let _ = crate::library::write_library(&d.join("queue.json"), &bytes);
-        }
-    }
-
     /// Changes waiting to be sent.
     pub fn waiting(&self) -> usize {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.len()
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.len()
     }
 
     /// Send the waiting changes. Returns how many were taken by the server; stops at the first
     /// failure that isn't the server refusing the change (no network, signed out, the server
     /// failing), which is returned. `refused` is called with a message for each change dropped.
     pub fn send_queue(&self, refused: &dyn Fn(String)) -> Result<usize, api::Error> {
-        let ops = self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clone();
+        let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
+        let ops = {
+            let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            if !writes.in_flight.is_empty() {
+                return Err(uncertain_write());
+            }
+            writes.queue.ops.clone()
+        };
         if ops.is_empty() {
             return Ok(0);
         }
@@ -492,15 +504,18 @@ impl Engine {
         let mut finish = |seqs: &[u64], r: Result<(), api::Error>, what: &str| -> Result<(), api::Error> {
             match r {
                 Ok(()) => {
+                    self.done(seqs, None, true)?;
                     sent += seqs.len();
-                    self.done(seqs);
                     Ok(())
                 }
-                Err(e) if keeps(&e) => Err(e),
+                Err(e) if keeps(&e) => {
+                    self.allow_retry()?;
+                    Err(e)
+                }
                 Err(e) => {
                     refused(crate::msg!("immich-refused", "The server refused a change ({what}): {error}", what = what, error = e.to_string()).into());
-                    self.done(seqs);
-                    Ok(())
+                    self.done(seqs, None, false)
+
                 }
             }
         };
@@ -558,6 +573,9 @@ impl Engine {
             let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             for chunk in v.chunks(500) {
                 let (seqs, ids) = split(chunk);
+                if !self.begin_request(&seqs)? {
+                    continue;
+                }
                 rest(&ids);
                 finish(&seqs, self.client.update_assets(&ids, body.clone()), &self.names(&ids))?;
             }
@@ -592,6 +610,9 @@ impl Engine {
                 }
             }
             let seqs: Vec<u64> = v.iter().map(|x| x.0).collect();
+            if !self.begin_request(&seqs)? {
+                continue;
+            }
             rest(std::slice::from_ref(&asset));
             finish(&seqs, self.client.update_asset(&asset, serde_json::Value::Object(body)), &self.names(std::slice::from_ref(&asset)))?;
         }
@@ -619,13 +640,16 @@ impl Engine {
                 let (seqs, ids) = split(&v);
                 let Some(tag) = tag else {
                     // taking off a tag the server doesn't have: nothing to do
-                    self.done(&seqs);
+                    self.done(&seqs, None, false)?;
                     continue;
                 };
+                if !self.begin_request(&seqs)? {
+                    continue;
+                }
                 rest(&ids);
                 let r = if on { self.client.tag_assets(std::slice::from_ref(&tag), &ids) } else { self.client.untag_assets(&tag, &ids) };
                 let ok = r.is_ok();
-                finish(&seqs, r, &format!("{path}: {}", self.names(&ids)))?;
+                let label = format!("{path}: {}", self.names(&ids));
                 if ok {
                     let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
                     let set = m.tagged.entry(tag.clone()).or_default();
@@ -640,9 +664,13 @@ impl Engine {
                         m.tagged.remove(&tag);
                     }
                 }
+                // Tags are not in the sync stream. A restart needs this updated mirror
+                // before the acknowledgement can remove the tag operation.
+                if ok && self.data.is_some() {
+                    self.save_mirror().map_err(api::Error::Local)?;
+                }
+                finish(&seqs, r, &label)?;
             }
-            // tags are not in the sync stream: the mirror is saved here
-            let _ = self.save_mirror();
         }
         // edit recipes, for pictures not written to in this round
         for (seq, op) in &ops {
@@ -650,11 +678,15 @@ impl Engine {
             if resting.contains(asset) || written_now.contains(asset) {
                 continue;
             }
+            if !self.begin_request(&[*seq])? {
+                continue;
+            }
             rest(std::slice::from_ref(asset));
             let r = self.send_edits(asset, recipe);
             finish(&[*seq], r, &self.names(std::slice::from_ref(asset)))?;
         }
         // albums and people, in the order they were made
+        let mut albums_made = 0;
         for (seq, _) in albums {
             // as the queue has it now (an album made just before has its real id)
             let Some(op) = self.current(seq) else { continue };
@@ -663,14 +695,20 @@ impl Engine {
                 Op::PersonName { name, .. } => name.clone(),
                 _ => self.album_name(op.album().unwrap_or_default()),
             };
+            if !self.begin_request(&[seq])? {
+                continue;
+            }
             let r = match &op {
                 // an album whose making was refused: what followed can't be sent either
                 _ if op.album().is_some_and(|a| a.starts_with("new-")) && !matches!(op, Op::AlbumCreate { .. }) => Ok(()),
                 Op::AlbumCreate { album, name, assets } => match self.client.create_album(name, assets) {
                     Ok(id) => {
-                        self.album_made(album, &id, name, assets);
-                        Ok(())
+                        self.done(&[seq], Some((album, &id, name, assets)), true)?;
+                        // The id mapping and removal of the create operation were committed together.
+                        albums_made += 1;
+                        continue;
                     }
+                    Err(e) if uncertain_create(&e) => return Err(uncertain_write()),
                     Err(e) => Err(e),
                 },
                 Op::AlbumAdd { album, assets } => self.client.add_to_album(album, assets),
@@ -682,7 +720,7 @@ impl Engine {
             };
             finish(&[seq], r, &label)?;
         }
-        Ok(sent)
+        Ok(sent + albums_made)
     }
 
     /// Write a picture's recipe to its metadata, and its turns and crop as Immich's own edits
@@ -724,39 +762,57 @@ impl Engine {
         Ok(())
     }
 
-    /// Remove sent (or dropped) ops from the queue and save it.
-    fn done(&self, seqs: &[u64]) {
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        q.ops.retain(|(s, _)| !seqs.contains(s));
-        self.save_queue(&q);
-        let waiting = q.ops.len();
-        drop(q);
-        self.set_status(|s| s.waiting = waiting);
+    /// Record the sequences before the request. If another save superseded an operation
+    /// since the send round was planned, skip this batch and replan on the next round.
+    fn begin_request(&self, seqs: &[u64]) -> Result<bool, api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !seqs.iter().all(|seq| writes.queue.ops.binary_search_by_key(seq, |(s, _)| *s).is_ok()) {
+            return Ok(false);
+        }
+        let mut next = writes.clone();
+        next.in_flight = seqs.to_vec();
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+        Ok(true)
     }
 
-    fn current(&self, seq: u64) -> Option<Op> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.iter().find(|(s, _)| *s == seq).map(|(_, o)| o.clone())
+    /// The caller can safely retry an idempotent request or one the server did not accept.
+    fn allow_retry(&self) -> Result<(), api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        next.in_flight.clear();
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)
     }
 
-    /// The server made an album: its id replaces the temporary one everywhere.
-    fn album_made(&self, temp: &str, id: &str, name: &str, assets: &[String]) {
-        {
-            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            for (_, op) in q.ops.iter_mut() {
+    /// Commit the acknowledgement, including any new album id, in the same checkpoint.
+    fn done(&self, seqs: &[u64], album_id: Option<(&str, &str, &str, &[String])>, acknowledged: bool) -> Result<(), api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        next.queue.ops.retain(|(s, _)| !seqs.contains(s));
+        next.in_flight.clear();
+        next.awaiting_readback |= acknowledged && self.data.is_some();
+        if let Some((temp, id, _, _)) = album_id {
+            for (_, op) in &mut next.queue.ops {
                 match op {
                     Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } | Op::AlbumRename { album, .. } | Op::AlbumDelete { album } if album == temp => *album = id.to_string(),
                     _ => {}
                 }
             }
-            self.save_queue(&q);
-        }
-        {
-            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(v) = sent.albums.remove(temp) {
-                sent.albums.insert(id.to_string(), v);
+            if let Some(entry) = next.sent.albums.remove(temp) {
+                next.sent.albums.insert(id.to_string(), entry);
             }
-            self.save_sent(&sent);
         }
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+        if let Some((_, id, name, assets)) = album_id {
+            self.remember_album(id, name, assets);
+        }
+        Ok(())
+    }
+
+    fn current(&self, seq: u64) -> Option<Op> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.iter().find(|(s, _)| *s == seq).map(|(_, o)| o.clone())
+    }
+
+    fn remember_album(&self, id: &str, name: &str, assets: &[String]) {
         let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
         m.albums.insert(id.to_string(), api::sync::Album { id: id.to_string(), name: name.to_string(), ..Default::default() });
         for a in assets {
@@ -837,6 +893,19 @@ impl Engine {
 /// How long a picture just written to is left alone (see `send_queue`).
 const REST: Duration = Duration::from_secs(5);
 
+/// A malformed response can also follow a successful POST.
+fn uncertain_create(e: &api::Error) -> bool {
+    match e {
+        api::Error::Network(_) | api::Error::Invalid(_) => true,
+        api::Error::Http { status, .. } => *status >= 500 || *status == 408,
+        _ => false,
+    }
+}
+
+pub(super) fn uncertain_write() -> api::Error {
+    api::Error::Local(crate::msg!("immich-write-uncertain", "Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.").into())
+}
+
 /// A failure after which the change stays in the queue for the next try.
 fn keeps(e: &api::Error) -> bool {
     match e {
@@ -856,6 +925,107 @@ fn sorted_keys(keys: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn account() -> Account {
+        Account { address: "https://photos.example.com".into(), ..Default::default() }
+    }
+
+    fn queue_album(engine: &Engine) -> u64 {
+        let mut writes = engine.writes.lock().unwrap();
+        let mut next = writes.clone();
+        let temp = next.queue.temp_album();
+        next.sent.albums.insert(temp.clone(), ("Test".into(), vec![]));
+        next.queue.push(Op::AlbumCreate { album: temp.clone(), name: "Test".into(), assets: vec![] });
+        let seq = next.queue.next;
+        next.queue.push(Op::AlbumRename { album: temp, name: "New name".into() });
+        engine.commit_writes(&mut writes, next).unwrap();
+        seq
+    }
+
+    #[test]
+    fn acknowledged_album_and_new_id_are_committed_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true).unwrap();
+        drop(e);
+
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        let writes = reopened.writes.lock().unwrap();
+        assert!(writes.in_flight.is_empty());
+        assert_eq!(writes.queue.ops, vec![(seq + 1, Op::AlbumRename { album: "server-id".into(), name: "New name".into() })]);
+        assert!(writes.sent.albums.contains_key("server-id"));
+        assert!(!writes.sent.albums.contains_key("new-1"));
+    }
+
+    #[test]
+    fn unable_to_save_acknowledgement_keeps_request_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("account");
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        let checkpoint = std::fs::read(data.join("writes.json")).unwrap();
+        let blocked = data.join("writes.json");
+        let backup = dir.path().join("saved");
+        std::fs::rename(&blocked, &backup).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(matches!(e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true), Err(api::Error::Local(_))));
+        assert_eq!(e.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+
+        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::rename(backup, &blocked).unwrap();
+        drop(e);
+        assert_eq!(std::fs::read(data.join("writes.json")).unwrap(), checkpoint);
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(reopened.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+    }
+
+    #[test]
+    fn reopening_a_retired_writer_does_not_wait_for_old_engine_clones() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        {
+            let _sending = e.sending.lock().unwrap();
+            assert!(e.retire_after(|| -> Result<(), String> { panic!("busy writer must reject before the switch") }).is_err());
+        }
+        assert!(e.retire_after(|| Err::<(), _>("library switch failed".into())).is_err());
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        e.retire_after(|| Ok(())).unwrap();
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert!(e.save_mirror().is_err(), "retired engine cannot write with a replacement open");
+        assert!(reopened.save_mirror().is_ok());
+    }
+
+    #[test]
+    fn interrupted_request_does_not_replay_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "immich::write::tests::interruption_child", "--ignored"])
+            .env("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR", &data)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(23), "{child:?}");
+        let e = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(e.waiting(), 2);
+        assert!(e.status().write_error.is_some());
+        assert_eq!(e.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture for interrupted_request_does_not_replay_after_restart"]
+    fn interruption_child() {
+        let dir = PathBuf::from(std::env::var_os("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR").unwrap());
+        let e = Engine::open_in(account(), Some(dir), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        std::process::exit(23);
+    }
 
     #[test]
     fn tag_paths() {
