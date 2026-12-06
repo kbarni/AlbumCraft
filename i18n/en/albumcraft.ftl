@@ -1977,6 +1977,12 @@ update-wait-for-work = Wait for the work in progress (export, import…) to fini
 ## Videos (video_view.rs)
 # the text the Immich server read in a picture (OCR)
 info-text-found = Text found
+# pictures and albums others share with the account on the Immich server
+immich-shared-by = Shared by { $name }
+immich-album-view-only = “{ $name }” is shared with you by { $owner } to look at: only they can change it.
+immich-shared-local-hint = Someone else’s picture: only they can change it on the server. Your notes and edits stay on this computer.
+immich-trash-not-yours = { $n } of these pictures are shared by someone else: only their owner can delete them.
+info-shared-by = Shared by
 info-length = Length
 video-panel = Video
 video-details = { $width } × { $height } · { $fps } fps · { $codec }

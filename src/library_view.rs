@@ -163,7 +163,8 @@ impl App {
         let mut add_to: Option<usize> = None;
         let mut new_album = false;
         ui.menu_button(crate::color_icons::atoms(ui.ctx(), label, 13.5), |ui| {
-            for (i, a) in self.store.albums.iter().enumerate() {
+            let view_only: Vec<bool> = (0..self.store.albums.len()).map(|i| self.album_view_only(i).is_some()).collect();
+            for (i, a) in self.store.albums.iter().enumerate().filter(|(i, _)| !view_only[*i]) {
                 if ui.button(&a.name).clicked() {
                     add_to = Some(i);
                     ui.close();
@@ -284,7 +285,8 @@ impl App {
                 self.open_editor(id);
             }
         if del
-            && let Source::Album(i) = self.source {
+            && let Source::Album(i) = self.source
+            && !self.refuse_view_only(i) {
                 let keys: Vec<String> = self.selection.iter().map(|&id| self.photos[id].key.clone()).collect();
                 if let Some(a) = self.store.albums.get_mut(i) {
                     a.keys.retain(|k| !keys.contains(k));
@@ -781,6 +783,7 @@ impl App {
             }
             self.album_menu(ui, format!("{} {}", icons::ALBUM, tr!("ctx-add-to-album")), &tray);
             if let Source::Album(ai) = self.source
+                && self.album_view_only(ai).is_none()
                 && ui.button(tr!("ctx-remove-from-album")).clicked() {
                     let keys: Vec<String> = tray.iter().map(|&t| self.photos[t].key.clone()).collect();
                     if let Some(a) = self.store.albums.get_mut(ai) {

@@ -27,6 +27,8 @@ pub struct ServerPeople {
     pub rects: HashMap<(String, u16), [f32; 4]>,
     /// Name fields of the People page being typed in, by person id.
     editing: HashMap<String, String>,
+    /// What others share with the account (their pictures and albums).
+    pub shared: crate::immich::Shared,
     /// The text the server read in its pictures, by key (found by the search box).
     pub texts: HashMap<String, String>,
     /// The faces of the picture open in the editor: its key, the `list_rev` they were read at.
@@ -44,6 +46,7 @@ impl App {
         sp.list = list;
         sp.hidden = hidden;
         sp.texts = self.lib.server_texts();
+        sp.shared = self.lib.server_shared();
         if let Source::ServerPerson(id) = &self.source
             && !self.server_people.pictures.contains_key(id)
         {
@@ -87,6 +90,26 @@ impl App {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// Someone else's album that the account may only look at: their name.
+    pub fn album_view_only(&self, idx: usize) -> Option<String> {
+        let a = self.store.albums.get(idx).filter(|a| a.server)?;
+        self.server_people.shared.albums.get(&a.name).filter(|s| !s.can_edit).map(|s| s.owner.clone())
+    }
+
+    /// Someone else's album (any role): their name.
+    pub fn album_shared_by(&self, idx: usize) -> Option<String> {
+        let a = self.store.albums.get(idx).filter(|a| a.server)?;
+        self.server_people.shared.albums.get(&a.name).map(|s| s.owner.clone())
+    }
+
+    /// Say that this album can't be changed here; true when so.
+    pub fn refuse_view_only(&mut self, idx: usize) -> bool {
+        let Some(owner) = self.album_view_only(idx) else { return false };
+        let name = self.store.albums[idx].name.clone();
+        self.toast(tr!("immich-album-view-only", name = name.as_str(), owner = owner.as_str()));
+        true
     }
 
     pub fn server_person(&self, id: &str) -> Option<&ServerPerson> {

@@ -67,6 +67,10 @@ pub struct SidebarCounts {
 /// (`immich://<connection>/<YYYY-MM>`), named as the Timeline names months.
 pub fn server_folder_name(path: &str) -> String {
     let last = path.rsplit('/').next().unwrap_or(path);
+    // the pictures someone shares with the account (`immich://…/@Ann`)
+    if let Some(owner) = last.strip_prefix(crate::immich::SHARED_FOLDER) {
+        return crate::i18n::tr!("immich-shared-by", name = owner);
+    }
     let month = last.split_once('-').and_then(|(y, m)| Some((y.parse::<i32>().ok()?, m.parse::<u32>().ok()?)));
     match month {
         Some((y, m)) if y > 0 && (1..=12).contains(&m) => crate::timeline::month_title(y, m),
@@ -2363,6 +2367,9 @@ impl App {
     }
 
     pub fn add_to_album(&mut self, idx: usize, ids: &[usize]) {
+        if self.refuse_view_only(idx) {
+            return;
+        }
         let mut keys: Vec<String> = ids.iter().map(|&id| self.photos[id].key.clone()).collect();
         // a server album holds only the server's pictures
         let server = self.store.albums.get(idx).is_some_and(|a| a.server);
@@ -2489,6 +2496,9 @@ impl App {
     /// Pictures dropped on the server (`album`: on one of its albums): this computer's are sent
     /// to it (and put in that album), the server's own are put in the album.
     pub fn drop_on_server(&mut self, ids: &[usize], album: Option<usize>) {
+        if album.is_some_and(|i| self.refuse_view_only(i)) {
+            return;
+        }
         let (server, local): (Vec<usize>, Vec<usize>) = ids.iter().partition(|&&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)));
         if let Some(i) = album
             && !server.is_empty()

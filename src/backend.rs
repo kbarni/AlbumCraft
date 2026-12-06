@@ -202,6 +202,11 @@ pub trait Library {
         Err(tr!("immich-not-here"))
     }
 
+    /// The pictures and albums others share with the account on the server.
+    fn server_shared(&self) -> crate::immich::Shared {
+        Default::default()
+    }
+
     /// The text the server read in its pictures, by key.
     fn server_texts(&self) -> std::collections::HashMap<String, String> {
         Default::default()

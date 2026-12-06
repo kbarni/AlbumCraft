@@ -376,7 +376,8 @@ impl Engine {
     fn open_with(account: Account, auth: Option<Auth>, data: Option<PathBuf>, cache: Option<PathBuf>) -> Result<Arc<Engine>, String> {
         let conn = account.connection();
         let address = Address::parse(&account.address).map_err(|e| e.to_string())?;
-        let mirror = data.as_ref().and_then(|d| read_json::<Mirror>(&d.join("mirror.json"))).unwrap_or_default();
+        let mut mirror = data.as_ref().and_then(|d| read_json::<Mirror>(&d.join("mirror.json"))).unwrap_or_default();
+        mirror.me = account.user_id.clone();
         let sent = data.as_ref().and_then(|d| read_json::<Sent>(&d.join("sent.json"))).unwrap_or_default();
         let queue = data.as_ref().and_then(|d| read_json::<write::Queue>(&d.join("queue.json"))).unwrap_or_default();
         let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| shown(&mirror, a)).count(), waiting: queue.ops.len(), ..Status::default() };
@@ -453,7 +454,14 @@ impl Engine {
             let key = self.key_of(a);
             let bytes = exif.and_then(|e| e.file_size_in_byte).unwrap_or(0);
             known.push((key.clone(), crate::catalogue::Details { dims: dims_of(a, exif, m.plain_dims.get(&a.id).copied()), taken, secs: None }));
-            months.entry(format!("{}/{month}", self.root())).or_default().push((key, taken.unwrap_or(0), bytes));
+            // the account's pictures and its partners' shown in its timeline: by month; others'
+            // (an album shared with it, a partner kept out of the timeline): one folder each
+            let folder = if m.mine(a) || m.partner(&a.owner_id) == Some(true) {
+                format!("{}/{month}", self.root())
+            } else {
+                format!("{}/{SHARED_FOLDER}{}", self.root(), folder_safe(&m.user_name(&a.owner_id).unwrap_or_else(|| a.owner_id.chars().take(8).collect())))
+            };
+            months.entry(folder).or_default().push((key, taken.unwrap_or(0), bytes));
         }
         (months.into_iter().collect(), known)
     }
@@ -1104,6 +1112,14 @@ impl crate::remote::Source for Engine {
     }
 
     fn trash(&self, keys: &[String]) -> Result<usize, String> {
+        // only its owner can put a picture in the trash
+        let others = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            keys.iter().filter(|k| self.asset_of(k).and_then(|id| m.assets.get(id)).is_some_and(|a| !m.mine(a))).count()
+        };
+        if others > 0 {
+            return Err(crate::msg!("immich-trash-not-yours", "{n} of these pictures are shared by someone else: only their owner can delete them.", n = others).into());
+        }
         Engine::trash(self, keys).map_err(|e| e.to_string())
     }
 }
@@ -1116,8 +1132,54 @@ pub const RENDERED_FROM: &str = "albumcraft.rendered-from";
 /// published (the picture they come from is shown, with its edits).
 fn shown(m: &Mirror, a: &Asset) -> bool {
     a.shown()
+        && m.visible(a)
+        // what a partner archived is theirs alone, unless it is in an album shared with us
+        && (m.mine(a) || a.visibility == "timeline" || m.in_an_album(&a.id))
         && (!a.is_video() || crate::video::is_video(&a.original_file_name))
         && !m.metadata.get(&a.id).is_some_and(|md| md.contains_key(RENDERED_FROM))
+}
+
+/// The folder of pictures someone shares with the account starts with this, then their name
+/// (`immich://<connection>/@Ann`).
+pub const SHARED_FOLDER: &str = "@";
+
+/// A name as one part of a folder path.
+fn folder_safe(name: &str) -> String {
+    name.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '_' } else { c }).collect()
+}
+
+/// An album someone else owns, shared with the account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedAlbum {
+    /// Its owner's name.
+    pub owner: String,
+    /// The account may add pictures to it and take them out (an editor, not a viewer).
+    pub can_edit: bool,
+}
+
+/// What others share with the account, as the window shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shared {
+    /// Pictures of someone else: key → their owner's name.
+    pub pictures: HashMap<String, String>,
+    /// Albums of someone else: name → who and what the account may do.
+    pub albums: HashMap<String, SharedAlbum>,
+}
+
+impl Engine {
+    /// The pictures and albums others share with the account.
+    pub fn shared(&self) -> Shared {
+        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+        let name = |id: &str| m.user_name(id).unwrap_or_else(|| id.chars().take(8).collect());
+        let pictures = m.assets.values().filter(|a| !m.mine(a) && shown(&m, a)).map(|a| (self.key_of(a), name(&a.owner_id))).collect();
+        let albums = m
+            .albums
+            .values()
+            .filter(|al| m.album_role(&al.id) != "owner")
+            .map(|al| (al.name.clone(), SharedAlbum { owner: m.album_owner(&al.id).map(name).unwrap_or_default(), can_edit: m.album_role(&al.id) == "editor" }))
+            .collect();
+        Shared { pictures, albums }
+    }
 }
 
 /// The last part of a tag path: `Places/France/Paris` → `Paris`.
@@ -1511,6 +1573,72 @@ mod tests {
         let sent = e.sent.lock().unwrap_or_else(PoisonError::into_inner).notes.get(&key1).map(|n| n.people.clone());
         assert_eq!(sent, Some(vec!["Dee".to_string()]), "the record has the picture's names as they will be");
         assert!(e.name_face(&key1, F1, " ").is_err());
+    }
+
+    #[test]
+    fn what_others_share_is_shown_and_kept_here() {
+        const P: &str = "3c27e4ea-29d7-451e-b777-3191930cda3b";
+        const F: &str = "4c27e4ea-29d7-451e-b777-3191930cda3b";
+        const Z: &str = "5c27e4ea-29d7-451e-b777-3191930cda3b";
+        let e = filled();
+        {
+            let mut m = e.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            m.me = "me".into();
+            for id in [ID, ID2] {
+                if let Some(a) = m.assets.get_mut(id) {
+                    a.owner_id = "me".into();
+                }
+            }
+            m.apply(line("UserV1", serde_json::json!({"id": "pat", "name": "Pat"})));
+            m.apply(line("UserV1", serde_json::json!({"id": "fay", "name": "", "email": "fay@x.org"})));
+            m.apply(line("PartnerV1", serde_json::json!({"sharedById": "pat", "sharedWithId": "me", "inTimeline": true})));
+            m.apply(line("PartnerAssetV2", serde_json::json!({"id": P, "ownerId": "pat", "type": "IMAGE", "visibility": "timeline", "originalFileName": "p.jpg", "localDateTime": "2004-11-18T12:00:00.000Z"})));
+            m.apply(line("PartnerAssetExifV1", serde_json::json!({"assetId": P, "description": "Pat's"})));
+            m.apply(line("AlbumAssetCreateV2", serde_json::json!({"id": F, "ownerId": "fay", "type": "IMAGE", "visibility": "timeline", "originalFileName": "f.jpg", "localDateTime": "2005-01-29T12:00:00.000Z"})));
+            m.apply(line("AlbumV2", serde_json::json!({"id": "fal", "name": "Fay's trip"})));
+            m.apply(line("AlbumUserV1", serde_json::json!({"albumId": "fal", "userId": "fay", "role": "owner"})));
+            m.apply(line("AlbumUserV1", serde_json::json!({"albumId": "fal", "userId": "me", "role": "viewer"})));
+            m.apply(line("AlbumToAssetV1", serde_json::json!({"albumId": "fal", "assetId": F})));
+            // a stranger's picture the stream may still hold: not shown
+            m.apply(line("AssetV2", serde_json::json!({"id": Z, "ownerId": "zed", "type": "IMAGE", "visibility": "timeline", "originalFileName": "z.jpg"})));
+        }
+        let (folders, _) = e.folders();
+        let folder_of = |id: &str| folders.iter().find(|(_, list)| list.iter().any(|(k, _, _)| k.contains(id))).map(|(p, _)| p.rsplit('/').next().unwrap_or_default().to_string());
+        assert_eq!(folder_of(P).as_deref(), Some("2004-11"), "a partner in the timeline: by month");
+        assert_eq!(folder_of(F).as_deref(), Some("@fay@x.org"), "an album's: its owner's folder");
+        assert_eq!(folder_of(Z), None);
+        let shared = e.shared();
+        assert_eq!(shared.pictures.len(), 2);
+        assert!(shared.pictures.iter().any(|(k, n)| k.contains(P) && n == "Pat"));
+        assert_eq!(shared.albums.get("Fay's trip"), Some(&SharedAlbum { owner: "fay@x.org".into(), can_edit: false }));
+        assert!(!shared.albums.contains_key("March"), "ours");
+        // notes on others' pictures and changes to an album we may only look at stay here
+        let mut store = store_of(&e.take_changes());
+        let key = |id: &str| store.meta.keys().find(|k| k.contains(id)).cloned().unwrap_or_default();
+        let (kp, k1) = (key(P), key(ID));
+        assert_eq!(store.meta[&kp].caption, "Pat's");
+        if let Some(m) = store.meta.get_mut(&kp) {
+            m.caption = "Mine now".into();
+        }
+        if let Some(m) = store.meta.get_mut(&k1) {
+            m.caption = "Sea".into();
+        }
+        if let Some(a) = store.albums.iter_mut().find(|a| a.name == "Fay's trip") {
+            a.keys.push(k1.clone());
+        }
+        e.queue_from(&store);
+        assert_eq!(ops(&e), vec![Op::Caption { asset: ID.into(), text: "Sea".into() }]);
+        assert!(e.take_changes().notes.is_empty(), "the server's caption is not given back over ours");
+        // someone else's album gone from the window: not deleted on the server
+        store.albums.retain(|a| a.name != "Fay's trip");
+        e.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clear();
+        e.queue_from(&store);
+        assert!(ops(&e).is_empty(), "{:?}", ops(&e));
+        // only the owner can delete a picture
+        assert!(crate::remote::Source::trash(&*e, std::slice::from_ref(&kp)).is_err());
+        // the partner stops sharing
+        e.mirror.write().unwrap_or_else(PoisonError::into_inner).apply(line("PartnerDeleteV1", serde_json::json!({"sharedById": "pat", "sharedWithId": "me"})));
+        assert_eq!(e.shared().pictures.len(), 1);
     }
 
     #[test]
