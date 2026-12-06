@@ -338,6 +338,8 @@ pub struct Engine {
     status: Mutex<Status>,
     /// Sync now rather than at the next tick (the window asked for a rescan).
     poke: AtomicBool,
+    /// The server refused to send the text it read in pictures (a version before OCR).
+    no_ocr: AtomicBool,
     data: Option<PathBuf>,
     cache: Option<PathBuf>,
     /// One original downloaded at a time per picture.
@@ -387,6 +389,7 @@ impl Engine {
             sent: Mutex::new(sent),
             status: Mutex::new(status),
             poke: AtomicBool::new(true),
+            no_ocr: AtomicBool::new(false),
             data,
             downloading: Mutex::new(BTreeSet::new()),
             queue: Mutex::new(queue),
@@ -738,6 +741,32 @@ impl Engine {
             apply(&mut batch);
             if !self.mirror.read().unwrap_or_else(PoisonError::into_inner).reset_asked {
                 break;
+            }
+        }
+        // the text Immich read in pictures, asked for apart: a server without OCR refuses it
+        if !self.no_ocr.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+            let mut batch = Vec::with_capacity(BATCH);
+            let mut apply = |batch: &mut Vec<api::sync::Line>| {
+                let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+                for line in batch.drain(..) {
+                    if line.kind != "SyncCompleteV1" {
+                        changed = true;
+                    }
+                    m.apply(line);
+                }
+            };
+            let r = self.client.sync_stream(api::sync::OCR_TYPES, false, &mut |line| {
+                batch.push(line);
+                if batch.len() >= BATCH {
+                    apply(&mut batch);
+                }
+                !stop.load(Ordering::Relaxed)
+            });
+            apply(&mut batch);
+            match r {
+                Ok(()) => {}
+                Err(api::Error::Http { status: 400, .. }) => self.no_ocr.store(true, Ordering::Relaxed),
+                Err(e) => return Err(e),
             }
         }
         if !new_ids.is_empty() {

@@ -332,6 +332,12 @@ impl Engine {
         let _ = self.save_mirror();
     }
 
+    /// The text Immich read in each shown picture, by key (for the search box).
+    pub fn texts(&self) -> HashMap<String, String> {
+        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+        m.texts().into_iter().filter_map(|(id, t)| Some((self.key_of(m.assets.get(id).filter(|a| shown(&m, a))?), t))).collect()
+    }
+
     /// Immich's smart search: the keys of the shown pictures that match the text, or that
     /// look like a picture of this server (another picture: nothing), best first.
     pub fn smart_search(&self, query: &crate::smart_search::Query) -> Result<Vec<String>, String> {

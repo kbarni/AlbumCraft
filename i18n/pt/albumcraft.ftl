@@ -1969,6 +1969,8 @@ update-start-failed = Não foi possível iniciar a atualização ({ $error })
 update-wait-for-work = Espere o trabalho em andamento (exportação, importação…) terminar; a atualização reinicia o app.
 
 ## Videos (video_view.rs)
+# the text the Immich server read in a picture (OCR)
+info-text-found = Texto lido
 info-length = Duração
 video-panel = Vídeo
 video-details = { $width } × { $height } · { $fps } fps · { $codec }

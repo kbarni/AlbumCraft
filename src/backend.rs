@@ -202,6 +202,11 @@ pub trait Library {
         Err(tr!("immich-not-here"))
     }
 
+    /// The text the server read in its pictures, by key.
+    fn server_texts(&self) -> std::collections::HashMap<String, String> {
+        Default::default()
+    }
+
     /// The faces Immich found on a server picture, with their people.
     fn server_faces(&self, _key: &str) -> Vec<crate::immich::people::PictureFace> {
         vec![]

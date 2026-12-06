@@ -1410,6 +1410,11 @@ impl App {
                     text.push(' ');
                     text.push_str(n);
                 }
+                // the text Immich read in the picture
+                if let Some(t) = self.server_people.texts.get(&p.key) {
+                    text.push(' ');
+                    text.push_str(t);
+                }
                 if let Some((_, _, words)) = self.geo.place_terms.get(&p.key) {
                     for w in words {
                         text.push(' ');

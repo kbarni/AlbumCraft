@@ -27,6 +27,8 @@ pub struct ServerPeople {
     pub rects: HashMap<(String, u16), [f32; 4]>,
     /// Name fields of the People page being typed in, by person id.
     editing: HashMap<String, String>,
+    /// The text the server read in its pictures, by key (found by the search box).
+    pub texts: HashMap<String, String>,
     /// The faces of the picture open in the editor: its key, the `list_rev` they were read at.
     picture: Option<(String, u64, Vec<PictureFace>)>,
 }
@@ -41,6 +43,7 @@ impl App {
         sp.rects = list.iter().chain(&hidden).flat_map(|p| p.faces.iter()).map(|f| ((f.key.clone(), f.index), f.rect)).collect();
         sp.list = list;
         sp.hidden = hidden;
+        sp.texts = self.lib.server_texts();
         if let Source::ServerPerson(id) = &self.source
             && !self.server_people.pictures.contains_key(id)
         {

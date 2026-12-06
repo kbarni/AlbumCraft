@@ -186,6 +186,7 @@ impl App {
         if video {
             row(ui, &tr!("info-length"), self.durations.get(&id).map(|&s| crate::video::fmt_duration(f64::from(s))));
         }
+        row(ui, &tr!("info-text-found"), self.server_people.texts.get(&p.key).cloned());
         row(ui, &tr!("info-file"), Some([format, Some(fmt_bytes(p.bytes))].into_iter().flatten().collect::<Vec<_>>().join(" · ")));
         if let Some(c) = c {
             let focal = c.focal_mm.map(|f| match c.focal_35mm {

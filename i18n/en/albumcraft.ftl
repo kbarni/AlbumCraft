@@ -1975,6 +1975,8 @@ update-start-failed = Couldn't start the update ({ $error })
 update-wait-for-work = Wait for the work in progress (export, import…) to finish; the update restarts the app.
 
 ## Videos (video_view.rs)
+# the text the Immich server read in a picture (OCR)
+info-text-found = Text found
 info-length = Length
 video-panel = Video
 video-details = { $width } × { $height } · { $fps } fps · { $codec }

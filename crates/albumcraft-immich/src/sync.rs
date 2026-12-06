@@ -17,6 +17,9 @@ use crate::Error;
 /// no pictures of albums shared by others).
 pub const TYPES: &[&str] = &["AssetsV2", "AssetExifsV1", "AssetEditsV1", "AssetMetadataV1", "AlbumsV2", "AlbumToAssetsV1", "PeopleV1", "AssetFacesV3", "StacksV1"];
 
+/// Asked for apart: the text Immich read in pictures (servers before OCR refuse the type).
+pub const OCR_TYPES: &[&str] = &["AssetOcrV1"];
+
 /// One line of the stream, its data still unparsed.
 #[derive(Debug, Clone)]
 pub struct Line {
@@ -182,6 +185,31 @@ pub struct Person {
     pub face_asset_id: Option<String>,
 }
 
+/// A piece of text Immich read in a picture (`AssetOcrV1`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Ocr {
+    pub id: String,
+    pub asset_id: String,
+    pub text: String,
+    pub is_visible: bool,
+}
+
+impl Mirror {
+    /// The text read in each picture, its pieces in order, by asset id.
+    pub fn texts(&self) -> BTreeMap<&str, String> {
+        let mut out: BTreeMap<&str, String> = BTreeMap::new();
+        for o in self.ocr.values().filter(|o| o.is_visible && !o.text.trim().is_empty()) {
+            let t = out.entry(o.asset_id.as_str()).or_default();
+            if !t.is_empty() {
+                t.push(' ');
+            }
+            t.push_str(o.text.trim());
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Face {
@@ -253,6 +281,8 @@ pub struct Mirror {
     pub album_assets: BTreeSet<(String, String)>,
     pub people: BTreeMap<String, Person>,
     pub faces: BTreeMap<String, Face>,
+    /// The text Immich read in pictures, by id of the piece of text.
+    pub ocr: BTreeMap<String, Ocr>,
     pub stacks: BTreeMap<String, Stack>,
     pub edits: BTreeMap<String, Edit>,
     /// (asset id, key) → value: AlbumCraft keeps its edit recipe under `albumcraft.edits`.
@@ -304,6 +334,13 @@ impl Mirror {
                 self.plain_dims.remove(&id);
                 self.exif.remove(&id);
                 self.metadata.remove(&id);
+                self.ocr.retain(|_, o| o.asset_id != id);
+            }),
+            "AssetOcrV1" => parse::<Ocr>(d).filter(|o| !o.id.is_empty()).map(|o| {
+                self.ocr.insert(o.id.clone(), o);
+            }),
+            "AssetOcrDeleteV1" => str_field(&d, "id").map(|id| {
+                self.ocr.remove(&id);
             }),
             "AssetExifV1" => parse::<Exif>(d).filter(|e| !e.asset_id.is_empty()).map(|e| {
                 self.exif.insert(e.asset_id.clone(), e);
@@ -435,6 +472,9 @@ mod tests {
 {"type":"PersonV1","data":{"id":"p1","name":"Ann","isHidden":false},"ack":"PersonV1|1"}
 {"type":"AssetFaceV3","data":{"id":"f1","assetId":"a1","personId":"p1","isVisible":true,"deletedAt":null,"imageWidth":500,"imageHeight":400,"boundingBoxX1":100,"boundingBoxY1":40,"boundingBoxX2":150,"boundingBoxY2":100},"ack":"AssetFaceV3|1"}
 {"type":"AssetEditV1","data":{"id":"e1","assetId":"a1","sequence":0,"action":"crop","parameters":{"x":0,"y":0,"width":10,"height":10}},"ack":"AssetEditV1|1"}
+{"type":"AssetOcrV1","data":{"id":"o1","assetId":"a1","text":"BALDUR","isVisible":true,"textScore":0.9},"ack":"AssetOcrV1|1"}
+{"type":"AssetOcrV1","data":{"id":"o2","assetId":"a1","text":" SEATOURS ","isVisible":true},"ack":"AssetOcrV1|2"}
+{"type":"AssetOcrV1","data":{"id":"o3","assetId":"a1","text":"hidden","isVisible":false},"ack":"AssetOcrV1|3"}
 {"type":"SomethingNewV9","data":{"x":1},"ack":"SomethingNewV9|1"}
 {"type":"AssetExifV1","data":{"assetId":7},"ack":"AssetExifV1|2"}
 {"type":"SyncCompleteV1","data":{},"ack":"SyncCompleteV1|1"}
@@ -460,6 +500,7 @@ mod tests {
         assert_eq!(m.assets["a2"].duration, Some(23133));
         assert_eq!(m.assets["a4"].duration, Some(62500));
         assert!(!m.assets["a3"].shown(), "the locked folder is never shown");
+        assert_eq!(m.texts().get("a1").map(String::as_str), Some("BALDUR SEATOURS"));
         assert_eq!(m.exif["a1"].rating, Some(4));
         assert_eq!(m.exif["a1"].description.as_deref(), Some("Beach"));
         assert!(m.album_assets.contains(&("al".to_string(), "a1".to_string())));
