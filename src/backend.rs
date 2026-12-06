@@ -65,6 +65,11 @@ pub trait Library {
     /// What the last scan found in these folders, from the catalogue cache, to show until the
     /// scan's result arrives; it arrives as `Done::Cached` (nothing when there is no cache).
     fn cached(&self, roots: Vec<String>, excluded: Vec<String>);
+    /// Every folder under these library folders, left-out ones included (`Done::FolderList`).
+    fn list_folders(&self, roots: Vec<String>);
+    /// Watch this folder (None: stop) for new pictures (`Done::HotFolder`), passing over the
+    /// left-out folders.
+    fn watch_folder(&self, folder: Option<String>, excluded: Vec<String>);
     /// Keep what the window knows about the pictures for the next start: in the background, or
     /// before returning when `now` (the window closes).
     fn save_catalogue(&self, cat: crate::catalogue::Catalogue, now: bool);
@@ -239,6 +244,8 @@ pub struct LocalLibrary {
     saving: Option<JoinHandle<Result<(), String>>>,
     /// A save that finished (or failed) before it could go to another thread.
     saved: Option<Result<(), String>>,
+    /// Stops the thread watching the hot folder.
+    watching: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl LocalLibrary {
@@ -256,7 +263,7 @@ impl LocalLibrary {
         // No analyser yet: each feature adds its own when its pack of networks is there (the
         // window tells which search pack to use, `use_search_pack`).
         let analysis = crate::analysis::Analysis::new(pool.clone(), send, crate::ai::store::analysis_dir());
-        LocalLibrary { pool, tx, wake, analysis, grouping: Arc::new(std::sync::atomic::AtomicU8::new(IDLE)), next_grouping: Default::default(), saving: None, saved: None }
+        LocalLibrary { pool, tx, wake, analysis, grouping: Arc::new(std::sync::atomic::AtomicU8::new(IDLE)), next_grouping: Default::default(), saving: None, saved: None, watching: Default::default() }
     }
 
     /// Sends an answer to the window and wakes it; for use on any thread.
@@ -377,6 +384,41 @@ impl Library for LocalLibrary {
             })
             .unwrap_or_default();
             send(Done::Scan(found, truncated, inis));
+        });
+    }
+
+    fn list_folders(&self, roots: Vec<String>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let (list, truncated) = std::panic::catch_unwind(|| library::list_folders(&roots, 20_000)).unwrap_or_default();
+            send(Done::FolderList(list, truncated));
+        });
+    }
+
+    fn watch_folder(&self, folder: Option<String>, excluded: Vec<String>) {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let Ok(mut watching) = self.watching.lock() else { return };
+        if let Some(stop) = watching.take() {
+            stop.store(true, Relaxed);
+        }
+        let Some(folder) = folder else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        *watching = Some(stop.clone());
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let mut watch = library::Watch::default();
+            let dir = Path::new(&folder);
+            while !stop.load(Relaxed) {
+                // a disk taken out: wait for it, without taking its pictures for new ones after
+                if dir.is_dir() {
+                    let new = watch.look(library::picture_files(dir, &excluded));
+                    if !new.is_empty() && !stop.load(Relaxed) {
+                        let (found, _) = library::scan_roots_except(std::slice::from_ref(&folder), &excluded, library::SCAN_LIMIT);
+                        send(Done::HotFolder { folder: folder.clone(), found, new });
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
         });
     }
 
@@ -821,6 +863,36 @@ mod tests {
 
     fn next(rx: &Receiver<Done>) -> Done {
         rx.recv_timeout(Duration::from_secs(20)).expect("an answer")
+    }
+
+    /// About 6 s of real waiting: run with `cargo test hot_folder -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hot_folder_reports_a_new_picture_once_written() {
+        let path = std::env::temp_dir().join(format!("albumcraft-hot-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let root = path.to_string_lossy().into_owned();
+        std::fs::write(path.join("old.jpg"), b"x").unwrap();
+        let (lib, rx) = local();
+        lib.watch_folder(Some(root.clone()), vec![]);
+        std::thread::sleep(Duration::from_millis(500));
+        // written in two steps, like a camera program
+        let new = path.join("shot.jpg");
+        std::fs::write(&new, b"half").unwrap();
+        std::thread::sleep(Duration::from_millis(1600));
+        std::fs::write(&new, b"half and the rest").unwrap();
+        match rx.recv_timeout(Duration::from_secs(6)).expect("an answer") {
+            Done::HotFolder { folder, found, new: keys } => {
+                assert_eq!(folder, root);
+                assert_eq!(keys, vec![new.to_string_lossy().into_owned()]);
+                assert_eq!(found.iter().map(|(_, f)| f.len()).sum::<usize>(), 2);
+                assert_eq!(found[0].1.iter().find(|f| f.0 == keys[0]).map(|f| f.2), Some(17));
+            }
+            _ => panic!("not the hot folder"),
+        }
+        lib.watch_folder(None, vec![]);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "nothing more");
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]

@@ -11,7 +11,6 @@ button-remove = Remover
 button-save = Salvar
 add-folder = Adicionar pasta…
 scan-again = Analisar novamente
-removed-root = { $path } foi removida da biblioteca. As fotos e as suas anotações sobre elas estão intactas.
 
 ## Settings dialog
 
@@ -226,13 +225,54 @@ settings-updates-check-now = Procurar agora
 
 settings-folders-intro = A biblioteca mostra as fotos dessas pastas e de suas subpastas onde elas estão: nada é copiado nem movido. Para copiar fotos de um cartão de memória ou de uma câmera, use Importar.
 settings-folders-none = Nenhuma pasta ainda: fotos de exemplo são mostradas no lugar.
-settings-folders-remove-hint = Deixar de mostrar esta pasta (as fotos dela e as suas anotações sobre elas são mantidas)
 settings-folders-rescan-hint = Procurar agora fotos novas, alteradas e excluídas
-settings-excluded-title = Left out folders
-settings-excluded-intro = Folders inside a library folder that are not shown, with everything under them (for example Screenshots).
-settings-excluded-none = Nothing is left out.
-settings-excluded-add = Leave out a folder
-settings-excluded-remove-hint = Show this folder again
+folders-title = Pastas da biblioteca
+folders-intro = Escolha quais pastas e subpastas a biblioteca mostra.
+folders-safe = Os seus ficheiros ficam onde estão: nada é copiado, movido ou apagado.
+folders-reading = A ler as pastas…
+folders-search = Procurar uma pasta
+folders-truncated = Há demasiadas pastas: só as primeiras 20 000 são listadas.
+folders-legend-on = Mostrada
+folders-legend-partial = Mostrada em parte
+folders-legend-off = Excluída
+folders-summary = { $roots ->
+    [one] 1 pasta da biblioteca
+   *[other] { $roots } pastas da biblioteca
+} · { $out ->
+    [0] nada excluído
+    [one] 1 subpasta excluída
+   *[other] { $out } subpastas excluídas
+}
+folders-note = Uma pasta desmarcada não é mostrada na biblioteca, com tudo o que contém; as suas notas sobre as fotos mantêm-se. As novas subpastas seguem a escolha da pasta onde estão.
+folders-reread-hint = Ler de novo as pastas do disco
+folders-save = Guardar
+folders-saved = As pastas da biblioteca foram alteradas.
+folders-root-on-hint = Desmarcar para retirar esta pasta da biblioteca
+folders-root-off-hint = Marcar para manter esta pasta na biblioteca
+folders-on-hint = Desmarcar para excluir esta pasta da biblioteca, com tudo o que contém
+folders-off-hint = Marcar para mostrar esta pasta na biblioteca
+folders-badge-removed = Retirada
+folders-badge-off = Excluída
+settings-folders-left-out = { $n ->
+    [one] 1 subpasta está excluída.
+   *[other] { $n } subpastas estão excluídas.
+}
+settings-folders-manage = Escolher pastas…
+settings-folders-manage-hint = Adicionar pastas à biblioteca e marcar as subpastas a mostrar
+hot-title = Pasta vigiada
+hot-intro = Uma pasta vigiada para novas fotos, por exemplo aquela onde uma câmara ligada grava as fotografias: aparecem na biblioteca assim que são escritas.
+hot-watch = Vigiar a pasta
+hot-none = Nenhuma pasta escolhida.
+hot-choose = Escolher…
+hot-choose-title = Escolher a pasta vigiada
+hot-show = Abrir cada nova foto
+hot-show-hint = Mostrar a foto mais recente no visualizador assim que chega
+hot-added-to-library = { $path } foi adicionada à biblioteca.
+hot-left-out = Essa pasta está excluída da biblioteca: marque-a primeiro em Escolher pastas….
+hot-new = { $n ->
+    [one] Nova foto: { $name }
+   *[other] { $n } novas fotos, a última { $name }
+}
 
 settings-edit-opens = A aba Editar abre em
 settings-edit-basic = Básico: correções com um clique e ferramentas

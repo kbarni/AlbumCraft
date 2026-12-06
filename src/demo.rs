@@ -186,6 +186,12 @@ impl App {
             use crate::settings_view::SettingsSection;
             let wanted = std::env::var("ALBUMCRAFT_SHOT_SECTION").unwrap_or_default().to_lowercase();
             let section = SettingsSection::ALL.into_iter().find(|s| format!("{s:?}").to_lowercase() == wanted).unwrap_or_default();
+            if section == SettingsSection::Folders {
+                // a hot folder, as for a tethered camera
+                self.store.hot_folder = "/home/me/Pictures/Tethered".into();
+                self.store.hot_folder_on = true;
+                self.store.hot_folder_show = true;
+            }
             self.open_settings(section);
         }
         if shot_view == "export" {
@@ -522,6 +528,31 @@ impl App {
                 // the pictures of a parent tag (and of the tags under it)
                 _ => self.search_terms = vec![SearchTerm::Tag("Nature".into())],
             }
+        }
+        if shot_view == "folders" {
+            // the Library folders dialog over a made-up disk (nothing is read)
+            let list: Vec<(String, usize)> = [
+                ("/home/me/Pictures", 26), ("/home/me/Pictures/Holidays/Italy", 312), ("/home/me/Pictures/Holidays/Spain", 174),
+                ("/home/me/Pictures/Family", 562), ("/home/me/Pictures/Screenshots", 200), ("/home/me/Desktop", 25),
+                ("/home/me/Downloads/Photos", 84), ("/home/me/Downloads/Temp", 36),
+            ]
+            .iter()
+            .map(|(p, n)| (p.to_string(), *n))
+            .collect();
+            let roots: Vec<String> = ["/home/me/Pictures", "/home/me/Desktop", "/home/me/Downloads"].map(String::from).to_vec();
+            let excluded: Vec<String> = ["/home/me/Pictures/Screenshots", "/home/me/Downloads/Temp"].map(String::from).to_vec();
+            let expanded = ["/home/me/Pictures", "/home/me/Pictures/Holidays", "/home/me/Downloads"].map(String::from).into_iter().collect();
+            self.dialog = Some(Dialog::Folders(Box::new(crate::folders_view::FoldersDialog {
+                roots,
+                removed: Default::default(),
+                excluded,
+                list,
+                reading: false,
+                truncated: false,
+                expanded,
+                filter: String::new(),
+                from_settings: false,
+            })));
         }
         if shot_view == "immich" {
             // the sign-in dialog, filled in (nothing is sent)

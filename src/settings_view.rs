@@ -211,35 +211,62 @@ impl App {
     fn settings_folders(&mut self, ui: &mut egui::Ui) {
         note(ui, &tr!("settings-folders-intro"));
         ui.add_space(6.0);
-        if self.store.roots.is_empty() {
+        let roots: Vec<String> = self.store.roots.iter().filter(|r| !crate::remote::is_remote(r)).cloned().collect();
+        if roots.is_empty() {
             ui.weak(tr!("settings-folders-none"));
         }
-        let mut remove = None;
-        egui::Grid::new("settings_roots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-            for (i, r) in self.store.roots.iter().enumerate() {
+        egui::Grid::new("settings_roots").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            for r in &roots {
                 ui.label(format!("{} {r}", icons::FOLDER));
                 let n: usize = self.folders.iter().filter(|f| under(&f.path, r)).map(|f| f.photos.len()).sum();
                 ui.label(RichText::new(tr!("count-pictures", n = n)).weak());
-                if ui.small_button(tr!("button-remove")).on_hover_text(tr!("settings-folders-remove-hint")).clicked() {
-                    remove = Some(i);
-                }
                 ui.end_row();
             }
         });
-        if let Some(i) = remove.filter(|&i| i < self.store.roots.len()) {
-            let path = self.store.roots.remove(i);
-            self.dirty = true;
-            self.rescan();
-            self.undoable(tr!("removed-root", path = path.as_str()), Undo::Root { at: i, path });
+        if !self.store.excluded.is_empty() {
+            ui.label(RichText::new(tr!("settings-folders-left-out", n = self.store.excluded.len())).weak());
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::ADD, tr!("add-folder")), 13.5))).clicked() {
-                self.add_library_folder();
+            if ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::FOLDER, tr!("settings-folders-manage")), 13.5))).on_hover_text(tr!("settings-folders-manage-hint")).clicked() {
+                self.open_folders(true);
             }
             if ui.button(format!("{} {}", icons::REFRESH, tr!("scan-again"))).on_hover_text(tr!("settings-folders-rescan-hint")).clicked() {
                 self.rescan();
             }
+        });
+        ui.add_space(14.0);
+        group(ui, &tr!("hot-title"));
+        note(ui, &tr!("hot-intro"));
+        ui.add_space(4.0);
+        let mut on = self.store.hot_folder_on;
+        if ui.checkbox(&mut on, tr!("hot-watch")).changed() {
+            if on && self.store.hot_folder.is_empty() {
+                self.choose_hot_folder();
+            } else {
+                self.store.hot_folder_on = on;
+                self.dirty = true;
+                self.watch_hot_folder();
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if self.store.hot_folder.is_empty() {
+                ui.weak(tr!("hot-none"));
+            } else {
+                ui.label(format!("{} {}", icons::FOLDER, self.store.hot_folder));
+            }
+            if ui.small_button(tr!("hot-choose")).clicked() {
+                self.choose_hot_folder();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.add_enabled_ui(self.store.hot_folder_on, |ui| {
+                if ui.checkbox(&mut self.store.hot_folder_show, tr!("hot-show")).on_hover_text(tr!("hot-show-hint")).changed() {
+                    self.dirty = true;
+                }
+            });
         });
         ui.add_space(14.0);
         group(ui, &tr!("settings-folder-view"));
@@ -258,32 +285,6 @@ impl App {
         ui.radio_value(&mut self.store.timeline_oldest_first, true, tr!("timeline-oldest-first"));
         if self.store.timeline_oldest_first != before {
             self.dirty = true;
-        }
-        ui.add_space(14.0);
-        group(ui, &tr!("settings-excluded-title"));
-        note(ui, &tr!("settings-excluded-intro"));
-        ui.add_space(6.0);
-        if self.store.excluded.is_empty() {
-            ui.weak(tr!("settings-excluded-none"));
-        }
-        let mut show_again = None;
-        egui::Grid::new("settings_excluded").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            for (i, e) in self.store.excluded.iter().enumerate() {
-                ui.label(format!("{} {e}", icons::FOLDER));
-                if ui.small_button(tr!("button-remove")).on_hover_text(tr!("settings-excluded-remove-hint")).clicked() {
-                    show_again = Some(i);
-                }
-                ui.end_row();
-            }
-        });
-        if let Some(i) = show_again.filter(|&i| i < self.store.excluded.len()) {
-            self.store.excluded.remove(i);
-            self.dirty = true;
-            self.rescan();
-        }
-        ui.add_space(8.0);
-        if ui.add_enabled(!self.store.roots.is_empty(), egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::ADD, tr!("settings-excluded-add")), 13.5))).clicked() {
-            self.add_excluded_folder();
         }
         ui.add_space(14.0);
         group(ui, &tr!("settings-xmp-title"));

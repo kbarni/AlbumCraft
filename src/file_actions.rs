@@ -223,6 +223,10 @@ impl App {
             self.remove_folder_from_library(&f.path);
             ui.close();
         }
+        if ui.button(tr!("menu-folders")).clicked() {
+            self.open_folders(false);
+            ui.close();
+        }
         if ui.button(tr!("folder-trash")).clicked() {
             self.ask_trash_folder(&f.path);
             ui.close();

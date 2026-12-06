@@ -316,6 +316,16 @@ pub struct Store {
     /// The Timeline starts with the oldest month instead of the newest.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timeline_oldest_first: bool,
+    /// The hot folder: a library folder (or one inside it) watched for new pictures, such as
+    /// the one a tethered camera saves into (empty: none chosen).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hot_folder: String,
+    /// The hot folder is watched.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hot_folder_on: bool,
+    /// Each new picture of the hot folder is opened in the viewer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hot_folder_show: bool,
     /// The date scrubber beside the grid is hidden (its button at the top right of the grid).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scrubber_hidden: bool,
@@ -585,6 +595,9 @@ impl Default for Store {
             bar_style: BarStyle::Compact,
             scroll_mode: ScrollMode::Speed,
             timeline_oldest_first: false,
+            hot_folder: String::new(),
+            hot_folder_on: false,
+            hot_folder_show: false,
             scrubber_hidden: false,
             edit_advanced: false,
             hist_rgb: false,
@@ -1367,6 +1380,108 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut 
     }
 }
 
+/// Every folder under `roots` that holds pictures, left-out ones included (for the dialog that
+/// chooses what is left out), with how many pictures each holds itself. Stops after `limit`
+/// folders (the flag is then true); hidden and system folders are passed over, like a scan.
+pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bool) {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, usize)>, limit: usize) {
+        if depth > 12 || out.len() >= limit {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut pictures = 0;
+        let mut subdirs = vec![];
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if is_skipped_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else { continue };
+            if md.is_dir() {
+                subdirs.push(path);
+            } else if is_picture_file(&path, &md) {
+                pictures += 1;
+            }
+        }
+        if pictures > 0 {
+            out.push((dir.to_string_lossy().into_owned(), pictures));
+        }
+        subdirs.sort();
+        for s in subdirs {
+            walk(&s, depth + 1, out, limit);
+        }
+    }
+    let mut out = vec![];
+    for r in &distinct_roots(roots) {
+        walk(Path::new(r), 0, &mut out, limit);
+    }
+    let full = out.len() >= limit;
+    (out, full)
+}
+
+/// The pictures in `dir` and its folders (four levels down at most, left-out ones passed over):
+/// path, size, date modified. For watching a folder: cheaper than a scan, nothing sorted.
+pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)> {
+    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) {
+        if depth > 4 || is_excluded(dir, excluded) {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if is_skipped_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else { continue };
+            if md.is_dir() {
+                walk(&path, depth + 1, excluded, out);
+            } else if is_picture_file(&path, &md) {
+                let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                out.push((path.to_string_lossy().into_owned(), md.len(), modified));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, 0, excluded, &mut out);
+    out
+}
+
+/// What watching a folder found since the last look (`Watch::look`).
+#[derive(Default)]
+pub struct Watch {
+    /// The files seen whole (path → size, date).
+    known: HashMap<String, (u64, i64)>,
+    /// New files seen once: they count when they are the same at the next look (a camera
+    /// program writes a file in several steps).
+    growing: HashMap<String, (u64, i64)>,
+    started: bool,
+}
+
+impl Watch {
+    /// Look at the files now: the new (or changed) ones that have stopped changing. The files
+    /// there at the first look are not new.
+    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Vec<String> {
+        let mut new = vec![];
+        let mut growing = HashMap::new();
+        let mut known = HashMap::new();
+        for (path, size, date) in files {
+            let now = (size, date);
+            if !self.started || self.known.get(&path) == Some(&now) {
+                known.insert(path, now);
+            } else if self.growing.get(&path) == Some(&now) {
+                new.push(path.clone());
+                known.insert(path, now);
+            } else {
+                growing.insert(path, now);
+            }
+        }
+        self.started = true;
+        self.known = known;
+        self.growing = growing;
+        new.sort();
+        new
+    }
+}
+
 /// Built-in sample folders shown when the library has no pictures of its own.
 pub fn sample_folders() -> Vec<ScannedFolder> {
     let groups: [(&str, i64, u32); 4] = [
@@ -1938,6 +2053,21 @@ mod ini_tests {
     }
 
     #[test]
+    fn watch_reports_new_files_once_they_stop_growing() {
+        let f = |p: &str, size: u64| (p.to_string(), size, 100);
+        let mut w = Watch::default();
+        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_empty());
+        // b.jpg is being written
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), vec!["/hot/b.jpg"]);
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
+        // written again in place
+        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_empty());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), vec!["/hot/a.jpg"]);
+    }
+
+    #[test]
     fn picasa_faces_follow_mirrored_exif() {
         let dir = tempfile::tempdir().unwrap();
         let image = image::RgbImage::new(32, 16);
@@ -2415,6 +2545,12 @@ pub enum Done {
     ImportDone { dest: std::path::PathBuf, summary: String, copied: usize, problems: bool },
     /// Bytes used on disk by the thumbnail cache and the map tile cache.
     CacheSizes { thumbs: u64, tiles: u64 },
+    /// Every folder under the library folders, left-out ones included (`list_folders`), and
+    /// whether the list stopped at its limit.
+    FolderList(Vec<(String, usize)>, bool),
+    /// New pictures in the hot folder (`Library::watch_folder`): the folder, its folders as
+    /// scanned now, and the new pictures (by key).
+    HotFolder { folder: String, found: Vec<ScannedFolder>, new: Vec<String> },
     /// How far the background analysis of the library is.
     Analysis(crate::analysis::Progress),
     /// Faces cut out of a picture (`Job::FaceCrops`): (place among its faces, the face).

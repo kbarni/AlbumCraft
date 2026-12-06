@@ -11,7 +11,6 @@ button-remove = Retirer
 button-save = Enregistrer
 add-folder = Ajouter un dossier…
 scan-again = Analyser à nouveau
-removed-root = { $path } a été retiré de la bibliothèque. Les photos et vos notes sur elles sont intactes.
 
 ## Settings dialog
 
@@ -226,13 +225,54 @@ settings-updates-check-now = Rechercher maintenant
 
 settings-folders-intro = La bibliothèque montre les photos de ces dossiers et de leurs sous-dossiers, là où elles sont : rien n'est copié ni déplacé. Pour copier des photos d'une carte mémoire ou d'un appareil photo, utilisez Importer.
 settings-folders-none = Aucun dossier pour l'instant : des photos d'exemple sont affichées à la place.
-settings-folders-remove-hint = Ne plus afficher ce dossier (ses photos et vos notes sur elles sont conservées)
 settings-folders-rescan-hint = Chercher maintenant les photos nouvelles, modifiées et supprimées
-settings-excluded-title = Dossiers exclus
-settings-excluded-intro = Dossiers d'un dossier de la bibliothèque qui ne sont pas affichés, avec tout ce qu'ils contiennent (par exemple Screenshots).
-settings-excluded-none = Rien n’est exclu.
-settings-excluded-add = Exclure un dossier
-settings-excluded-remove-hint = Afficher de nouveau ce dossier
+folders-title = Dossiers de la bibliothèque
+folders-intro = Choisissez les dossiers et sous-dossiers affichés dans la bibliothèque.
+folders-safe = Vos fichiers restent où ils sont : rien n’est copié, déplacé ni supprimé.
+folders-reading = Lecture des dossiers…
+folders-search = Chercher un dossier
+folders-truncated = Il y a trop de dossiers : seuls les 20 000 premiers sont listés.
+folders-legend-on = Affiché
+folders-legend-partial = Affiché en partie
+folders-legend-off = Exclu
+folders-summary = { $roots ->
+    [one] 1 dossier de bibliothèque
+   *[other] { $roots } dossiers de bibliothèque
+} · { $out ->
+    [0] rien d’exclu
+    [one] 1 sous-dossier exclu
+   *[other] { $out } sous-dossiers exclus
+}
+folders-note = Un dossier décoché n’est pas affiché dans la bibliothèque, avec tout ce qu’il contient ; vos notes sur ses photos sont conservées. Les nouveaux sous-dossiers suivent le choix du dossier qui les contient.
+folders-reread-hint = Relire les dossiers sur le disque
+folders-save = Enregistrer
+folders-saved = Les dossiers de la bibliothèque ont été modifiés.
+folders-root-on-hint = Décocher pour retirer ce dossier de la bibliothèque
+folders-root-off-hint = Cocher pour garder ce dossier dans la bibliothèque
+folders-on-hint = Décocher pour exclure ce dossier de la bibliothèque, avec tout ce qu’il contient
+folders-off-hint = Cocher pour afficher ce dossier dans la bibliothèque
+folders-badge-removed = Retiré
+folders-badge-off = Exclu
+settings-folders-left-out = { $n ->
+    [one] 1 sous-dossier est exclu.
+   *[other] { $n } sous-dossiers sont exclus.
+}
+settings-folders-manage = Choisir les dossiers…
+settings-folders-manage-hint = Ajouter des dossiers à la bibliothèque et cocher les sous-dossiers à afficher
+hot-title = Dossier surveillé
+hot-intro = Un dossier surveillé pour les nouvelles photos, par exemple celui où un appareil relié à l’ordinateur enregistre ses prises : elles apparaissent dans la bibliothèque dès qu’elles sont écrites.
+hot-watch = Surveiller le dossier
+hot-none = Aucun dossier choisi.
+hot-choose = Choisir…
+hot-choose-title = Choisir le dossier surveillé
+hot-show = Ouvrir chaque nouvelle photo
+hot-show-hint = Afficher la photo la plus récente dans la visionneuse dès son arrivée
+hot-added-to-library = { $path } a été ajouté à la bibliothèque.
+hot-left-out = Ce dossier est exclu de la bibliothèque : cochez-le d’abord dans Choisir les dossiers….
+hot-new = { $n ->
+    [one] Nouvelle photo : { $name }
+   *[other] { $n } nouvelles photos, la dernière { $name }
+}
 
 settings-edit-opens = L'onglet Retouche s'ouvre sur
 settings-edit-basic = Basique : corrections en un clic et outils
