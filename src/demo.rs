@@ -10,7 +10,18 @@ use crate::library::{self, Album, Flag};
 impl App {
     pub(crate) fn demo_setup(&mut self) {
         // A fixed, private demo state for the automatic picture.
-        self.set_library(library::sample_folders(), true);
+        // ALBUMCRAFT_SHOT_DIR=<folder>[:<folder>…]: real pictures instead of the samples
+        match std::env::var("ALBUMCRAFT_SHOT_DIR").ok().filter(|d| !d.is_empty()) {
+            Some(dirs) => {
+                self.store.roots = std::env::split_paths(&dirs).map(|p| p.to_string_lossy().into_owned()).collect();
+                let (found, _) = library::scan_roots(&self.store.roots, library::SCAN_LIMIT);
+                self.set_library(found, false);
+            }
+            None => self.set_library(library::sample_folders(), true),
+        }
+        // ALBUMCRAFT_SHOT_PICTURE=<part of a file name>: the picture the editor scenes open
+        let wanted = std::env::var("ALBUMCRAFT_SHOT_PICTURE").ok().and_then(|n| self.photos.iter().position(|p| p.key.contains(&n)));
+        let pick = |default: usize| wanted.unwrap_or(default);
         self.store.albums.push(Album::new("Best of the year", vec![]));
         for (i, p) in [0usize, 3, 10, 17].iter().enumerate() {
             if *p < self.photos.len() {
@@ -77,7 +88,8 @@ impl App {
         }
         // Developer aid: ALBUMCRAFT_SHOT_VIEW=edit pictures the editor instead of the library.
         if shot_view == "compare" && self.photos.len() > 2 {
-            let k = self.photos[0].key.clone();
+            let id = pick(0);
+            let k = self.photos[id].key.clone();
             let m = self.store.meta.entry(k).or_default();
             m.edits.push(EditOp::Adjust(crate::develop::Adjust {
                 temp: 18.0,
@@ -88,7 +100,7 @@ impl App {
                 clarity: 20.0,
                 ..Default::default()
             }));
-            self.open_editor(0);
+            self.open_editor(id);
             self.edit.compare = CompareMode::TwoPhotos;
             self.edit.tab = Tab::Edit;
             self.edit.advanced = true;
@@ -165,11 +177,12 @@ impl App {
             self.undo();
         }
         if shot_view == "effects" && self.photos.len() > 4 {
-            let k = self.photos[4].key.clone();
+            let id = pick(4);
+            let k = self.photos[id].key.clone();
             let m = self.store.meta.entry(k).or_default();
             m.edits.push(EditOp::Decor(crate::decor::Decor::Border { width: 0.05, bottom: 0.15, color: [250, 248, 242] }));
-            m.edits.push(EditOp::Decor(crate::decor::Decor::Text(crate::decor::TextOverlay { text: "Summer 2009".into(), anchor: 7, pos: Some([0.5, 0.9]), angle: -4.0, italic: true, size: 0.07, color: [40, 40, 40], halo: false, ..Default::default() })));
-            self.open_editor(4);
+            m.edits.push(EditOp::Decor(crate::decor::Decor::Text(crate::decor::TextOverlay { text: std::env::var("ALBUMCRAFT_SHOT_TEXT").unwrap_or_else(|_| "Summer 2009".into()), anchor: 7, pos: Some([0.5, 0.9]), angle: -4.0, italic: true, size: 0.07, color: [40, 40, 40], halo: false, ..Default::default() })));
+            self.open_editor(id);
             self.edit.tab = Tab::Effects;
             self.edit.decor = Some(crate::steps::Slot::Text(0));
         }
@@ -208,9 +221,10 @@ impl App {
             self.dialog = Some(Dialog::Movie { hd: true });
         }
         if shot_view == "presets" && self.photos.len() > 3 {
-            let k = self.photos[3].key.clone();
+            let id = pick(3);
+            let k = self.photos[id].key.clone();
             self.store.meta.entry(k).or_default().edits.push(EditOp::Look { look: crate::looks::Look::Polaroid, amount: 0.8 });
-            self.open_editor(3);
+            self.open_editor(id);
             self.edit.tab = Tab::Presets;
         }
         if matches!(shot_view.as_str(), "map" | "place" | "pin" | "mapscope") {

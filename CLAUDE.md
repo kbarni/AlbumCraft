@@ -23,6 +23,7 @@ cargo test             # every crate of the workspace; tests are inline #[cfg(te
 cargo test -p albumcraft-core   # one crate
 cargo test <name>      # single test, e.g. cargo test ini_tests
 cargo run -- --screenshot out.png   # renders a frame, saves it, and exits (used for `docs/screenshots/`; on a tiling window manager retry until the window is wide)
+ALBUMCRAFT_SHOT_DIR=<dir>[:<dir>…] ALBUMCRAFT_SHOT_PICTURE=<part of a name> ALBUMCRAFT_SHOT_VIEW=presets cargo run -- --screenshot out.png   # the same with real pictures (and the picture the editor scenes open; ALBUMCRAFT_SHOT_TEXT: the effects scene's text)
 ```
 
 - `rust-toolchain.toml` selects plain `stable` (plus clippy and rustfmt) on every platform. On a Windows machine without the MSVC linker, run `rustup set default-host x86_64-pc-windows-gnu` once; a local, gitignored `.cargo/config.toml` can hold that machine's GNU linker workarounds (paths to `.tools/`, used only for the `x86_64-pc-windows-gnu` target). The `windows` crate is a `[target.'cfg(windows)'.dependencies]` entry of the core crate, only used under `#[cfg(windows)]` in core's `mail.rs` (printing on Windows is the suite's `craft-print`). `cargo test`: 317 pass, 26 ignored (demos, data converters, network, real-file, real-trash, real-network and speed checks).
