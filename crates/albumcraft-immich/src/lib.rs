@@ -20,7 +20,7 @@ pub mod client;
 pub mod sync;
 
 pub use address::Address;
-pub use client::{Auth, Client, Features, ServerInfo, SignedIn, Size, Upload, User, Version};
+pub use client::{Auth, Client, Features, ServerInfo, SignedIn, Size, SmartQuery, Upload, User, Version};
 
 /// What went wrong talking to the server.
 #[derive(Debug, Clone, PartialEq, Eq)]

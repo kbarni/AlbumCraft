@@ -411,6 +411,14 @@ pub struct LibraryPart {
     pub folder_captions: HashMap<String, String>,
     pub imported_ini: Vec<String>,
     pub tag_parents: std::collections::BTreeMap<String, String>,
+    /// For a server's part: how many times the window had been given the server's changes
+    /// when it was saved (`immich::Engine::given`).
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub server_generation: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What `Store::take_server` took out, to put back with `put_server` exactly where it was.
@@ -500,6 +508,7 @@ impl Store {
             folder_captions: pick(&self.folder_captions),
             imported_ini: vec![],
             tag_parents: self.tag_parents.clone(),
+            server_generation: 0,
         }
     }
 
@@ -2559,6 +2568,8 @@ pub enum Done {
     Faces(std::sync::Arc<crate::faces::FaceIndex>),
     /// The pictures a smart search found, best first (`Library::looks_like`).
     LooksLike(crate::smart_search::Query, Result<Vec<crate::smart_search::Hit>, String>),
+    /// The server pictures Immich's smart search found, best first (`Library::server_search`).
+    ServerLooksLike(crate::smart_search::Query, Result<Vec<String>, String>),
     /// Tags proposed for some pictures (`Library::propose_tags`; the number it was asked with).
     TagProposals(u64, Result<crate::tag_proposals::Proposals, String>),
     /// The track logs and the pictures' dates read for geotagging (`Library::read_geotag`; the

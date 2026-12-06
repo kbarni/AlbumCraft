@@ -1975,6 +1975,8 @@ update-start-failed = Couldn't start the update ({ $error })
 update-wait-for-work = Wait for the work in progress (export, import…) to finish; the update restarts the app.
 
 ## Videos (video_view.rs)
+# the text the Immich server read in a picture (OCR)
+info-text-found = Text found
 info-length = Length
 video-panel = Video
 video-details = { $width } × { $height } · { $fps } fps · { $codec }
@@ -2084,6 +2086,12 @@ immich-up-to-date = Immich: up to date
 immich-offline = Immich: offline
 immich-signed-out = Immich: signed out
 immich-reading-tags = Reading tags { $done } / { $total }
+immich-search-failed = The server's smart search failed: { $error }
+immich-person-hide-hint = Keep this person out of the People list, on the server too (a stranger). Their faces stay on the server.
+immich-person-from-server = Immich
+immich-person-from-server-hint = Faces found and grouped by the Immich server
+immich-person-name-empty = A name is needed.
+immich-person-hidden = a person hidden
 menu-immich-connect = Connect to Immich…
 menu-immich-sign-out = Sign out of Immich
 menu-immich-show = Show the server's pictures

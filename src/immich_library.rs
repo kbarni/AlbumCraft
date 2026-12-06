@@ -71,6 +71,8 @@ impl ImmichLibrary {
         part.excluded.clear();
         part.imported_ini.clear();
         part.meta.retain(|k, _| is_remote(k));
+        // notes saved before the last changes the window was given: given again
+        engine.check_given(part.server_generation);
         drop(store.take_server());
         store.put_server(ServerPart::of(part));
         crate::remote::set(Some(engine.clone()));
@@ -130,7 +132,10 @@ impl Library for ImmichLibrary {
                 self.saved = Some(r);
             }
         }
-        match (server.engine.notes_path(), store.server_part().snapshot()) {
+        let mut part = store.server_part();
+        // the changes the notes hold (all taken changes are applied before a save)
+        part.server_generation = server.engine.given();
+        match (server.engine.notes_path(), part.snapshot()) {
             (Some(path), Ok(bytes)) if now => {
                 if let Err(e) = library::write_library(&path, &bytes) {
                     self.saved = Some(Err(e));
@@ -452,6 +457,46 @@ impl Library for ImmichLibrary {
         if let Some(s) = &self.server {
             s.engine.poke();
         }
+    }
+
+    fn server_search(&self, query: crate::smart_search::Query) -> bool {
+        let Some(s) = &self.server else { return false };
+        if s.engine.status().signed_out {
+            return false;
+        }
+        let (engine, send) = (s.engine.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.smart_search(&query))).unwrap_or_else(|_| Err(tr!("search-failed")));
+            send(Done::ServerLooksLike(query, found));
+        });
+        true
+    }
+
+    fn server_people(&self, hidden: bool) -> Vec<crate::immich::people::ServerPerson> {
+        self.server.as_ref().map(|s| s.engine.people(hidden)).unwrap_or_default()
+    }
+
+    fn name_server_person(&self, person: &str, name: &str, pictures: &[String]) -> Result<crate::immich::people::Named, String> {
+        let Some(s) = &self.server else { return Err(tr!("immich-not-here")) };
+        s.engine.name_person(person, name, pictures)
+    }
+
+    fn server_texts(&self) -> std::collections::HashMap<String, String> {
+        self.server.as_ref().map(|s| s.engine.texts()).unwrap_or_default()
+    }
+
+    fn server_faces(&self, key: &str) -> Vec<crate::immich::people::PictureFace> {
+        self.server.as_ref().map(|s| s.engine.picture_faces(key)).unwrap_or_default()
+    }
+
+    fn name_server_face(&self, key: &str, face: &str, name: &str) -> Result<crate::immich::people::FaceNamed, String> {
+        let Some(s) = &self.server else { return Err(tr!("immich-not-here")) };
+        s.engine.name_face(key, face, name)
+    }
+
+    fn hide_server_person(&self, person: &str, hidden: bool) -> Result<(), String> {
+        let Some(s) = &self.server else { return Err(tr!("immich-not-here")) };
+        s.engine.hide_person(person, hidden)
     }
 
     fn remote_status(&self) -> Option<Status> {

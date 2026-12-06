@@ -344,7 +344,7 @@ impl App {
             Source::Timeline => tr!("nav-timeline"),
             Source::Album(i) => self.store.albums.get(*i).map(|a| a.name.clone()).unwrap_or_default(),
             Source::Person(n) => n.clone(),
-            Source::Group(_) => tr!("people-unnamed"),
+            Source::Group(_) | Source::ServerPerson(_) => tr!("people-unnamed"),
             Source::People => tr!("nav-people"),
             Source::Faces(g) => tr!("faces-page-title", name = crate::faces::name_of(&self.store, *g).map(str::to_string).unwrap_or_else(|| tr!("people-unnamed"))),
             Source::Picks => tr!("nav-picks"),
@@ -1417,7 +1417,7 @@ impl App {
             } else {
                 match self.source {
                     Source::Album(_) => (icons::ALBUM, tr!("empty-album")),
-                    Source::Person(_) | Source::Group(_) | Source::People | Source::Faces(_) => (icons::PERSON, tr!("empty-person")),
+                    Source::Person(_) | Source::Group(_) | Source::ServerPerson(_) | Source::People | Source::Faces(_) => (icons::PERSON, tr!("empty-person")),
                     Source::Picks => (icons::FLAG, tr!("empty-picks")),
                     Source::Server => (icons::WEB, tr!("immich-empty")),
                     Source::Library if !self.store.roots.is_empty() => {

@@ -19,12 +19,23 @@ pub struct EditorFace {
     pub index: Option<u16>,
     pub group: Option<GroupId>,
     pub name: Option<String>,
+    /// On a server picture: Immich's id of the face (found by the server).
+    pub server: Option<String>,
 }
 
 impl App {
     /// The faces to show on picture `id`: found ones the user did not turn down, then faces drawn by hand.
-    pub fn editor_faces(&self, id: usize) -> Vec<EditorFace> {
+    pub fn editor_faces(&mut self, id: usize) -> Vec<EditorFace> {
         let Some(photo) = self.photos.get(id) else { return vec![] };
+        // a server picture: the faces Immich found
+        if crate::remote::is_remote(&photo.key) {
+            let key = photo.key.clone();
+            return self
+                .server_picture_faces(&key)
+                .into_iter()
+                .map(|f| EditorFace { rect: f.face.rect, index: Some(f.face.index), group: None, name: (!f.name.is_empty()).then_some(f.name), server: Some(f.face.id) })
+                .collect();
+        }
         if self.store.faces_enabled != Some(true) {
             return vec![];
         }
@@ -33,14 +44,14 @@ impl App {
             for f in list.iter().filter(|f| f.counted && !matches!(f.state, Some(FaceState::NotFace))) {
                 let group = f.group.map(|g| faces::resolve(&self.store, g));
                 let name = group.and_then(|g| faces::name_of(&self.store, g)).map(str::to_string);
-                out.push(EditorFace { rect: f.rect, index: Some(f.index), group, name });
+                out.push(EditorFace { rect: f.rect, index: Some(f.index), group, name, server: None });
             }
         }
         for n in self.store.meta.get(&photo.key).into_iter().flat_map(|m| &m.faces) {
             if let FaceState::Added(g) = n.s {
                 let g = faces::resolve(&self.store, g);
                 let name = faces::name_of(&self.store, g).map(str::to_string);
-                out.push(EditorFace { rect: n.r, index: None, group: Some(g), name });
+                out.push(EditorFace { rect: n.r, index: None, group: Some(g), name, server: None });
             }
         }
         out
@@ -97,6 +108,12 @@ impl App {
     fn name_face(&mut self, id: usize, f: &EditorFace, name: &str) {
         let Some(key) = self.photos.get(id).map(|p| p.key.clone()) else { return };
         let name = name.trim();
+        if let Some(face) = &f.server {
+            if !name.is_empty() {
+                self.name_server_face(&key, face, name);
+            }
+            return;
+        }
         match (f.group, f.index) {
             (Some(g), _) if name.is_empty() => {
                 // only this face's person loses the name when it is the one face; else leave it
@@ -136,9 +153,11 @@ impl App {
         if !self.info_section(ui, "persons", &tr!("info-persons"), true) {
             return;
         }
-        let faces_on = self.store.faces_enabled == Some(true);
-        let list = self.editor_faces(id);
         let key = self.photos.get(id).map(|p| p.key.clone()).unwrap_or_default();
+        // a server picture's faces are Immich's: shown whether or not this computer looks for faces
+        let server = crate::remote::is_remote(&key);
+        let faces_on = self.store.faces_enabled == Some(true) || server;
+        let list = self.editor_faces(id);
         if faces_on {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.edit.face_boxes, tr!("persons-show-boxes"));
@@ -219,7 +238,7 @@ impl App {
                 self.people_changed();
             }
             let adding = self.edit.tool == Tool::AddFace;
-            if ui.selectable_label(adding, format!("{}  {}", icons::PERSON, tr!("persons-add-face"))).on_hover_text(tr!("persons-add-face-hint")).clicked() {
+            if !server && ui.selectable_label(adding, format!("{}  {}", icons::PERSON, tr!("persons-add-face"))).on_hover_text(tr!("persons-add-face-hint")).clicked() {
                 self.edit.tool = if adding { Tool::None } else { Tool::AddFace };
                 self.edit.sel = None;
                 self.edit.face_boxes = true;

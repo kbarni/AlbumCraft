@@ -258,7 +258,7 @@ impl App {
                         }
                     });
                 }
-                Dialog::Person { old, group, name, caption, text, error } => {
+                Dialog::Person { old, group, server, name, caption, text, error } => {
                     ui.label(tr!("person-name-label"));
                     ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     ui.add_space(4.0);
@@ -272,7 +272,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         if ui.button(tr!("button-save")).clicked() {
-                            match self.save_person(old.as_deref(), *group, name, caption, text) {
+                            match self.save_person(old.as_deref(), *group, server.as_deref(), name, caption, text) {
                                 Ok(()) => close = true,
                                 Err(e) => *error = e,
                             }

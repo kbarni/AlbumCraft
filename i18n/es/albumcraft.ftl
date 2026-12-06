@@ -1969,6 +1969,8 @@ update-start-failed = No se pudo iniciar la actualización ({ $error })
 update-wait-for-work = Espere a que termine el trabajo en curso (exportar, importar…); la actualización reinicia la aplicación.
 
 ## Videos (video_view.rs)
+# the text the Immich server read in a picture (OCR)
+info-text-found = Texto leído
 info-length = Duración
 video-panel = Vídeo
 video-details = { $width } × { $height } · { $fps } fps · { $codec }
@@ -2078,6 +2080,12 @@ immich-up-to-date = Immich: al día
 immich-offline = Immich: sin conexión
 immich-signed-out = Immich: sesión cerrada
 immich-reading-tags = Leyendo etiquetas { $done } / { $total }
+immich-search-failed = La búsqueda inteligente del servidor ha fallado: { $error }
+immich-person-hide-hint = Quitar a esta persona de la lista de personas, también en el servidor (un desconocido). Sus caras se quedan en el servidor.
+immich-person-from-server = Immich
+immich-person-from-server-hint = Caras encontradas y agrupadas por el servidor Immich
+immich-person-name-empty = Hace falta un nombre.
+immich-person-hidden = una persona oculta
 menu-immich-connect = Conectarse a Immich…
 menu-immich-sign-out = Cerrar sesión en Immich
 menu-immich-show = Mostrar las fotos del servidor

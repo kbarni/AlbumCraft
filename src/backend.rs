@@ -184,6 +184,44 @@ pub trait Library {
     /// without a server). This computer's folders are not scanned.
     fn sync_server(&self) {}
 
+    /// Ask the server's smart search (Immich's, on the server) while its pictures are shown;
+    /// the answer is `Done::ServerLooksLike`. False when there is no server to ask.
+    fn server_search(&self, _query: crate::smart_search::Query) -> bool {
+        false
+    }
+
+    /// The server's people (Immich's faces grouped), hidden ones or the others; empty without
+    /// a server.
+    fn server_people(&self, _hidden: bool) -> Vec<crate::immich::people::ServerPerson> {
+        vec![]
+    }
+
+    /// Name a person of the server (a name that is another person's merges them); `pictures`
+    /// are theirs, which the window gives the name itself.
+    fn name_server_person(&self, _person: &str, _name: &str, _pictures: &[String]) -> Result<crate::immich::people::Named, String> {
+        Err(tr!("immich-not-here"))
+    }
+
+    /// The text the server read in its pictures, by key.
+    fn server_texts(&self) -> std::collections::HashMap<String, String> {
+        Default::default()
+    }
+
+    /// The faces Immich found on a server picture, with their people.
+    fn server_faces(&self, _key: &str) -> Vec<crate::immich::people::PictureFace> {
+        vec![]
+    }
+
+    /// Name one face of a server picture (given to the person of that name, or a new one).
+    fn name_server_face(&self, _key: &str, _face: &str, _name: &str) -> Result<crate::immich::people::FaceNamed, String> {
+        Err(tr!("immich-not-here"))
+    }
+
+    /// Hide a person of the server, or show them again.
+    fn hide_server_person(&self, _person: &str, _hidden: bool) -> Result<(), String> {
+        Err(tr!("immich-not-here"))
+    }
+
     /// How the connection to the server is doing; None for the folders on this computer.
     fn remote_status(&self) -> Option<crate::immich::Status> {
         None

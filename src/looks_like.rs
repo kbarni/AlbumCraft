@@ -7,6 +7,11 @@
 //! The pack used is the user's choice or the one for the interface's language
 //! (`smart_search::active`), looked at every few seconds since a download or a removal can
 //! change it.
+//!
+//! While an Immich server's pictures are shown, the same query goes to the server's own smart
+//! search too (`Library::server_search` → `Done::ServerLooksLike`; this computer has no
+//! vectors for server pictures), with or without a pack here; its pictures are mixed into the
+//! same section, one of each in turn, best first.
 
 use crate::app::{App, Head, SearchTerm};
 use crate::i18n::tr;
@@ -23,6 +28,8 @@ const TYPING_PAUSE: f64 = 0.25;
 const PACK_CHECK: f64 = 2.0;
 /// Pictures added by each "Show more".
 const MORE: usize = 60;
+/// The server's pictures shown at first (Immich gives a ranking, not how good each match is).
+const SERVER_FIRST: usize = 30;
 
 #[derive(Default)]
 pub struct SmartSearch {
@@ -49,6 +56,11 @@ pub struct SmartSearch {
     /// Pictures the last list could have shown in all (set while the list is made).
     pub available: Cell<usize>,
     last_error: Option<String>,
+    /// The server's smart search: asked and not answered yet, its last answer (keys, best
+    /// first) and how many of those are shown.
+    server_asked: Option<Query>,
+    server_result: Option<(Query, Rc<Vec<String>>)>,
+    server_shown: usize,
 }
 
 impl SmartSearch {
@@ -76,7 +88,17 @@ impl App {
             return Some(Query::Like(key));
         }
         let text = self.search.trim();
-        (self.smart.pack.is_some() && !text.is_empty()).then(|| Query::Text(text.to_string()))
+        (self.smart_searchable() && !text.is_empty()).then(|| Query::Text(text.to_string()))
+    }
+
+    /// Something can search by look: a pack here, or the server's own search.
+    fn smart_searchable(&self) -> bool {
+        self.smart.pack.is_some() || self.server_searchable()
+    }
+
+    /// The server's smart search can be asked (its pictures are shown, AI features on).
+    fn server_searchable(&self) -> bool {
+        self.store.ai_enabled && self.showing_server()
     }
 
     /// Once per frame: tell the library which pack to use, and ask for a ranking when the query
@@ -110,30 +132,62 @@ impl App {
         }
         let wanted = self.smart_query();
         let Some(query) = wanted else {
-            if self.smart.result.take().is_some() {
+            if self.smart.result.take().is_some() | self.smart.server_result.take().is_some() {
                 self.smart.rev += 1;
             }
             self.smart.asked = None;
+            self.smart.server_asked = None;
             return;
         };
-        let answered = self.smart.result.as_ref().is_some_and(|(q, _)| *q == query);
-        if answered || self.smart.asked.as_ref() == Some(&query) {
-            return;
-        }
-        let Some(pack) = self.smart.pack.clone() else {
-            if matches!(query, Query::Like(_)) && self.smart.last_error.is_none() {
+        let local = self.smart.pack.is_some() && self.smart.result.as_ref().is_none_or(|(q, _)| *q != query) && self.smart.asked.as_ref() != Some(&query);
+        let remote = |k: &str| crate::remote::is_remote(k);
+        let server = self.server_searchable()
+            && !matches!(&query, Query::Like(k) if !remote(k))
+            && self.smart.server_result.as_ref().is_none_or(|(q, _)| *q != query)
+            && self.smart.server_asked.as_ref() != Some(&query);
+        if !local && !server {
+            // a picture of this computer and no pack to compare it with
+            let unanswerable = self.smart.pack.is_none() && matches!(&query, Query::Like(k) if !remote(k));
+            if unanswerable && self.smart.last_error.is_none() {
                 self.smart.last_error = Some(String::new());
                 self.toast(tr!("search-like-no-pack"));
             }
             return;
-        };
+        }
         let wait = TYPING_PAUSE - (now - self.smart.changed_at);
         if matches!(query, Query::Text(_)) && wait > 0.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             return;
         }
-        self.smart.asked = Some(query.clone());
-        self.lib.looks_like(pack, query);
+        if local && let Some(pack) = self.smart.pack.clone() {
+            self.smart.asked = Some(query.clone());
+            self.lib.looks_like(pack, query.clone());
+        }
+        if server && self.lib.server_search(query.clone()) {
+            self.smart.server_asked = Some(query);
+        }
+    }
+
+    /// The server's smart search answered `query`.
+    pub fn on_server_looks_like(&mut self, query: Query, found: Result<Vec<String>, String>) {
+        if self.smart.server_asked.as_ref() != Some(&query) {
+            return;
+        }
+        self.smart.server_asked = None;
+        let keys = match found {
+            Ok(keys) => keys,
+            Err(e) => {
+                let e = tr!("immich-search-failed", error = e);
+                if self.smart.last_error.as_ref() != Some(&e) {
+                    self.toast(e.clone());
+                    self.smart.last_error = Some(e);
+                }
+                vec![]
+            }
+        };
+        self.smart.server_shown = SERVER_FIRST;
+        self.smart.server_result = Some((query, Rc::new(keys)));
+        self.smart.rev += 1;
     }
 
     /// The library ranked the pictures for `query`.
@@ -165,13 +219,24 @@ impl App {
     /// at most as many as are shown. None when there is no answer for the current query.
     pub fn looks_like_ids(&self, keep: impl Fn(usize) -> bool) -> Option<Vec<usize>> {
         let query = self.smart_query()?;
-        let (q, hits) = self.smart.result.as_ref()?;
-        if *q != query {
+        let local = self.smart.result.as_ref().filter(|(q, _)| *q == query).map(|(_, h)| h.clone());
+        let server = self.smart.server_result.as_ref().filter(|(q, _)| *q == query).map(|(_, k)| k.clone());
+        if local.is_none() && server.is_none() {
             return None;
         }
-        let all: Vec<usize> = hits.iter().filter_map(|h| self.key_index.get(&h.key).copied()).filter(|&id| keep(id)).collect();
-        self.smart.available.set(all.len());
-        Some(all.into_iter().take(self.smart.shown).collect())
+        let ids = |keys: &mut dyn Iterator<Item = &String>| -> Vec<usize> { keys.filter_map(|k| self.key_index.get(k).copied()).filter(|&id| keep(id)).collect() };
+        let here = local.as_ref().map(|h| ids(&mut h.iter().map(|h| &h.key))).unwrap_or_default();
+        let there = server.as_ref().map(|k| ids(&mut k.iter())).unwrap_or_default();
+        self.smart.available.set(here.len() + there.len());
+        let (here, there) = (&here[..here.len().min(self.smart.shown)], &there[..there.len().min(self.smart.server_shown)]);
+        Some(interleave(here, there))
+    }
+
+    /// Pictures like this one can be looked for: this computer's with a pack here, the
+    /// server's with its own search.
+    pub fn can_look_alike(&self, id: usize) -> bool {
+        let Some(p) = self.photos.get(id) else { return false };
+        if crate::remote::is_remote(&p.key) { self.server_searchable() } else { self.smart.pack.is_some() && !p.is_sample() }
     }
 
     /// The list shows the pictures like this one.
@@ -200,7 +265,8 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if more > 0 && ui.button(tr!("search-show-more")).on_hover_text(tr!("search-show-more-hint", n = more, count = crate::app::fmt_count(more))).clicked() {
-                        self.smart.shown = ids.len() + MORE;
+                        self.smart.shown += MORE;
+                        self.smart.server_shown += MORE;
                         self.smart.rev += 1;
                     }
                 });
@@ -211,7 +277,26 @@ impl App {
     }
 }
 
+/// One of each list in turn, then the rest of the longer one.
+fn interleave(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    for i in 0..a.len().max(b.len()) {
+        out.extend(a.get(i));
+        out.extend(b.get(i));
+    }
+    out
+}
+
 /// Is this a "Looks like" group (so its order is the ranking, not the chosen sort)?
 pub fn ranked(head: Head) -> bool {
     head == Head::LooksLike
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn two_rankings_are_taken_in_turn() {
+        assert_eq!(super::interleave(&[1, 2, 3], &[7]), vec![1, 7, 2, 3]);
+        assert_eq!(super::interleave(&[], &[7, 8]), vec![7, 8]);
+    }
 }
