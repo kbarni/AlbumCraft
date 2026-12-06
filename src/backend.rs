@@ -65,6 +65,8 @@ pub trait Library {
     /// What the last scan found in these folders, from the catalogue cache, to show until the
     /// scan's result arrives; it arrives as `Done::Cached` (nothing when there is no cache).
     fn cached(&self, roots: Vec<String>, excluded: Vec<String>);
+    /// Every folder under these library folders, left-out ones included (`Done::FolderList`).
+    fn list_folders(&self, roots: Vec<String>);
     /// Keep what the window knows about the pictures for the next start: in the background, or
     /// before returning when `now` (the window closes).
     fn save_catalogue(&self, cat: crate::catalogue::Catalogue, now: bool);
@@ -377,6 +379,14 @@ impl Library for LocalLibrary {
             })
             .unwrap_or_default();
             send(Done::Scan(found, truncated, inis));
+        });
+    }
+
+    fn list_folders(&self, roots: Vec<String>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let (list, truncated) = std::panic::catch_unwind(|| library::list_folders(&roots, 20_000)).unwrap_or_default();
+            send(Done::FolderList(list, truncated));
         });
     }
 

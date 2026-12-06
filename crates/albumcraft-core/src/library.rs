@@ -1367,6 +1367,45 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<ScannedFolder>, count: &mut 
     }
 }
 
+/// Every folder under `roots` that holds pictures, left-out ones included (for the dialog that
+/// chooses what is left out), with how many pictures each holds itself. Stops after `limit`
+/// folders (the flag is then true); hidden and system folders are passed over, like a scan.
+pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bool) {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, usize)>, limit: usize) {
+        if depth > 12 || out.len() >= limit {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut pictures = 0;
+        let mut subdirs = vec![];
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if is_skipped_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else { continue };
+            if md.is_dir() {
+                subdirs.push(path);
+            } else if is_picture_file(&path, &md) {
+                pictures += 1;
+            }
+        }
+        if pictures > 0 {
+            out.push((dir.to_string_lossy().into_owned(), pictures));
+        }
+        subdirs.sort();
+        for s in subdirs {
+            walk(&s, depth + 1, out, limit);
+        }
+    }
+    let mut out = vec![];
+    for r in &distinct_roots(roots) {
+        walk(Path::new(r), 0, &mut out, limit);
+    }
+    let full = out.len() >= limit;
+    (out, full)
+}
+
 /// Built-in sample folders shown when the library has no pictures of its own.
 pub fn sample_folders() -> Vec<ScannedFolder> {
     let groups: [(&str, i64, u32); 4] = [
@@ -2415,6 +2454,9 @@ pub enum Done {
     ImportDone { dest: std::path::PathBuf, summary: String, copied: usize, problems: bool },
     /// Bytes used on disk by the thumbnail cache and the map tile cache.
     CacheSizes { thumbs: u64, tiles: u64 },
+    /// Every folder under the library folders, left-out ones included (`list_folders`), and
+    /// whether the list stopped at its limit.
+    FolderList(Vec<(String, usize)>, bool),
     /// How far the background analysis of the library is.
     Analysis(crate::analysis::Progress),
     /// Faces cut out of a picture (`Job::FaceCrops`): (place among its faces, the face).

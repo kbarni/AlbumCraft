@@ -32,6 +32,11 @@ impl App {
             self.geotag_dialog(ctx, st);
             return;
         }
+        if let Some(Dialog::Folders(_)) = &self.dialog {
+            let Some(Dialog::Folders(st)) = self.dialog.take() else { return };
+            self.folders_dialog(ctx, st);
+            return;
+        }
         if let Some(Dialog::DateTaken(_)) = &self.dialog {
             let Some(Dialog::DateTaken(st)) = self.dialog.take() else { return };
             self.date_dialog(ctx, st);
@@ -67,6 +72,7 @@ impl App {
             Dialog::Immich(_) => tr!("immich-title"),
             Dialog::DateTaken(_) => tr!("date-title"),
             Dialog::Geotag(_) => tr!("geotag-title"),
+            Dialog::Folders(_) => tr!("folders-title"),
         };
         let targets = self.targets();
         #[allow(deprecated)]
@@ -516,7 +522,7 @@ impl App {
                     });
                 }
                 // drawn by `settings_dialog` and `tag_manager_dialog`, before this one
-                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) => close = true,
+                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) => close = true,
             }
         });
         // Esc, or a click beside the dialog: the same as Cancel

@@ -11,7 +11,6 @@ button-remove = Entfernen
 button-save = Speichern
 add-folder = Ordner hinzufügen…
 scan-again = Erneut durchsuchen
-removed-root = { $path } wurde aus der Bibliothek entfernt. Die Fotos und Ihre Notizen dazu sind unverändert.
 
 ## Settings dialog
 
@@ -226,13 +225,40 @@ settings-updates-check-now = Jetzt suchen
 
 settings-folders-intro = Die Bibliothek zeigt die Fotos dieser Ordner und ihrer Unterordner dort, wo sie liegen: Nichts wird kopiert oder verschoben. Um Fotos von einer Speicherkarte oder Kamera zu kopieren, verwenden Sie Importieren.
 settings-folders-none = Noch keine Ordner: Stattdessen werden Beispielfotos angezeigt.
-settings-folders-remove-hint = Diesen Ordner nicht mehr anzeigen (seine Fotos und Ihre Notizen dazu bleiben erhalten)
 settings-folders-rescan-hint = Jetzt nach neuen, geänderten und gelöschten Fotos suchen
-settings-excluded-title = Left out folders
-settings-excluded-intro = Folders inside a library folder that are not shown, with everything under them (for example Screenshots).
-settings-excluded-none = Nothing is left out.
-settings-excluded-add = Leave out a folder
-settings-excluded-remove-hint = Show this folder again
+folders-title = Bibliotheksordner
+folders-intro = Wähle, welche Ordner und Unterordner die Bibliothek zeigt.
+folders-safe = Deine Dateien bleiben, wo sie sind: Nichts wird kopiert, verschoben oder gelöscht.
+folders-reading = Ordner werden gelesen…
+folders-search = Ordner suchen
+folders-truncated = Es gibt zu viele Ordner: Nur die ersten 20 000 werden aufgelistet.
+folders-legend-on = Angezeigt
+folders-legend-partial = Teilweise angezeigt
+folders-legend-off = Ausgeschlossen
+folders-summary = { $roots ->
+    [one] 1 Bibliotheksordner
+   *[other] { $roots } Bibliotheksordner
+} · { $out ->
+    [0] nichts ausgeschlossen
+    [one] 1 Unterordner ausgeschlossen
+   *[other] { $out } Unterordner ausgeschlossen
+}
+folders-note = Ein abgewählter Ordner wird mit allem darin nicht in der Bibliothek angezeigt; deine Notizen zu seinen Bildern bleiben erhalten. Neue Unterordner folgen der Auswahl ihres übergeordneten Ordners.
+folders-reread-hint = Die Ordner auf dem Datenträger erneut lesen
+folders-save = Speichern
+folders-saved = Die Bibliotheksordner wurden geändert.
+folders-root-on-hint = Abwählen, um diesen Ordner aus der Bibliothek zu entfernen
+folders-root-off-hint = Anhaken, um diesen Ordner in der Bibliothek zu behalten
+folders-on-hint = Abwählen, um diesen Ordner mit allem darin aus der Bibliothek auszuschließen
+folders-off-hint = Anhaken, um diesen Ordner in der Bibliothek anzuzeigen
+folders-badge-removed = Entfernt
+folders-badge-off = Ausgeschlossen
+settings-folders-left-out = { $n ->
+    [one] 1 Unterordner ist ausgeschlossen.
+   *[other] { $n } Unterordner sind ausgeschlossen.
+}
+settings-folders-manage = Ordner auswählen…
+settings-folders-manage-hint = Bibliotheksordner hinzufügen und die anzuzeigenden Unterordner anhaken
 
 settings-edit-opens = Die Registerkarte Bearbeiten öffnet sich mit
 settings-edit-basic = Einfach: Korrekturen mit einem Klick und Werkzeuge

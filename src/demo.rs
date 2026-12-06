@@ -523,6 +523,31 @@ impl App {
                 _ => self.search_terms = vec![SearchTerm::Tag("Nature".into())],
             }
         }
+        if shot_view == "folders" {
+            // the Library folders dialog over a made-up disk (nothing is read)
+            let list: Vec<(String, usize)> = [
+                ("/home/me/Pictures", 26), ("/home/me/Pictures/Holidays/Italy", 312), ("/home/me/Pictures/Holidays/Spain", 174),
+                ("/home/me/Pictures/Family", 562), ("/home/me/Pictures/Screenshots", 200), ("/home/me/Desktop", 25),
+                ("/home/me/Downloads/Photos", 84), ("/home/me/Downloads/Temp", 36),
+            ]
+            .iter()
+            .map(|(p, n)| (p.to_string(), *n))
+            .collect();
+            let roots: Vec<String> = ["/home/me/Pictures", "/home/me/Desktop", "/home/me/Downloads"].map(String::from).to_vec();
+            let excluded: Vec<String> = ["/home/me/Pictures/Screenshots", "/home/me/Downloads/Temp"].map(String::from).to_vec();
+            let expanded = ["/home/me/Pictures", "/home/me/Pictures/Holidays", "/home/me/Downloads"].map(String::from).into_iter().collect();
+            self.dialog = Some(Dialog::Folders(Box::new(crate::folders_view::FoldersDialog {
+                roots,
+                removed: Default::default(),
+                excluded,
+                list,
+                reading: false,
+                truncated: false,
+                expanded,
+                filter: String::new(),
+                from_settings: false,
+            })));
+        }
         if shot_view == "immich" {
             // the sign-in dialog, filled in (nothing is sent)
             self.open_immich_dialog();

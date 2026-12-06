@@ -11,7 +11,6 @@ button-remove = Quitar
 button-save = Guardar
 add-folder = Añadir carpeta…
 scan-again = Analizar de nuevo
-removed-root = Se ha quitado { $path } de la biblioteca. Las fotos y sus notas no se han modificado.
 
 ## Settings dialog
 
@@ -226,13 +225,40 @@ settings-updates-check-now = Buscar ahora
 
 settings-folders-intro = La biblioteca muestra las fotos de estas carpetas y sus subcarpetas allí donde están: no se copia ni se mueve nada. Para copiar fotos de una tarjeta de memoria o de una cámara, use Importar.
 settings-folders-none = Todavía no hay carpetas: se muestran fotos de ejemplo.
-settings-folders-remove-hint = Dejar de mostrar esta carpeta (se conservan sus fotos y sus notas)
 settings-folders-rescan-hint = Buscar ahora las fotos nuevas, modificadas y eliminadas
-settings-excluded-title = Left out folders
-settings-excluded-intro = Folders inside a library folder that are not shown, with everything under them (for example Screenshots).
-settings-excluded-none = Nothing is left out.
-settings-excluded-add = Leave out a folder
-settings-excluded-remove-hint = Show this folder again
+folders-title = Carpetas de la biblioteca
+folders-intro = Elige qué carpetas y subcarpetas muestra la biblioteca.
+folders-safe = Tus archivos se quedan donde están: no se copia, mueve ni borra nada.
+folders-reading = Leyendo las carpetas…
+folders-search = Buscar una carpeta
+folders-truncated = Hay demasiadas carpetas: solo se muestran las 20 000 primeras.
+folders-legend-on = Mostrada
+folders-legend-partial = Mostrada en parte
+folders-legend-off = Excluida
+folders-summary = { $roots ->
+    [one] 1 carpeta de biblioteca
+   *[other] { $roots } carpetas de biblioteca
+} · { $out ->
+    [0] nada excluido
+    [one] 1 subcarpeta excluida
+   *[other] { $out } subcarpetas excluidas
+}
+folders-note = Una carpeta desmarcada no se muestra en la biblioteca, con todo lo que contiene; tus notas sobre sus fotos se conservan. Las subcarpetas nuevas siguen la elección de la carpeta que las contiene.
+folders-reread-hint = Volver a leer las carpetas del disco
+folders-save = Guardar
+folders-saved = Se cambiaron las carpetas de la biblioteca.
+folders-root-on-hint = Desmarcar para quitar esta carpeta de la biblioteca
+folders-root-off-hint = Marcar para mantener esta carpeta en la biblioteca
+folders-on-hint = Desmarcar para excluir esta carpeta de la biblioteca, con todo lo que contiene
+folders-off-hint = Marcar para mostrar esta carpeta en la biblioteca
+folders-badge-removed = Quitada
+folders-badge-off = Excluida
+settings-folders-left-out = { $n ->
+    [one] 1 subcarpeta está excluida.
+   *[other] { $n } subcarpetas están excluidas.
+}
+settings-folders-manage = Elegir carpetas…
+settings-folders-manage-hint = Añadir carpetas a la biblioteca y marcar las subcarpetas que se muestran
 
 settings-edit-opens = La pestaña Editar se abre en
 settings-edit-basic = Básico: correcciones con un clic y herramientas

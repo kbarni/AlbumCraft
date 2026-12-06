@@ -13,7 +13,6 @@ button-remove = Remove
 button-save = Save
 add-folder = Add folder…
 scan-again = Scan again
-removed-root = Removed { $path } from the library. The pictures and your notes on them are untouched.
 
 ## Settings dialog
 
@@ -228,13 +227,40 @@ settings-updates-check-now = Check now
 
 settings-folders-intro = The library shows the pictures in these folders and their subfolders, where they are: nothing is copied or moved. To copy pictures from a memory card or a camera, use Import.
 settings-folders-none = No folders yet: sample pictures are shown instead.
-settings-folders-remove-hint = Stop showing this folder (its pictures and your notes on them are kept)
 settings-folders-rescan-hint = Look for new, changed and removed pictures now
-settings-excluded-title = Left out folders
-settings-excluded-intro = Folders inside a library folder that are not shown, with everything under them (for example Screenshots).
-settings-excluded-none = Nothing is left out.
-settings-excluded-add = Leave out a folder
-settings-excluded-remove-hint = Show this folder again
+folders-title = Library folders
+folders-intro = Choose which folders and subfolders the library shows.
+folders-safe = Your files stay where they are: nothing is copied, moved or deleted.
+folders-reading = Reading the folders…
+folders-search = Find a folder
+folders-truncated = There are too many folders: only the first 20 000 are listed.
+folders-legend-on = Shown
+folders-legend-partial = Partly shown
+folders-legend-off = Left out
+folders-summary = { $roots ->
+    [one] 1 library folder
+   *[other] { $roots } library folders
+} · { $out ->
+    [0] nothing left out
+    [one] 1 subfolder left out
+   *[other] { $out } subfolders left out
+}
+folders-note = A cleared folder is not shown in the library, with everything under it; your notes on its pictures are kept. New subfolders follow the choice of the folder they are in.
+folders-reread-hint = Read the folders on disk again
+folders-save = Save
+folders-saved = The library folders were changed.
+folders-root-on-hint = Clear to remove this folder from the library
+folders-root-off-hint = Tick to keep this folder in the library
+folders-on-hint = Clear to leave this folder out of the library, with everything under it
+folders-off-hint = Tick to show this folder in the library
+folders-badge-removed = Removed
+folders-badge-off = Left out
+settings-folders-left-out = { $n ->
+    [one] 1 subfolder is left out.
+   *[other] { $n } subfolders are left out.
+}
+settings-folders-manage = Choose folders…
+settings-folders-manage-hint = Add library folders and tick the subfolders to show
 
 settings-edit-opens = The Edit tab opens on
 settings-edit-basic = Basic: one-click fixes and tools

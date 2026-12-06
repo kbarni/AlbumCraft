@@ -207,6 +207,8 @@ pub enum Undo {
     Edits(Vec<(String, Vec<EditOp>)>),
     /// A folder left out of the library (`Store.excluded`).
     Excluded(String),
+    /// The library folders and left-out folders as they were before the Library folders dialog.
+    Folders { roots: Vec<String>, excluded: Vec<String> },
     /// Files or folders moved or renamed on disk: (old path, new path).
     Moved(Vec<(String, String)>),
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
@@ -371,6 +373,8 @@ pub enum Dialog {
     DateTaken(crate::date_view::DateDialog),
     /// Locations from a GPS track (`geotag_view`).
     Geotag(Box<crate::geotag_view::GeotagDialog>),
+    /// The library folders and what is left out of them (`folders_view`).
+    Folders(Box<crate::folders_view::FoldersDialog>),
 }
 
 /// Where the editor goes next.
@@ -2274,6 +2278,12 @@ impl App {
                     self.rescan();
                 }
             }
+            Undo::Folders { roots, excluded } => {
+                self.store.roots = roots;
+                self.store.excluded = excluded;
+                self.dirty = true;
+                self.rescan();
+            }
             Undo::Moved(done) => self.move_back(done),
             Undo::Dates(before) => self.undo_dates(before),
             Undo::Places(before) => self.undo_places(before),
@@ -2327,26 +2337,6 @@ impl App {
     /// Watch the folder picked (`add_library_folder`).
     pub(crate) fn add_library_folder_at(&mut self, dir: &str) {
         match self.store.add_root(dir) {
-            Ok(()) => {
-                self.dirty = true;
-                self.rescan();
-            }
-            Err(e) => self.toast(e),
-        }
-    }
-
-    /// Pick a folder inside a library folder to leave out of the library.
-    pub fn add_excluded_folder(&mut self) {
-        let mut dialog = craft_dialogs::FileDialog::folder().title(crate::i18n::tr!("choose-folder-dialog"));
-        if let Some(start) = self.store.roots.first() {
-            dialog = dialog.directory(start);
-        }
-        self.ask_file(dialog, crate::file_dialogs::FileJob::ExcludedFolder);
-    }
-
-    /// Leave out the folder picked (`add_excluded_folder`).
-    pub(crate) fn add_excluded_folder_at(&mut self, dir: &str) {
-        match self.store.add_excluded(dir) {
             Ok(()) => {
                 self.dirty = true;
                 self.rescan();
@@ -2793,6 +2783,7 @@ impl App {
                 }
                 Done::ImportDone { dest, summary, copied, problems } => self.on_import_done(dest, summary, copied, problems),
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
+                Done::FolderList(list, truncated) => self.folder_list(list, truncated),
                 Done::Xmp(batch) => self.on_xmp(batch),
                 Done::XmpWritten(key, seen) => {
                     crate::xmp_sync::record_write(&mut self.store, key, seen);

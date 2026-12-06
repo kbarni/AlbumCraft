@@ -184,6 +184,10 @@ impl Library for ImmichLibrary {
         self.local.cache_sizes();
     }
 
+    fn list_folders(&self, roots: Vec<String>) {
+        self.local.list_folders(roots.into_iter().filter(|r| !is_remote(r)).collect());
+    }
+
     fn clear_cache(&self, which: library::Cache) {
         self.local.clear_cache(which);
     }

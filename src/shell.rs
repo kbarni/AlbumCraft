@@ -407,7 +407,7 @@ impl App {
                         // icon only when the window is narrow (a longer language needs the room)
                         let folders = if wide >= 760.0 { pill(ui, &format!("{}  {}", icons::FOLDER, tr!("bar-folders")), false) } else { icon_btn(ui, icons::FOLDER, &tr!("bar-folders")) };
                         if folders.on_hover_text(tr!("bar-folders-hint")).clicked() {
-                            self.open_settings(crate::settings_view::SettingsSection::Folders);
+                            self.open_folders(false);
                         }
                         ui.add_space(4.0);
                         if wide > 980.0 {
@@ -1439,7 +1439,7 @@ impl App {
                         self.rescan();
                     }
                     if pill(ui, &format!("{}  {}", icons::FOLDER, tr!("bar-folders")), false).on_hover_text(tr!("empty-folders-hint")).clicked() {
-                        self.open_settings(crate::settings_view::SettingsSection::Folders);
+                        self.open_folders(false);
                     }
                 });
             } else if matches!(self.source, Source::Library) && !self.searching() && !self.scanning {

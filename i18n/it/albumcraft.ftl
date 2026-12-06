@@ -11,7 +11,6 @@ button-remove = Rimuovi
 button-save = Salva
 add-folder = Aggiungi cartella…
 scan-again = Analizza di nuovo
-removed-root = { $path } è stata rimossa dalla libreria. Le foto e le tue note su di esse sono intatte.
 
 ## Settings dialog
 
@@ -226,13 +225,40 @@ settings-updates-check-now = Cerca ora
 
 settings-folders-intro = La libreria mostra le foto di queste cartelle e delle loro sottocartelle dove si trovano: nulla viene copiato o spostato. Per copiare foto da una scheda di memoria o da una fotocamera, usa Importa.
 settings-folders-none = Ancora nessuna cartella: vengono mostrate foto di esempio.
-settings-folders-remove-hint = Non mostrare più questa cartella (le sue foto e le tue note su di esse vengono conservate)
 settings-folders-rescan-hint = Cerca ora le foto nuove, modificate ed eliminate
-settings-excluded-title = Left out folders
-settings-excluded-intro = Folders inside a library folder that are not shown, with everything under them (for example Screenshots).
-settings-excluded-none = Nothing is left out.
-settings-excluded-add = Leave out a folder
-settings-excluded-remove-hint = Show this folder again
+folders-title = Cartelle della libreria
+folders-intro = Scegli quali cartelle e sottocartelle mostra la libreria.
+folders-safe = I tuoi file restano dove sono: niente viene copiato, spostato o eliminato.
+folders-reading = Lettura delle cartelle…
+folders-search = Cerca una cartella
+folders-truncated = Ci sono troppe cartelle: sono elencate solo le prime 20 000.
+folders-legend-on = Mostrata
+folders-legend-partial = Mostrata in parte
+folders-legend-off = Esclusa
+folders-summary = { $roots ->
+    [one] 1 cartella della libreria
+   *[other] { $roots } cartelle della libreria
+} · { $out ->
+    [0] niente escluso
+    [one] 1 sottocartella esclusa
+   *[other] { $out } sottocartelle escluse
+}
+folders-note = Una cartella non spuntata non è mostrata nella libreria, con tutto ciò che contiene; le tue note sulle sue foto restano. Le nuove sottocartelle seguono la scelta della cartella che le contiene.
+folders-reread-hint = Rileggi le cartelle sul disco
+folders-save = Salva
+folders-saved = Le cartelle della libreria sono state modificate.
+folders-root-on-hint = Togli la spunta per rimuovere questa cartella dalla libreria
+folders-root-off-hint = Spunta per tenere questa cartella nella libreria
+folders-on-hint = Togli la spunta per escludere questa cartella dalla libreria, con tutto ciò che contiene
+folders-off-hint = Spunta per mostrare questa cartella nella libreria
+folders-badge-removed = Rimossa
+folders-badge-off = Esclusa
+settings-folders-left-out = { $n ->
+    [one] 1 sottocartella è esclusa.
+   *[other] { $n } sottocartelle sono escluse.
+}
+settings-folders-manage = Scegli le cartelle…
+settings-folders-manage-hint = Aggiungi cartelle alla libreria e spunta le sottocartelle da mostrare
 
 settings-edit-opens = La scheda Modifica si apre su
 settings-edit-basic = Base: correzioni con un clic e strumenti

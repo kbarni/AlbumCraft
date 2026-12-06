@@ -556,7 +556,7 @@ impl App {
             self.choose_import_source();
         } else if folders {
             self.leave_import();
-            self.open_settings(crate::settings_view::SettingsSection::Folders);
+            self.open_folders(false);
         }
     }
 
