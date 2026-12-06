@@ -67,6 +67,10 @@ pub struct SidebarCounts {
 /// (`immich://<connection>/<YYYY-MM>`), named as the Timeline names months.
 pub fn server_folder_name(path: &str) -> String {
     let last = path.rsplit('/').next().unwrap_or(path);
+    // a folder of an external library's files (`immich://…/#Photos/2019/Trip`)
+    if path.contains(&format!("/{}", crate::immich::FILES_FOLDER)) {
+        return last.trim_start_matches(crate::immich::FILES_FOLDER).to_string();
+    }
     // the pictures someone shares with the account (`immich://…/@Ann`)
     if let Some(owner) = last.strip_prefix(crate::immich::SHARED_FOLDER) {
         return crate::i18n::tr!("immich-shared-by", name = owner);
@@ -3318,5 +3322,15 @@ mod tray_tests {
         assert_eq!(fmt_count(999), "999");
         assert_eq!(fmt_count(1234), "1,234");
         assert_eq!(fmt_count(1234567), "1,234,567");
+    }
+}
+
+#[cfg(test)]
+mod server_folder_tests {
+    #[test]
+    fn server_folders_are_named() {
+        assert_eq!(super::server_folder_name("immich://h/#Photos/2019/Trip"), "Trip");
+        assert_eq!(super::server_folder_name("immich://h/#Photos"), "Photos");
+        assert_eq!(super::server_folder_name("immich://h/#Photos/2019-07"), "2019-07", "a folder's own name, not a month");
     }
 }

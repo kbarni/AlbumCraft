@@ -342,6 +342,40 @@ impl Client {
         Ok((a.assets.items.into_iter().map(|i| i.id).collect(), more))
     }
 
+    /// The files of an external library: (picture id, path on the server), a page at a time
+    /// (`POST /search/metadata` by `libraryId`), only those added since `created_after` when
+    /// given; archived ones with `archived`. Returns them and whether there is a next page.
+    pub fn library_files(&self, library: &str, created_after: Option<&str>, archived: bool, page: u32) -> Result<(Vec<(String, String)>, bool), Error> {
+        check_id(library)?;
+        #[derive(Deserialize)]
+        struct Answer {
+            assets: Page,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            items: Vec<File>,
+            #[serde(default)]
+            next_page: Option<serde_json::Value>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct File {
+            id: String,
+            #[serde(default)]
+            original_path: String,
+        }
+        let mut body = serde_json::json!({ "libraryId": library, "page": page.max(1), "size": 1000, "withDeleted": false, "visibility": if archived { "archive" } else { "timeline" } });
+        if let Some(t) = created_after {
+            body["createdAfter"] = serde_json::Value::String(t.to_string());
+        }
+        let mut resp = self.post(&self.quick, "/search/metadata", &body)?;
+        let a: Answer = json_of(&mut resp)?;
+        let more = a.assets.next_page.is_some_and(|v| !v.is_null());
+        Ok((a.assets.items.into_iter().filter(|f| !f.original_path.is_empty()).map(|f| (f.id, f.original_path)).collect(), more))
+    }
+
     /// Immich's smart search (`POST /search/smart`, CLIP on the server): the ids of the
     /// pictures that best match a description, or that look like a picture of the account,
     /// best first, at most `size`.
