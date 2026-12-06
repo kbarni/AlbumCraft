@@ -259,6 +259,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Elegir carpetas…
 settings-folders-manage-hint = Añadir carpetas a la biblioteca y marcar las subcarpetas que se muestran
+hot-title = Carpeta vigilada
+hot-intro = Una carpeta vigilada para las fotos nuevas, por ejemplo aquella donde una cámara conectada guarda sus tomas: aparecen en la biblioteca en cuanto se escriben.
+hot-watch = Vigilar la carpeta
+hot-none = Ninguna carpeta elegida.
+hot-choose = Elegir…
+hot-choose-title = Elegir la carpeta vigilada
+hot-show = Abrir cada foto nueva
+hot-show-hint = Mostrar la foto más reciente en el visor en cuanto llega
+hot-added-to-library = Se añadió { $path } a la biblioteca.
+hot-left-out = Esa carpeta está excluida de la biblioteca: márcala primero en Elegir carpetas….
+hot-new = { $n ->
+    [one] Foto nueva: { $name }
+   *[other] { $n } fotos nuevas, la última { $name }
+}
 
 settings-edit-opens = La pestaña Editar se abre en
 settings-edit-basic = Básico: correcciones con un clic y herramientas

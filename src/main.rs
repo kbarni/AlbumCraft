@@ -19,6 +19,7 @@ mod file_dialogs;
 mod folder_dates;
 mod folder_tree;
 mod folders_view;
+mod hot_folder;
 mod geotag_view;
 mod icons;
 mod import_view;

@@ -186,6 +186,12 @@ impl App {
             use crate::settings_view::SettingsSection;
             let wanted = std::env::var("ALBUMCRAFT_SHOT_SECTION").unwrap_or_default().to_lowercase();
             let section = SettingsSection::ALL.into_iter().find(|s| format!("{s:?}").to_lowercase() == wanted).unwrap_or_default();
+            if section == SettingsSection::Folders {
+                // a hot folder, as for a tethered camera
+                self.store.hot_folder = "/home/me/Pictures/Tethered".into();
+                self.store.hot_folder_on = true;
+                self.store.hot_folder_show = true;
+            }
             self.open_settings(section);
         }
         if shot_view == "export" {

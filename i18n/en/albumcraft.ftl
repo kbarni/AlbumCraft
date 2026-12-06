@@ -261,6 +261,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Choose folders…
 settings-folders-manage-hint = Add library folders and tick the subfolders to show
+hot-title = Hot folder
+hot-intro = A folder watched for new pictures, for example the one where a tethered camera saves its shots: they show in the library as soon as they are written.
+hot-watch = Watch the hot folder
+hot-none = No folder chosen.
+hot-choose = Choose…
+hot-choose-title = Choose the hot folder
+hot-show = Open each new picture
+hot-show-hint = Show the newest picture in the viewer as soon as it arrives
+hot-added-to-library = { $path } was added to the library.
+hot-left-out = That folder is left out of the library: tick it in Choose folders… first.
+hot-new = { $n ->
+    [one] New picture: { $name }
+   *[other] { $n } new pictures, the last { $name }
+}
 
 settings-edit-opens = The Edit tab opens on
 settings-edit-basic = Basic: one-click fixes and tools

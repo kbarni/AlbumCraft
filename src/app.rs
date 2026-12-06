@@ -1004,6 +1004,7 @@ impl App {
     pub fn rescan(&mut self) {
         self.scanning = true;
         self.lib.scan(self.store.roots.clone(), self.store.excluded.clone(), self.store.imported_ini.clone());
+        self.watch_hot_folder();
     }
 
     /// Keep what is known about the pictures for the next start (the catalogue cache): at most
@@ -2784,6 +2785,7 @@ impl App {
                 Done::ImportDone { dest, summary, copied, problems } => self.on_import_done(dest, summary, copied, problems),
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
                 Done::FolderList(list, truncated) => self.folder_list(list, truncated),
+                Done::HotFolder { folder, found, new } => self.hot_pictures(&folder, found, new),
                 Done::Xmp(batch) => self.on_xmp(batch),
                 Done::XmpWritten(key, seen) => {
                     crate::xmp_sync::record_write(&mut self.store, key, seen);

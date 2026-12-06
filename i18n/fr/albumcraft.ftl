@@ -259,6 +259,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Choisir les dossiers…
 settings-folders-manage-hint = Ajouter des dossiers à la bibliothèque et cocher les sous-dossiers à afficher
+hot-title = Dossier surveillé
+hot-intro = Un dossier surveillé pour les nouvelles photos, par exemple celui où un appareil relié à l’ordinateur enregistre ses prises : elles apparaissent dans la bibliothèque dès qu’elles sont écrites.
+hot-watch = Surveiller le dossier
+hot-none = Aucun dossier choisi.
+hot-choose = Choisir…
+hot-choose-title = Choisir le dossier surveillé
+hot-show = Ouvrir chaque nouvelle photo
+hot-show-hint = Afficher la photo la plus récente dans la visionneuse dès son arrivée
+hot-added-to-library = { $path } a été ajouté à la bibliothèque.
+hot-left-out = Ce dossier est exclu de la bibliothèque : cochez-le d’abord dans Choisir les dossiers….
+hot-new = { $n ->
+    [one] Nouvelle photo : { $name }
+   *[other] { $n } nouvelles photos, la dernière { $name }
+}
 
 settings-edit-opens = L'onglet Retouche s'ouvre sur
 settings-edit-basic = Basique : corrections en un clic et outils

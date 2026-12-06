@@ -236,6 +236,39 @@ impl App {
             }
         });
         ui.add_space(14.0);
+        group(ui, &tr!("hot-title"));
+        note(ui, &tr!("hot-intro"));
+        ui.add_space(4.0);
+        let mut on = self.store.hot_folder_on;
+        if ui.checkbox(&mut on, tr!("hot-watch")).changed() {
+            if on && self.store.hot_folder.is_empty() {
+                self.choose_hot_folder();
+            } else {
+                self.store.hot_folder_on = on;
+                self.dirty = true;
+                self.watch_hot_folder();
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if self.store.hot_folder.is_empty() {
+                ui.weak(tr!("hot-none"));
+            } else {
+                ui.label(format!("{} {}", icons::FOLDER, self.store.hot_folder));
+            }
+            if ui.small_button(tr!("hot-choose")).clicked() {
+                self.choose_hot_folder();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.add_enabled_ui(self.store.hot_folder_on, |ui| {
+                if ui.checkbox(&mut self.store.hot_folder_show, tr!("hot-show")).on_hover_text(tr!("hot-show-hint")).changed() {
+                    self.dirty = true;
+                }
+            });
+        });
+        ui.add_space(14.0);
         group(ui, &tr!("settings-folder-view"));
         let mut view = if self.store.folder_view == "tree" { "tree" } else { "years" };
         let before = view;

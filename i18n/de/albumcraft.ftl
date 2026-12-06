@@ -259,6 +259,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Ordner auswählen…
 settings-folders-manage-hint = Bibliotheksordner hinzufügen und die anzuzeigenden Unterordner anhaken
+hot-title = Überwachter Ordner
+hot-intro = Ein Ordner, der auf neue Bilder überwacht wird, zum Beispiel der, in den eine angeschlossene Kamera ihre Aufnahmen speichert: Sie erscheinen in der Bibliothek, sobald sie geschrieben sind.
+hot-watch = Ordner überwachen
+hot-none = Kein Ordner gewählt.
+hot-choose = Wählen…
+hot-choose-title = Überwachten Ordner wählen
+hot-show = Jedes neue Bild öffnen
+hot-show-hint = Das neueste Bild sofort in der Ansicht zeigen
+hot-added-to-library = { $path } wurde zur Bibliothek hinzugefügt.
+hot-left-out = Dieser Ordner ist aus der Bibliothek ausgeschlossen: Hake ihn zuerst unter Ordner auswählen… an.
+hot-new = { $n ->
+    [one] Neues Bild: { $name }
+   *[other] { $n } neue Bilder, das letzte { $name }
+}
 
 settings-edit-opens = Die Registerkarte Bearbeiten öffnet sich mit
 settings-edit-basic = Einfach: Korrekturen mit einem Klick und Werkzeuge

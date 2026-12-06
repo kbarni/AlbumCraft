@@ -259,6 +259,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Escolher pastas…
 settings-folders-manage-hint = Adicionar pastas à biblioteca e marcar as subpastas a mostrar
+hot-title = Pasta vigiada
+hot-intro = Uma pasta vigiada para novas fotos, por exemplo aquela onde uma câmara ligada grava as fotografias: aparecem na biblioteca assim que são escritas.
+hot-watch = Vigiar a pasta
+hot-none = Nenhuma pasta escolhida.
+hot-choose = Escolher…
+hot-choose-title = Escolher a pasta vigiada
+hot-show = Abrir cada nova foto
+hot-show-hint = Mostrar a foto mais recente no visualizador assim que chega
+hot-added-to-library = { $path } foi adicionada à biblioteca.
+hot-left-out = Essa pasta está excluída da biblioteca: marque-a primeiro em Escolher pastas….
+hot-new = { $n ->
+    [one] Nova foto: { $name }
+   *[other] { $n } novas fotos, a última { $name }
+}
 
 settings-edit-opens = A aba Editar abre em
 settings-edit-basic = Básico: correções com um clique e ferramentas

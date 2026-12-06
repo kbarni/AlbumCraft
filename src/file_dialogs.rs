@@ -25,6 +25,8 @@ pub enum FileJob {
     LibraryLocation,
     /// The Library folders dialog, the library's menu: one more library folder.
     LibraryFolder,
+    /// Settings › Folders: the hot folder.
+    HotFolder,
     /// Collage: a picture file as the background.
     CollageBackground,
     /// Collage: save these pages as a PDF, or one picture per page.
@@ -138,6 +140,7 @@ impl App {
             // not while the library must not be saved (Settings shows the button disabled then)
             FileJob::LibraryLocation if self.persist => self.relocate_library(Some(path)),
             FileJob::LibraryLocation => {}
+            FileJob::HotFolder => self.set_hot_folder(&text),
             FileJob::LibraryFolder => {
                 if !self.add_folder_to_dialog(&text) {
                     self.add_library_folder_at(&text);

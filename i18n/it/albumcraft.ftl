@@ -259,6 +259,20 @@ settings-folders-left-out = { $n ->
 }
 settings-folders-manage = Scegli le cartelle…
 settings-folders-manage-hint = Aggiungi cartelle alla libreria e spunta le sottocartelle da mostrare
+hot-title = Cartella osservata
+hot-intro = Una cartella osservata per le nuove foto, per esempio quella in cui una fotocamera collegata salva gli scatti: compaiono nella libreria appena vengono scritti.
+hot-watch = Osserva la cartella
+hot-none = Nessuna cartella scelta.
+hot-choose = Scegli…
+hot-choose-title = Scegli la cartella osservata
+hot-show = Apri ogni nuova foto
+hot-show-hint = Mostra la foto più recente nel visore appena arriva
+hot-added-to-library = { $path } è stata aggiunta alla libreria.
+hot-left-out = Quella cartella è esclusa dalla libreria: spuntala prima in Scegli le cartelle….
+hot-new = { $n ->
+    [one] Nuova foto: { $name }
+   *[other] { $n } nuove foto, l’ultima { $name }
+}
 
 settings-edit-opens = La scheda Modifica si apre su
 settings-edit-basic = Base: correzioni con un clic e strumenti
