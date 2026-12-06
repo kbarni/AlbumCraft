@@ -292,6 +292,29 @@ impl Client {
         Ok(done)
     }
 
+    /// A part of the original file: `len` bytes from `start` (fewer at its end), and the
+    /// file's whole size (`GET /assets/{id}/original` with a `Range`).
+    pub fn original_range(&self, asset: &str, start: u64, len: u64) -> Result<(Vec<u8>, u64), Error> {
+        check_id(asset)?;
+        let last = start.saturating_add(len.max(1)).saturating_sub(1);
+        let req = self.authorize(self.long.get(self.url(&format!("/assets/{asset}/original"))).header("Range", format!("bytes={start}-{last}")));
+        let mut resp = checked(req.call())?;
+        if resp.status().as_u16() != 206 {
+            return Err(Error::Invalid("the server does not send parts of files".into()));
+        }
+        let total = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .ok_or_else(|| Error::Invalid("no size in the answer".into()))?;
+        let mut body = Vec::with_capacity(len.min(16 << 20) as usize);
+        resp.body_mut().with_config().limit(len.saturating_add(1)).reader().read_to_end(&mut body).map_err(|e| Error::Network(e.to_string()))?;
+        body.truncate(len as usize);
+        Ok((body, total))
+    }
+
     /// Read the sync stream for these types, calling `each` with every line in order. `each`
     /// answering false stops reading (the server keeps the position of the last `ack`).
     pub fn sync_stream(&self, types: &[&str], reset: bool, each: &mut dyn FnMut(crate::sync::Line) -> bool) -> Result<(), Error> {

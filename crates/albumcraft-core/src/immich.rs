@@ -30,6 +30,7 @@ use crate::library::{Album, Done, Flag, ScannedFolder};
 pub mod copy;
 pub mod edits;
 pub mod people;
+mod stream;
 pub mod send;
 mod write;
 pub use write::{local_text, path_of as tag_path, Op};
@@ -340,6 +341,8 @@ pub struct Engine {
     poke: AtomicBool,
     /// The server refused to send the text it read in pictures (a version before OCR).
     no_ocr: AtomicBool,
+    /// Parts of server videos read lately (shared by every reader of them).
+    chunks: Arc<stream::Chunks>,
     /// Pictures of external libraries whose file was asked for this run (not asked again).
     paths_asked: Mutex<BTreeSet<String>>,
     data: Option<PathBuf>,
@@ -394,6 +397,7 @@ impl Engine {
             poke: AtomicBool::new(true),
             no_ocr: AtomicBool::new(false),
             paths_asked: Mutex::new(BTreeSet::new()),
+            chunks: Arc::new(stream::Chunks::default()),
             data,
             downloading: Mutex::new(BTreeSet::new()),
             queue: Mutex::new(queue),
@@ -1147,8 +1151,16 @@ impl crate::remote::Source for Engine {
         Some(crate::catalogue::Details { dims: self.plain_dims(&a.id), taken: taken_of(&a), secs })
     }
 
-    fn local_file(&self, key: &str) -> Option<PathBuf> {
-        self.original(key)
+    fn stream(&self, key: &str) -> Option<Box<dyn crate::remote::ReadSeek>> {
+        let (a, _) = self.asset(key)?;
+        // already downloaded: the file here
+        if let Some(path) = self.cache.as_ref().map(|c| c.join("originals").join(&a.id).join(key.rsplit('/').next().unwrap_or_default()))
+            && path.is_file()
+        {
+            return std::fs::File::open(path).ok().map(|f| Box::new(f) as Box<dyn crate::remote::ReadSeek>);
+        }
+        let first = self.chunks.get(&self.client, &a.id, 0).ok()?;
+        Some(Box::new(stream::RemoteFile::new(self.client.clone(), a.id.clone(), first.1, self.chunks.clone())))
     }
 
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo> {
