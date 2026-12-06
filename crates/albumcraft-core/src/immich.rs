@@ -29,6 +29,7 @@ use crate::library::{Album, Done, Flag, ScannedFolder};
 
 pub mod copy;
 pub mod edits;
+pub mod people;
 pub mod send;
 mod write;
 pub use write::{local_text, path_of as tag_path, Op};
@@ -50,6 +51,8 @@ const ORIGINALS_MAX: u64 = 2 << 30;
 const PREVIEWS_MAX: u64 = 1 << 30;
 /// Lines applied to the mirror at a time (the lock is held only that long).
 const BATCH: usize = 2000;
+/// The sync stream's type for faces.
+const FACES_TYPE: &str = "AssetFacesV3";
 
 /// The server account the user signed in to, kept in the library's settings (no secret here).
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
@@ -295,6 +298,13 @@ struct Sent {
     /// The date taken and place last written, by picture key (the server has no field that
     /// says these were set in AlbumCraft).
     written: BTreeMap<String, write::Written>,
+    /// Counts the changes given to the window (`take_changes`); the window saves the count it
+    /// has applied with its notes (`LibraryPart::server_generation`), so a window that closed
+    /// before saving them is known at the next start (`check_given`).
+    generation: u64,
+    /// The window's notes are older than this record: nothing is compared with them until the
+    /// server's notes were given to it again (the record was emptied for that).
+    unsynced: bool,
 }
 
 // ------------------------------------------------------------------ status
@@ -535,6 +545,29 @@ impl Engine {
         out
     }
 
+    /// How many times the window was given changes (`take_changes`): saved with its notes.
+    pub fn given(&self) -> u64 {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner).generation
+    }
+
+    /// The window's notes as last saved were given changes `window` times. Fewer than this
+    /// record says (the window closed before saving what it was given): what was given is
+    /// given again, and nothing is compared with the window's notes until then, or the notes
+    /// it never saved would be taken for notes it removed, and removed on the server.
+    pub fn check_given(&self, window: u64) {
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        if sent.generation == window || (sent.notes.is_empty() && sent.albums.is_empty()) {
+            return;
+        }
+        sent.notes.clear();
+        sent.albums.clear();
+        sent.tag_parents.clear();
+        sent.unsynced = true;
+        self.save_sent(&sent);
+        drop(sent);
+        self.poke();
+    }
+
     /// What changed on the server since the last call (everything, the first time). Saved as
     /// sent once taken. Fields with a change of AlbumCraft's waiting to be sent are left as
     /// they were sent (the server's value is older). Call it on the thread that applies the
@@ -605,6 +638,11 @@ impl Engine {
         sent.notes = notes;
         sent.albums = albums;
         sent.tag_parents = parents;
+        if !ch.is_empty() || sent.unsynced {
+            sent.generation += 1;
+            sent.unsynced = false;
+            save = true;
+        }
         if save {
             self.save_sent(&sent);
         }
@@ -637,6 +675,21 @@ impl Engine {
         // has no tags)
         let mut new_ids: Vec<String> = vec![];
         let complete_before = self.mirror.read().unwrap_or_else(PoisonError::into_inner).complete;
+        // a mirror saved before faces had boxes: the faces are read again (once)
+        let (boxed, any) = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            (m.faces_boxed, m.complete || !m.faces.is_empty())
+        };
+        if !boxed {
+            if any {
+                self.client.reset_sync(&[FACES_TYPE])?;
+                let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+                m.faces.clear();
+                m.acks.retain(|k, _| !k.starts_with("AssetFace"));
+            }
+            self.mirror.write().unwrap_or_else(PoisonError::into_inner).faces_boxed = true;
+            changed = true;
+        }
         for _ in 0..2 {
             let reset = self.mirror.read().unwrap_or_else(PoisonError::into_inner).reset_asked;
             if reset {
@@ -1281,6 +1334,82 @@ mod tests {
         let ch = e.take_changes();
         assert!(ch.notes.iter().all(|(k, c)| *k != key1 || (c.rating.is_none() && c.caption.is_none() && c.flag.is_none() && c.tags.is_none())), "{:?}", ch.notes);
         assert!(ch.removed_albums.is_empty() && ch.albums.is_empty(), "{ch:?}");
+    }
+
+    #[test]
+    fn notes_the_window_never_saved_are_given_again_not_removed() {
+        let e = filled();
+        let ch = e.take_changes();
+        assert!(!ch.is_empty() && e.given() == 1);
+        // the window closed before saving them: its notes (as last saved) are empty
+        let empty = crate::library::Store::default();
+        e.check_given(0);
+        assert_eq!(e.queue_from(&empty), 0, "nothing compared with notes that are behind");
+        assert!(ops(&e).is_empty());
+        // the server's notes come again, in full
+        let again = e.take_changes();
+        assert_eq!(again.notes, ch.notes);
+        assert_eq!(again.albums.len(), ch.albums.len());
+        let store = store_of(&again);
+        assert_eq!(e.queue_from(&store), 0, "now compared again: nothing to send");
+        // a window that saved what it was given changes nothing
+        let given = e.given();
+        e.check_given(given);
+        assert!(e.take_changes().is_empty());
+    }
+
+    #[test]
+    fn the_servers_people_are_listed_named_and_merged() {
+        const P1: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        const P2: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+        const P3: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+        let e = filled();
+        {
+            let mut m = e.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            m.apply(line("PersonV1", serde_json::json!({"id": P1, "name": "", "isHidden": false, "faceAssetId": ID2})));
+            m.apply(line("PersonV1", serde_json::json!({"id": P2, "name": "Ann", "isHidden": false})));
+            m.apply(line("PersonV1", serde_json::json!({"id": P3, "name": "", "isHidden": true})));
+            let face = |id: &str, asset: &str, person: &str, x1: i64| serde_json::json!({"id": id, "assetId": asset, "personId": person, "isVisible": true, "imageWidth": 100, "imageHeight": 100, "boundingBoxX1": x1, "boundingBoxY1": 10, "boundingBoxX2": x1 + 20, "boundingBoxY2": 30});
+            m.apply(line("AssetFaceV3", face("f1", ID, P1, 0)));
+            m.apply(line("AssetFaceV3", face("f2", ID, P2, 50)));
+            m.apply(line("AssetFaceV3", face("f3", ID2, P1, 10)));
+            m.apply(line("AssetFaceV3", face("f4", ID2, P3, 60)));
+        }
+        let mut store = store_of(&e.take_changes());
+        let key1 = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
+        let key2 = format!("immich://photos.example.com/{ID2}/b.jpg");
+        let people = e.people(false);
+        assert_eq!(people.iter().map(|p| (p.name.as_str(), p.faces.len())).collect::<Vec<_>>(), vec![("Ann", 1), ("", 2)], "named first, hidden left out");
+        let unnamed = &people[1];
+        assert_eq!(unnamed.pictures, vec![key1.clone(), key2.clone()]);
+        assert_eq!(unnamed.cover.as_ref().map(|f| (f.key.as_str(), f.index)), Some((key2.as_str(), 0)), "the face Immich chose");
+        assert_eq!(people[0].faces[0].index, 1, "the second face of its picture");
+        assert_eq!(e.people(true).len(), 1);
+        // a name: queued, shown at once, and not taken for a name typed on the pictures
+        assert_eq!(e.name_person(P1, " Bob ", &unnamed.pictures), Ok(people::Named::Named));
+        assert_eq!(ops(&e), vec![Op::PersonName { person: P1.into(), name: "Bob".into() }]);
+        assert_eq!(e.people(false).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["Ann", "Bob"]);
+        for k in [&key1, &key2] {
+            store.meta.entry(k.clone()).or_default().people.push("Bob".into());
+        }
+        assert_eq!(e.queue_from(&store), 0);
+        // another person's name: the two are merged
+        e.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clear();
+        assert_eq!(e.name_person(P1, "ann", &[]), Ok(people::Named::Merged(P2.into())));
+        assert_eq!(ops(&e), vec![Op::PersonMerge { into: P2.into(), from: P1.into() }]);
+        let now = e.people(false);
+        assert_eq!(now.len(), 1);
+        assert_eq!((now[0].name.as_str(), now[0].faces.len(), now[0].pictures.len()), ("Ann", 3, 2));
+        // the server took it: the mirror says the same
+        e.person_done(&Op::PersonMerge { into: P2.into(), from: P1.into() });
+        e.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clear();
+        assert_eq!(e.people(false), now);
+        assert!(e.name_person(P2, "  ", &[]).is_err());
+        assert!(e.name_person("p1", "Cy", &[]).is_err(), "not an id");
+        // hiding
+        e.hide_person(P2, true).unwrap_or_else(|x| panic!("{x}"));
+        assert!(e.people(false).is_empty());
+        assert_eq!(e.people(true).len(), 2);
     }
 
     #[test]

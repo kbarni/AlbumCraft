@@ -43,6 +43,9 @@ pub enum Op {
     AlbumRename { album: String, name: String },
     AlbumDelete { album: String },
     PersonName { person: String, name: String },
+    /// Two people are one: `from`'s faces become `into`'s and `from` goes.
+    PersonMerge { into: String, from: String },
+    PersonHide { person: String, hidden: bool },
     /// The whole edit recipe (`edits.rs`): kept in the picture's metadata, its turns and crop
     /// also as Immich's own edits.
     Edits { asset: String, ops: Vec<crate::imaging::EditOp> },
@@ -69,7 +72,7 @@ impl Op {
         match (self, other) {
             (Favorite { asset: a, .. }, Favorite { asset: b, .. }) | (Rating { asset: a, .. }, Rating { asset: b, .. }) | (Caption { asset: a, .. }, Caption { asset: b, .. }) | (Date { asset: a, .. }, Date { asset: b, .. }) | (Place { asset: a, .. }, Place { asset: b, .. }) => a == b,
             (Tag { asset: a, path: p, .. }, Tag { asset: b, path: q, .. }) => a == b && p.eq_ignore_ascii_case(q),
-            (PersonName { person: a, .. }, PersonName { person: b, .. }) => a == b,
+            (PersonName { person: a, .. }, PersonName { person: b, .. }) | (PersonHide { person: a, .. }, PersonHide { person: b, .. }) => a == b,
             (Edits { asset: a, .. }, Edits { asset: b, .. }) => a == b,
             _ => false,
         }
@@ -124,7 +127,7 @@ impl Pending {
             if let Some(a) = op.album() {
                 p.albums.insert(a.to_string());
             }
-            if matches!(op, Op::PersonName { .. }) {
+            if matches!(op, Op::PersonName { .. } | Op::PersonMerge { .. }) {
                 p.people = true;
             }
             let Some(asset) = op.asset() else { continue };
@@ -248,6 +251,10 @@ impl Engine {
     pub fn queue_from(&self, store: &Store) -> usize {
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
         let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        // the window's notes are behind what it was given: compared once it has it again
+        if sent.unsynced {
+            return 0;
+        }
         let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let before = q.ops.len();
         let mut queued = 0usize;
@@ -661,6 +668,8 @@ impl Engine {
             let label = match &op {
                 Op::AlbumCreate { name, .. } | Op::AlbumRename { name, .. } => name.clone(),
                 Op::PersonName { name, .. } => name.clone(),
+                Op::PersonMerge { into, .. } => self.mirror.read().unwrap_or_else(PoisonError::into_inner).people.get(into).map(|p| p.name.clone()).unwrap_or_default(),
+                Op::PersonHide { .. } => crate::msg!("immich-person-hidden", "a person hidden").into(),
                 _ => self.album_name(op.album().unwrap_or_default()),
             };
             let r = match &op {
@@ -678,8 +687,13 @@ impl Engine {
                 Op::AlbumRename { album, name } => self.client.rename_album(album, name),
                 Op::AlbumDelete { album } => self.client.delete_album(album),
                 Op::PersonName { person, name } => self.client.rename_person(person, name),
+                Op::PersonMerge { into, from } => self.client.merge_people(into, std::slice::from_ref(from)),
+                Op::PersonHide { person, hidden } => self.client.hide_person(person, *hidden),
                 _ => Ok(()),
             };
+            if r.is_ok() && matches!(op, Op::PersonName { .. } | Op::PersonMerge { .. } | Op::PersonHide { .. }) {
+                self.person_done(&op);
+            }
             finish(&[seq], r, &label)?;
         }
         Ok(sent)

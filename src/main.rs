@@ -36,6 +36,7 @@ mod open_with;
 mod print;
 mod print_view;
 mod search_box;
+mod server_people;
 mod settings_view;
 mod shell;
 mod slides;

@@ -169,6 +169,28 @@ pub struct Face {
     pub person_id: Option<String>,
     pub is_visible: bool,
     pub deleted_at: Option<String>,
+    /// The face's box, in pixels of a picture of this size (the picture as shown, upright).
+    pub image_width: i64,
+    pub image_height: i64,
+    pub bounding_box_x1: i64,
+    pub bounding_box_y1: i64,
+    pub bounding_box_x2: i64,
+    pub bounding_box_y2: i64,
+}
+
+impl Face {
+    /// The box as fractions of the upright picture: x, y, width, height (None when the server
+    /// gave none).
+    pub fn rect(&self) -> Option<[f32; 4]> {
+        let (w, h) = (self.image_width as f32, self.image_height as f32);
+        let (x1, y1, x2, y2) = (self.bounding_box_x1 as f32, self.bounding_box_y1 as f32, self.bounding_box_x2 as f32, self.bounding_box_y2 as f32);
+        if w <= 0.0 || h <= 0.0 || x2 <= x1 || y2 <= y1 {
+            return None;
+        }
+        let c = |v: f32| v.clamp(0.0, 1.0);
+        let (l, t, r, b) = (c(x1 / w), c(y1 / h), c(x2 / w), c(y2 / h));
+        (r > l && b > t).then_some([l, t, r - l, b - t])
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -228,6 +250,9 @@ pub struct Mirror {
     /// The size of each picture before Immich's own edits (`width` / `height` of an asset that
     /// isn't edited), for pictures whose EXIF doesn't give it.
     pub plain_dims: BTreeMap<String, (u32, u32)>,
+    /// The faces were read with their boxes (mirrors saved before boxes were kept read the
+    /// faces again once).
+    pub faces_boxed: bool,
 }
 
 fn str_field(v: &serde_json::Value, name: &str) -> Option<String> {
@@ -335,7 +360,8 @@ impl Mirror {
 
     /// Forget everything (after `SyncResetV1`, or signing in as someone else).
     pub fn clear(&mut self) {
-        *self = Mirror::default();
+        // everything is read again, faces with their boxes
+        *self = Mirror { faces_boxed: true, ..Mirror::default() };
     }
 
     /// The acks to send now that the mirror is saved.
@@ -383,7 +409,7 @@ mod tests {
 {"type":"AlbumV2","data":{"id":"al","name":"March","description":"","thumbnailAssetId":"a1"},"ack":"AlbumV2|1"}
 {"type":"AlbumToAssetV1","data":{"assetId":"a1","albumId":"al"},"ack":"AlbumToAssetV1|1"}
 {"type":"PersonV1","data":{"id":"p1","name":"Ann","isHidden":false},"ack":"PersonV1|1"}
-{"type":"AssetFaceV3","data":{"id":"f1","assetId":"a1","personId":"p1","isVisible":true,"deletedAt":null},"ack":"AssetFaceV3|1"}
+{"type":"AssetFaceV3","data":{"id":"f1","assetId":"a1","personId":"p1","isVisible":true,"deletedAt":null,"imageWidth":500,"imageHeight":400,"boundingBoxX1":100,"boundingBoxY1":40,"boundingBoxX2":150,"boundingBoxY2":100},"ack":"AssetFaceV3|1"}
 {"type":"AssetEditV1","data":{"id":"e1","assetId":"a1","sequence":0,"action":"crop","parameters":{"x":0,"y":0,"width":10,"height":10}},"ack":"AssetEditV1|1"}
 {"type":"SomethingNewV9","data":{"x":1},"ack":"SomethingNewV9|1"}
 {"type":"AssetExifV1","data":{"assetId":7},"ack":"AssetExifV1|2"}
@@ -412,6 +438,9 @@ mod tests {
         assert_eq!(m.exif["a1"].description.as_deref(), Some("Beach"));
         assert!(m.album_assets.contains(&("al".to_string(), "a1".to_string())));
         assert_eq!(m.people_of("a1"), vec!["Ann".to_string()]);
+        let r = m.faces["f1"].rect().expect("a box");
+        assert!(r.iter().zip([0.2, 0.1, 0.1, 0.15]).all(|(a, b)| (a - b).abs() < 1e-6), "{r:?}");
+        assert_eq!(Face::default().rect(), None, "no box");
         assert_eq!(m.edits["e1"].action, "crop");
         assert!(m.complete);
         assert_eq!(m.skipped, 1, "the damaged exif line");

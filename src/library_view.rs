@@ -506,7 +506,7 @@ impl App {
             Some(TraySet::Folder(fi)) => tr!("selected-set", name = self.folders.get(*fi).map(|f| f.name.clone()).unwrap_or_else(|| tr!("fallback-folder")), pictures = pictures),
             Some(TraySet::Album(i)) => tr!("selected-set", name = self.store.albums.get(*i).map(|a| a.name.clone()).unwrap_or_else(|| tr!("fallback-album")), pictures = pictures),
             Some(TraySet::Person(name)) => tr!("selected-set", name = name.as_str(), pictures = pictures),
-            Some(TraySet::Group(_)) => tr!("selected-set", name = tr!("people-unnamed"), pictures = pictures),
+            Some(TraySet::Group(_) | TraySet::ServerPerson(_)) => tr!("selected-set", name = tr!("people-unnamed"), pictures = pictures),
             Some(TraySet::Picks) => tr!("selected-set", name = tr!("nav-picks"), pictures = pictures),
             None => tr!("selected-all", n = n, pictures = pictures),
         }
@@ -762,7 +762,7 @@ impl App {
                 self.start_slideshow(list, id);
                 ui.close();
             }
-            if self.smart.pack.is_some() && !self.photos[id].is_sample() && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::SEARCH, tr!("ctx-more-like-this")), 13.5))).on_hover_text(tr!("ctx-more-like-this-hint")).clicked() {
+            if self.can_look_alike(id) && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::SEARCH, tr!("ctx-more-like-this")), 13.5))).on_hover_text(tr!("ctx-more-like-this-hint")).clicked() {
                 self.more_like_this(id);
                 ui.close();
             }

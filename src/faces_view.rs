@@ -123,7 +123,14 @@ impl App {
         }
         let on = self.store.ai_enabled && crate::ai::runtime::available() && self.store.faces_enabled == Some(true) && crate::faces::pack().is_some();
         if !on {
-            self.face_groups = FaceGroups::default();
+            // this computer's faces go; the server's (Immich's) stay, with their crops
+            let fg = &mut self.face_groups;
+            if fg.index.is_some() || fg.asked_at.is_some() || fg.crops.keys().any(|(k, _)| !crate::remote::is_remote(k)) {
+                let remote = |k: &(String, u16)| crate::remote::is_remote(&k.0);
+                let crops = std::mem::take(&mut fg.crops).into_iter().filter(|(k, _)| remote(k)).collect();
+                let asked = std::mem::take(&mut fg.asked).into_iter().filter(|k| remote(k)).collect();
+                *fg = FaceGroups { crops, asked, ..FaceGroups::default() };
+            }
             return;
         }
         // what the user decided changed since the lists were made (looked at once per change
@@ -263,8 +270,10 @@ impl App {
         if let Some(t) = self.face_groups.crops.get(&k) {
             return Some(t.id());
         }
-        if self.face_groups.asked.insert(k) {
-            let rect = self.face_groups.index.as_ref().and_then(|i| i.face(key, index)).map(|f| f.rect)?;
+        if !self.face_groups.asked.contains(&k) {
+            // a face of this computer's analysis, else one Immich found on a server picture
+            let rect = self.face_groups.index.as_ref().and_then(|i| i.face(key, index)).map(|f| f.rect).or_else(|| self.server_people.rects.get(&k).copied())?;
+            self.face_groups.asked.insert(k);
             self.lib.request(crate::library::Job::FaceCrops { key: key.to_string(), faces: vec![(index, rect)] }, true);
         }
         None
@@ -316,28 +325,29 @@ impl App {
 
     /// People on the People page.
     pub fn people_count(&self) -> usize {
-        self.people_list().len()
+        self.people_list().len() + self.server_people.list.len()
     }
 
     /// The People section of the sidebar: everyone with a name (typed or given to a group of
     /// faces), then the largest unnamed groups and the way to the People page.
     pub fn people_sidebar(&mut self, ui: &mut egui::Ui, people: &[(String, usize)]) {
         let faces_on = self.face_groups.index.is_some();
-        if faces_on {
+        let server_on = !self.server_people.list.is_empty() || !self.server_people.hidden.is_empty();
+        if faces_on || server_on {
             let sel = self.source == Source::People;
-            let groups = self.people_list().len();
+            let groups = self.people_count();
             if crate::shell::nav_row(ui, crate::icons::PERSON, &tr!("people-all"), Some(groups), sel).clicked() {
                 self.source = Source::People;
                 self.tray_set = None;
             }
         }
-        if people.is_empty() && !faces_on {
+        if people.is_empty() && !faces_on && !server_on {
             ui.label(RichText::new(tr!("people-hint")).size(12.0).color(t().text_weak));
         }
         for (name, n) in people {
             let sel = self.source == Source::Person(name.clone());
             let group = crate::faces::group_named(&self.store, name, None);
-            let cover = group.and_then(|g| self.face_groups.index.as_ref()?.group(g).map(|g| g.cover.clone()));
+            let cover = group.and_then(|g| self.face_groups.index.as_ref()?.group(g).map(|g| g.cover.clone())).or_else(|| self.server_cover_named(name));
             let resp = self.person_row(ui, cover.as_ref(), name, Some(*n), sel);
             if resp.clicked() {
                 self.source = Source::Person(name.clone());
@@ -353,25 +363,43 @@ impl App {
                 }
             });
         }
-        if faces_on {
+        if faces_on || server_on {
+            // this computer's groups and the server's people nobody named, most faces first
             let unnamed: Vec<Person> = self.people_list().into_iter().filter(|p| p.name.is_none()).collect();
-            for p in unnamed.iter().take(SIDEBAR_UNNAMED) {
-                let sel = self.source == Source::Group(p.id);
-                let resp = self.person_row(ui, Some(&p.cover), &tr!("people-unnamed"), Some(p.pictures), sel);
-                if resp.clicked() {
-                    self.source = Source::Group(p.id);
-                    self.pick_set(TraySet::Group(p.id));
-                }
-                self.person_drag(ui, &resp, p.id);
-                resp.context_menu(|ui| {
-                    if ui.button(tr!("person-edit")).clicked() {
-                        self.edit_person(None, Some(p.id));
-                        ui.close();
+            let server = self.server_unnamed();
+            let mut rows: Vec<(usize, Result<&Person, &crate::immich::people::ServerPerson>)> = unnamed.iter().map(|p| (p.faces.len(), Ok(p))).chain(server.iter().map(|p| (p.faces.len(), Err(p)))).collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+            for (_, row) in rows.iter().take(SIDEBAR_UNNAMED) {
+                match row {
+                    Ok(p) => {
+                        let sel = self.source == Source::Group(p.id);
+                        let resp = self.person_row(ui, Some(&p.cover), &tr!("people-unnamed"), Some(p.pictures), sel);
+                        if resp.clicked() {
+                            self.source = Source::Group(p.id);
+                            self.pick_set(TraySet::Group(p.id));
+                        }
+                        self.person_drag(ui, &resp, p.id);
+                        resp.context_menu(|ui| {
+                            if ui.button(tr!("person-edit")).clicked() {
+                                self.edit_person(None, Some(p.id));
+                                ui.close();
+                            }
+                        });
                     }
-                });
+                    Err(p) => {
+                        let sel = self.source == Source::ServerPerson(p.id.clone());
+                        let cover = p.cover.as_ref().map(|f| (f.key.clone(), f.index));
+                        let resp = self.person_row(ui, cover.as_ref(), &tr!("people-unnamed"), Some(p.pictures.len()), sel);
+                        if resp.clicked() {
+                            self.source = Source::ServerPerson(p.id.clone());
+                            self.pick_set(TraySet::ServerPerson(p.id.clone()));
+                        }
+                        resp.context_menu(|ui| self.server_person_menu(ui, &p.id));
+                    }
+                }
             }
-            if unnamed.len() > SIDEBAR_UNNAMED {
-                let more = unnamed.len() - SIDEBAR_UNNAMED;
+            if rows.len() > SIDEBAR_UNNAMED {
+                let more = rows.len() - SIDEBAR_UNNAMED;
                 if crate::shell::nav_row(ui, "", &tr!("people-more", n = more), None, false).clicked() {
                     self.source = Source::People;
                     self.tray_set = None;
@@ -452,7 +480,7 @@ impl App {
     /// Open the dialog for a person's name, caption and description.
     pub fn edit_person(&mut self, old: Option<String>, group: Option<GroupId>) {
         let (caption, text) = old.as_deref().and_then(|n| self.store.person_texts.get(&crate::tags::key(n)).cloned()).unwrap_or_default();
-        self.dialog = Some(crate::app::Dialog::Person { name: old.clone().unwrap_or_default(), old, group, caption, text, error: String::new() });
+        self.dialog = Some(crate::app::Dialog::Person { name: old.clone().unwrap_or_default(), old, group, server: None, caption, text, error: String::new() });
     }
 
     /// Edit the person shown (the title line's pencil).
@@ -463,9 +491,17 @@ impl App {
     }
 
     /// The Person dialog's Save: rename (all the pictures, the group), keep the texts.
-    pub fn save_person(&mut self, old: Option<&str>, group: Option<GroupId>, name: &str, caption: &str, text: &str) -> Result<(), String> {
-        let name = name.trim();
-        let renamed = old != Some(name) && !(old.is_none() && name.is_empty());
+    pub fn save_person(&mut self, old: Option<&str>, group: Option<GroupId>, server: Option<&str>, name: &str, caption: &str, text: &str) -> Result<(), String> {
+        let named;
+        let name = match server {
+            // an unnamed person of the server: named there
+            Some(id) => {
+                named = self.name_server_person(id, name)?;
+                named.as_str()
+            }
+            None => name.trim(),
+        };
+        let renamed = server.is_none() && old != Some(name) && !(old.is_none() && name.is_empty());
         if renamed {
             match crate::faces::rename_person(&mut self.store, old, group, name) {
                 Ok(()) => {}
@@ -539,30 +575,45 @@ impl App {
         if self.face_groups.show_hidden {
             list.extend(hidden.iter().map(|p| Person { id: p.id, name: p.name.clone(), faces: p.faces.clone(), pictures: p.pictures, cover: p.cover.clone() }));
         }
+        // the server's people (Immich's), after this computer's; hidden ones (true) on request
+        let mut server: Vec<(crate::immich::people::ServerPerson, bool)> = self.server_people.list.iter().map(|p| (p.clone(), false)).collect();
+        let server_hidden = self.server_people.hidden.len();
+        if self.face_groups.show_hidden {
+            server.extend(self.server_people.hidden.iter().map(|p| (p.clone(), true)));
+        }
         egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 6 }).show(ui, |ui| {
-            if self.face_groups.index.is_none() {
+            // (the server's people need nothing turned on here)
+            if self.face_groups.index.is_none() && server.is_empty() && server_hidden == 0 {
                 ui.label(RichText::new(tr!("people-page-off")).color(t().text_weak));
                 return;
             }
-            let named = list.iter().filter(|p| p.name.is_some()).count();
-            let unnamed = list.len() - named;
+            let named = list.iter().filter(|p| p.name.is_some()).count() + server.iter().filter(|(p, _)| !p.name.is_empty()).count();
+            let unnamed = list.len() + server.len() - named;
             ui.label(RichText::new(tr!("people-page-count", named = named, unnamed = unnamed)).color(t().text_weak));
             if self.analysis.active() {
                 ui.label(RichText::new(tr!("people-page-analysing")).size(12.0).color(t().text_weak));
             }
-            if !hidden.is_empty() {
-                ui.checkbox(&mut self.face_groups.show_hidden, tr!("faces-show-hidden", n = hidden.len()));
+            let hidden_n = hidden.len() + server_hidden;
+            if hidden_n > 0 {
+                ui.checkbox(&mut self.face_groups.show_hidden, tr!("faces-show-hidden", n = hidden_n));
             }
         });
-        if list.is_empty() {
+        if list.is_empty() && server.is_empty() {
             return;
         }
         let mut open: Option<Source> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, BLOCK_H, list.len(), |ui, range| {
-            for p in &list[range] {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, BLOCK_H, list.len() + server.len(), |ui, range| {
+            for i in range {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 6, bottom: 6 }).show(ui, |ui| {
                     ui.set_height(BLOCK_H - 12.0);
-                    if let Some(src) = self.person_block(ui, p) {
+                    let src = match list.get(i) {
+                        Some(p) => self.person_block(ui, p),
+                        None => {
+                            let (p, hidden) = &server[i - list.len()];
+                            self.server_person_block(ui, p, *hidden, FACE, COVER)
+                        }
+                    };
+                    if let Some(src) = src {
                         open = Some(src);
                     }
                 });
@@ -573,6 +624,7 @@ impl App {
             match &src {
                 Source::Person(n) => self.pick_set(TraySet::Person(n.clone())),
                 Source::Group(g) => self.pick_set(TraySet::Group(*g)),
+                Source::ServerPerson(p) => self.pick_set(TraySet::ServerPerson(p.clone())),
                 _ => {}
             }
             self.source = src;

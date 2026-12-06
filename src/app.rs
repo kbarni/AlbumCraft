@@ -105,6 +105,8 @@ pub enum Source {
     Person(String),
     /// A group of faces nobody has named yet.
     Group(u32),
+    /// A person of the Immich server nobody has named yet (Immich's id).
+    ServerPerson(String),
     /// The People page: every group of faces, to check and name them.
     People,
     /// The faces of one person (a group), to correct them.
@@ -248,6 +250,8 @@ pub enum TraySet {
     Person(String),
     /// A group of faces nobody has named yet.
     Group(u32),
+    /// A person of the Immich server nobody has named yet.
+    ServerPerson(String),
     Picks,
 }
 
@@ -339,7 +343,8 @@ pub enum Dialog {
     /// `group` the group of faces; `error` says why the last try failed.
     /// Ask before deleting everything computed about faces.
     DeleteFaces,
-    Person { old: Option<String>, group: Option<u32>, name: String, caption: String, text: String, error: String },
+    /// `server`: an unnamed person of the Immich server (Immich's id).
+    Person { old: Option<String>, group: Option<u32>, server: Option<String>, name: String, caption: String, text: String, error: String },
     /// Rename a picture file (`folder` false, by key) or a folder (by path) on disk; `error`
     /// says why the last try failed.
     Rename { path: String, folder: bool, name: String, error: String },
@@ -543,6 +548,8 @@ pub struct App {
     pub faces_asked: bool,
     /// The library's faces and their groups (faces_view.rs).
     pub face_groups: crate::faces_view::FaceGroups,
+    /// The Immich server's people (`server_people.rs`).
+    pub server_people: crate::server_people::ServerPeople,
     /// The last error saving the library (shown once, not every retry).
     pub save_error: Option<String>,
     /// Places: GPS index, map view and "Set location" state (map_view.rs).
@@ -806,6 +813,7 @@ impl App {
             persist,
             faces_asked: false,
             face_groups: Default::default(),
+            server_people: Default::default(),
             save_error: None,
             geo: Default::default(),
             xmp_index: None,
@@ -993,6 +1001,7 @@ impl App {
                     app.source = Source::Faces(g);
                 }
             }
+            Some(v) if v.starts_with("search:") => app.search = v["search:".len()..].to_string(),
             _ => {}
         }
         library::trace_since("App::new", t_new, 0);
@@ -1515,6 +1524,7 @@ impl App {
             Source::Album(i) => self.photos.get(id).is_some_and(|p| self.store.albums.get(*i).is_some_and(|a| a.keys.contains(&p.key))),
             Source::Person(name) => self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name)),
             Source::Group(g) => self.in_group(id, *g),
+            Source::ServerPerson(p) => self.in_server_person(id, p),
             Source::People | Source::Faces(_) => false,
             Source::Picks => self.is_picked(id),
             Source::Server => self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)),
@@ -1617,6 +1627,7 @@ impl App {
                 .unwrap_or_default(),
             TraySet::Person(name) => (0..self.photos.len()).filter(|&id| self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name))).collect(),
             TraySet::Group(g) => (0..self.photos.len()).filter(|&id| self.in_group(id, *g)).collect(),
+            TraySet::ServerPerson(p) => (0..self.photos.len()).filter(|&id| self.in_server_person(id, p)).collect(),
             TraySet::Picks => (0..self.photos.len()).filter(|&id| self.is_picked(id)).collect(),
         }
     }
@@ -2721,6 +2732,8 @@ impl App {
                     if let Some(ch) = self.lib.server_changes() {
                         self.on_server_notes(ch);
                     }
+                    // faces and people may have changed without any note
+                    self.refresh_server_people();
                 }
                 // the status bar reads it each frame
                 Done::RemoteStatus => {}
@@ -2798,6 +2811,7 @@ impl App {
                 }
                 Done::FaceCrops { key, crops } => self.face_crops_arrived(key, crops),
                 Done::LooksLike(query, found) => self.on_looks_like(query, found),
+                Done::ServerLooksLike(query, found) => self.on_server_looks_like(query, found),
                 Done::TagProposals(n, found) => self.on_tag_proposals(n, found),
                 Done::Geotag(n, read) => self.on_geotag(n, read),
                 Done::Progress { task, done, total } => {

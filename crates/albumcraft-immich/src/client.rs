@@ -104,6 +104,15 @@ impl Size {
     }
 }
 
+/// What Immich's smart search looks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SmartQuery {
+    /// Pictures that match a description.
+    Text(String),
+    /// Pictures that look like this picture (its asset id).
+    Like(String),
+}
+
 /// A connection to one server. Cheap to clone; usable from several threads (each clone shares
 /// the connection pool).
 #[derive(Clone)]
@@ -333,6 +342,41 @@ impl Client {
         Ok((a.assets.items.into_iter().map(|i| i.id).collect(), more))
     }
 
+    /// Immich's smart search (`POST /search/smart`, CLIP on the server): the ids of the
+    /// pictures that best match a description, or that look like a picture of the account,
+    /// best first, at most `size`.
+    pub fn smart_search(&self, query: &SmartQuery, size: u32) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            assets: Page,
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            items: Vec<Id>,
+        }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        let mut body = serde_json::json!({ "page": 1, "size": size.clamp(1, 1000), "withDeleted": false });
+        match query {
+            SmartQuery::Text(t) => body["query"] = serde_json::Value::from(t.as_str()),
+            SmartQuery::Like(asset) => {
+                check_id(asset)?;
+                body["queryAssetId"] = serde_json::Value::from(asset.as_str());
+            }
+        }
+        let mut resp = self.post(&self.quick, "/search/smart", &body)?;
+        let a: Answer = json_of(&mut resp)?;
+        Ok(a.assets.items.into_iter().map(|i| i.id).collect())
+    }
+
+    /// Make the sync stream send these types again from the start (`DELETE /sync/ack`).
+    pub fn reset_sync(&self, types: &[&str]) -> Result<(), Error> {
+        self.send(Method::Delete, "/sync/ack", &serde_json::json!({ "types": types })).map(|_| ())
+    }
+
     // -------------------------------------------------------------- writing
 
     /// Change the same fields of several pictures (`PUT /assets`): `isFavorite`, `rating`
@@ -424,6 +468,22 @@ impl Client {
     pub fn rename_person(&self, person: &str, name: &str) -> Result<(), Error> {
         check_id(person)?;
         self.send(Method::Put, &format!("/people/{person}"), &serde_json::json!({ "name": name })).map(|_| ())
+    }
+
+    /// Hide a person, or show them again (`PUT /people/{id}`).
+    pub fn hide_person(&self, person: &str, hidden: bool) -> Result<(), Error> {
+        check_id(person)?;
+        self.send(Method::Put, &format!("/people/{person}"), &serde_json::json!({ "isHidden": hidden })).map(|_| ())
+    }
+
+    /// Make `from` one person with `into`: their faces become `into`'s and `from` goes
+    /// (`POST /people/{id}/merge`).
+    pub fn merge_people(&self, into: &str, from: &[String]) -> Result<(), Error> {
+        check_id(into)?;
+        for id in from {
+            check_id(id)?;
+        }
+        self.send(Method::Post, &format!("/people/{into}/merge"), &serde_json::json!({ "ids": from })).map(|_| ())
     }
 
     /// Keep a value (a JSON object) under `key` in a picture's metadata (`PUT

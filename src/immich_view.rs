@@ -175,6 +175,7 @@ impl App {
             }
             Err(e) => self.error(tr!("immich-failed", error = e)),
         }
+        self.refresh_server_people();
     }
 
     /// The window starts (or opened another library): the server signed in to is shown beside
@@ -188,6 +189,7 @@ impl App {
                 self.store.use_immich = false;
                 self.error(tr!("immich-failed", error = e));
             }
+            self.refresh_server_people();
         }
     }
 
@@ -203,6 +205,9 @@ impl App {
         let server_ids: Vec<usize> = self.selection.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| remote(&p.key))).collect();
         for id in server_ids {
             self.selection.remove(&id);
+        }
+        if matches!(self.source, Source::ServerPerson(_)) {
+            self.source = Source::Library;
         }
         self.tray_set = None;
         self.list_pick = None;
