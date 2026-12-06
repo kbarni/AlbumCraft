@@ -292,6 +292,29 @@ impl Client {
         Ok(done)
     }
 
+    /// A part of the original file: `len` bytes from `start` (fewer at its end), and the
+    /// file's whole size (`GET /assets/{id}/original` with a `Range`).
+    pub fn original_range(&self, asset: &str, start: u64, len: u64) -> Result<(Vec<u8>, u64), Error> {
+        check_id(asset)?;
+        let last = start.saturating_add(len.max(1)).saturating_sub(1);
+        let req = self.authorize(self.long.get(self.url(&format!("/assets/{asset}/original"))).header("Range", format!("bytes={start}-{last}")));
+        let mut resp = checked(req.call())?;
+        if resp.status().as_u16() != 206 {
+            return Err(Error::Invalid("the server does not send parts of files".into()));
+        }
+        let total = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .ok_or_else(|| Error::Invalid("no size in the answer".into()))?;
+        let mut body = Vec::with_capacity(len.min(16 << 20) as usize);
+        resp.body_mut().with_config().limit(len.saturating_add(1)).reader().read_to_end(&mut body).map_err(|e| Error::Network(e.to_string()))?;
+        body.truncate(len as usize);
+        Ok((body, total))
+    }
+
     /// Read the sync stream for these types, calling `each` with every line in order. `each`
     /// answering false stops reading (the server keeps the position of the last `ack`).
     pub fn sync_stream(&self, types: &[&str], reset: bool, each: &mut dyn FnMut(crate::sync::Line) -> bool) -> Result<(), Error> {
@@ -340,6 +363,40 @@ impl Client {
         let a: Answer = json_of(&mut resp)?;
         let more = a.assets.next_page.is_some_and(|v| !v.is_null());
         Ok((a.assets.items.into_iter().map(|i| i.id).collect(), more))
+    }
+
+    /// The files of an external library: (picture id, path on the server), a page at a time
+    /// (`POST /search/metadata` by `libraryId`), only those added since `created_after` when
+    /// given; archived ones with `archived`. Returns them and whether there is a next page.
+    pub fn library_files(&self, library: &str, created_after: Option<&str>, archived: bool, page: u32) -> Result<(Vec<(String, String)>, bool), Error> {
+        check_id(library)?;
+        #[derive(Deserialize)]
+        struct Answer {
+            assets: Page,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            items: Vec<File>,
+            #[serde(default)]
+            next_page: Option<serde_json::Value>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct File {
+            id: String,
+            #[serde(default)]
+            original_path: String,
+        }
+        let mut body = serde_json::json!({ "libraryId": library, "page": page.max(1), "size": 1000, "withDeleted": false, "visibility": if archived { "archive" } else { "timeline" } });
+        if let Some(t) = created_after {
+            body["createdAfter"] = serde_json::Value::String(t.to_string());
+        }
+        let mut resp = self.post(&self.quick, "/search/metadata", &body)?;
+        let a: Answer = json_of(&mut resp)?;
+        let more = a.assets.next_page.is_some_and(|v| !v.is_null());
+        Ok((a.assets.items.into_iter().filter(|f| !f.original_path.is_empty()).map(|f| (f.id, f.original_path)).collect(), more))
     }
 
     /// Immich's smart search (`POST /search/smart`, CLIP on the server): the ids of the
