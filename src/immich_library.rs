@@ -481,6 +481,10 @@ impl Library for ImmichLibrary {
         s.engine.name_person(person, name, pictures)
     }
 
+    fn server_shared(&self) -> crate::immich::Shared {
+        self.server.as_ref().map(|s| s.engine.shared()).unwrap_or_default()
+    }
+
     fn server_texts(&self) -> std::collections::HashMap<String, String> {
         self.server.as_ref().map(|s| s.engine.texts()).unwrap_or_default()
     }

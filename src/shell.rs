@@ -640,12 +640,18 @@ impl App {
                 self.source = Source::Album(i);
                 self.pick_set(TraySet::Album(i));
             }
+            // someone else's album: theirs to rename or delete
+            let shared_by = self.album_shared_by(i);
+            let r = match &shared_by {
+                Some(owner) => r.on_hover_text(tr!("immich-shared-by", name = owner.as_str())),
+                None => r,
+            };
             r.context_menu(|ui| {
-                if ui.button(tr!("album-rename")).clicked() {
+                if shared_by.is_none() && ui.button(tr!("album-rename")).clicked() {
                     self.dialog = Some(Dialog::RenameAlbum { idx: i, name: self.store.albums[i].name.clone() });
                     ui.close();
                 }
-                if ui.button(tr!("album-delete")).clicked() {
+                if shared_by.is_none() && ui.button(tr!("album-delete")).clicked() {
                     delete = Some(i);
                     ui.close();
                 }

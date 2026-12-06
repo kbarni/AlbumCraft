@@ -13,9 +13,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
-/// The types asked for. Pictures only of the account itself for now (no partners' pictures,
-/// no pictures of albums shared by others).
-pub const TYPES: &[&str] = &["AssetsV2", "AssetExifsV1", "AssetEditsV1", "AssetMetadataV1", "AlbumsV2", "AlbumToAssetsV1", "PeopleV1", "AssetFacesV3", "StacksV1"];
+/// The types asked for: the account's own pictures and what it keeps about them, its
+/// partners' pictures, and the pictures of albums others share with it (with the users, to
+/// name who shared them).
+pub const TYPES: &[&str] = &[
+    "AssetsV2",
+    "AssetExifsV1",
+    "AssetEditsV1",
+    "AssetMetadataV1",
+    "AlbumsV2",
+    "AlbumToAssetsV1",
+    "PeopleV1",
+    "AssetFacesV3",
+    "StacksV1",
+    "UsersV1",
+    "PartnersV1",
+    "PartnerAssetsV2",
+    "PartnerAssetExifsV1",
+    "PartnerStacksV1",
+    "AlbumUsersV1",
+    "AlbumAssetsV2",
+    "AlbumAssetExifsV1",
+];
 
 /// Asked for apart: the text Immich read in pictures (servers before OCR refuse the type).
 pub const OCR_TYPES: &[&str] = &["AssetOcrV1"];
@@ -185,6 +204,25 @@ pub struct Person {
     pub face_asset_id: Option<String>,
 }
 
+/// A user of the server (`UserV1`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct User {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+/// Someone sharing all their pictures with someone else (`PartnerV1`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Partner {
+    pub shared_by_id: String,
+    pub shared_with_id: String,
+    /// The pictures are shown in the timeline of the one they are shared with.
+    pub in_timeline: bool,
+}
+
 /// A piece of text Immich read in a picture (`AssetOcrV1`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -284,6 +322,20 @@ pub struct Mirror {
     /// The text Immich read in pictures, by id of the piece of text.
     pub ocr: BTreeMap<String, Ocr>,
     pub stacks: BTreeMap<String, Stack>,
+    /// The server's users, by id (to name who shared a picture or an album).
+    pub users: BTreeMap<String, User>,
+    /// Partnerships, by `<shared by>|<shared with>`.
+    pub partners: BTreeMap<String, Partner>,
+    /// Album id → user id → role (`owner`, `editor`, `viewer`); an album of the account that
+    /// nobody else shares has none.
+    pub album_users: BTreeMap<String, BTreeMap<String, String>>,
+    /// The account's own user id (set by whoever opens the mirror; empty: every picture is
+    /// taken as the account's).
+    #[serde(skip)]
+    pub me: String,
+    /// The pictures that are in some album (built when first asked, after a change of albums).
+    #[serde(skip)]
+    in_albums: std::sync::OnceLock<BTreeSet<String>>,
     pub edits: BTreeMap<String, Edit>,
     /// (asset id, key) → value: AlbumCraft keeps its edit recipe under `albumcraft.edits`.
     pub metadata: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
@@ -321,7 +373,7 @@ impl Mirror {
         }
         let d = line.data;
         let ok = match line.kind.as_str() {
-            "AssetV1" | "AssetV2" => parse::<Asset>(d).filter(|a| !a.id.is_empty()).map(|a| {
+            "AssetV1" | "AssetV2" | "PartnerAssetV1" | "PartnerAssetV2" | "PartnerAssetBackfillV1" | "PartnerAssetBackfillV2" | "AlbumAssetCreateV1" | "AlbumAssetCreateV2" | "AlbumAssetUpdateV1" | "AlbumAssetUpdateV2" | "AlbumAssetBackfillV1" | "AlbumAssetBackfillV2" => parse::<Asset>(d).filter(|a| !a.id.is_empty()).map(|a| {
                 if !a.is_edited
                     && let (Some(w), Some(h)) = (a.width, a.height)
                 {
@@ -329,7 +381,7 @@ impl Mirror {
                 }
                 self.assets.insert(a.id.clone(), a);
             }),
-            "AssetDeleteV1" => str_field(&d, "assetId").map(|id| {
+            "AssetDeleteV1" | "PartnerAssetDeleteV1" => str_field(&d, "assetId").map(|id| {
                 self.assets.remove(&id);
                 self.plain_dims.remove(&id);
                 self.exif.remove(&id);
@@ -342,7 +394,7 @@ impl Mirror {
             "AssetOcrDeleteV1" => str_field(&d, "id").map(|id| {
                 self.ocr.remove(&id);
             }),
-            "AssetExifV1" => parse::<Exif>(d).filter(|e| !e.asset_id.is_empty()).map(|e| {
+            "AssetExifV1" | "PartnerAssetExifV1" | "PartnerAssetExifBackfillV1" | "AlbumAssetExifCreateV1" | "AlbumAssetExifUpdateV1" | "AlbumAssetExifBackfillV1" => parse::<Exif>(d).filter(|e| !e.asset_id.is_empty()).map(|e| {
                 self.exif.insert(e.asset_id.clone(), e);
             }),
             "AlbumV1" | "AlbumV2" => parse::<Album>(d).filter(|a| !a.id.is_empty()).map(|a| {
@@ -350,13 +402,41 @@ impl Mirror {
             }),
             "AlbumDeleteV1" => str_field(&d, "albumId").map(|id| {
                 self.albums.remove(&id);
+                self.album_users.remove(&id);
                 self.album_assets.retain(|(a, _)| *a != id);
+                self.in_albums = Default::default();
             }),
-            "AlbumToAssetV1" => str_field(&d, "albumId").zip(str_field(&d, "assetId")).map(|p| {
+            "AlbumToAssetV1" | "AlbumToAssetBackfillV1" => str_field(&d, "albumId").zip(str_field(&d, "assetId")).map(|p| {
                 self.album_assets.insert(p);
+                self.in_albums = Default::default();
             }),
             "AlbumToAssetDeleteV1" => str_field(&d, "albumId").zip(str_field(&d, "assetId")).map(|p| {
                 self.album_assets.remove(&p);
+                self.in_albums = Default::default();
+            }),
+            "AlbumUserV1" | "AlbumUserBackfillV1" => str_field(&d, "albumId").zip(str_field(&d, "userId")).map(|(a, u)| {
+                let role = str_field(&d, "role").unwrap_or_default();
+                self.album_users.entry(a).or_default().insert(u, role);
+            }),
+            "AlbumUserDeleteV1" => str_field(&d, "albumId").zip(str_field(&d, "userId")).map(|(a, u)| {
+                if let Some(m) = self.album_users.get_mut(&a) {
+                    m.remove(&u);
+                    if m.is_empty() {
+                        self.album_users.remove(&a);
+                    }
+                }
+            }),
+            "UserV1" => parse::<User>(d).filter(|u| !u.id.is_empty()).map(|u| {
+                self.users.insert(u.id.clone(), u);
+            }),
+            "UserDeleteV1" => str_field(&d, "userId").map(|id| {
+                self.users.remove(&id);
+            }),
+            "PartnerV1" => parse::<Partner>(d).filter(|p| !p.shared_by_id.is_empty()).map(|p| {
+                self.partners.insert(format!("{}|{}", p.shared_by_id, p.shared_with_id), p);
+            }),
+            "PartnerDeleteV1" => str_field(&d, "sharedById").zip(str_field(&d, "sharedWithId")).map(|(b, w)| {
+                self.partners.remove(&format!("{b}|{w}"));
             }),
             "PersonV1" => parse::<Person>(d).filter(|p| !p.id.is_empty()).map(|p| {
                 self.people.insert(p.id.clone(), p);
@@ -370,10 +450,10 @@ impl Mirror {
             "AssetFaceDeleteV1" => str_field(&d, "assetFaceId").map(|id| {
                 self.faces.remove(&id);
             }),
-            "StackV1" => parse::<Stack>(d).filter(|s| !s.id.is_empty()).map(|s| {
+            "StackV1" | "PartnerStackV1" | "PartnerStackBackfillV1" => parse::<Stack>(d).filter(|s| !s.id.is_empty()).map(|s| {
                 self.stacks.insert(s.id.clone(), s);
             }),
-            "StackDeleteV1" => str_field(&d, "stackId").map(|id| {
+            "StackDeleteV1" | "PartnerStackDeleteV1" => str_field(&d, "stackId").map(|id| {
                 self.stacks.remove(&id);
             }),
             "AssetEditV1" => parse::<Edit>(d).filter(|e| !e.id.is_empty()).map(|e| {
@@ -420,8 +500,58 @@ impl Mirror {
 
     /// Forget everything (after `SyncResetV1`, or signing in as someone else).
     pub fn clear(&mut self) {
-        // everything is read again, faces with their boxes
-        *self = Mirror { faces_boxed: true, videos_read: true, ..Mirror::default() };
+        // everything is read again, faces with their boxes; whose library it is stays
+        let me = std::mem::take(&mut self.me);
+        *self = Mirror { faces_boxed: true, videos_read: true, me, ..Mirror::default() };
+    }
+
+    /// The picture is the account's own (only its owner can change it on the server).
+    pub fn mine(&self, a: &Asset) -> bool {
+        self.me.is_empty() || a.owner_id == self.me
+    }
+
+    /// A partner shares their pictures with the account; `Some(true)` when they are shown in
+    /// its timeline.
+    pub fn partner(&self, owner: &str) -> Option<bool> {
+        self.partners.get(&format!("{owner}|{}", self.me)).map(|p| p.in_timeline)
+    }
+
+    /// The picture is in at least one album.
+    pub fn in_an_album(&self, asset: &str) -> bool {
+        self.in_albums.get_or_init(|| self.album_assets.iter().map(|(_, a)| a.clone()).collect()).contains(asset)
+    }
+
+    /// The account can see the picture: its own, a partner's, or in an album shared with it.
+    pub fn visible(&self, a: &Asset) -> bool {
+        self.mine(a) || self.partner(&a.owner_id).is_some() || self.in_an_album(&a.id)
+    }
+
+    /// The account's role in an album: `owner` for its own albums.
+    pub fn album_role(&self, album: &str) -> &str {
+        if self.me.is_empty() {
+            return "owner";
+        }
+        match self.album_users.get(album) {
+            Some(users) => match users.get(&self.me) {
+                Some(r) => r.as_str(),
+                // listed users without the account: it owns the album (Immich lists the owner
+                // too, but an album of the account's from before may not have its row)
+                None if users.values().any(|r| r == "owner") => "viewer",
+                None => "owner",
+            },
+            None => "owner",
+        }
+    }
+
+    /// Who owns an album that is not the account's (user id).
+    pub fn album_owner(&self, album: &str) -> Option<&str> {
+        self.album_users.get(album)?.iter().find(|(_, r)| *r == "owner").map(|(u, _)| u.as_str()).filter(|u| *u != self.me)
+    }
+
+    /// A user's name (their email when the name is empty), or None for an unknown user.
+    pub fn user_name(&self, id: &str) -> Option<String> {
+        let u = self.users.get(id)?;
+        Some(if u.name.trim().is_empty() { u.email.clone() } else { u.name.trim().to_string() })
     }
 
     /// The acks to send now that the mirror is saved.

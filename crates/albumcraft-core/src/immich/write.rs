@@ -279,6 +279,11 @@ impl Engine {
         let mut gained: HashMap<String, Vec<String>> = HashMap::new();
         for (key, s) in notes.iter_mut() {
             let Some(id) = self.asset_of(key).map(str::to_string) else { continue };
+            // someone else's picture: only its owner can change it on the server, so what is
+            // noted here stays here (and the record keeps the server's, so it isn't given back)
+            if m.assets.get(&id).is_some_and(|a| !m.mine(a)) {
+                continue;
+            }
             let w = store.meta.get(key).unwrap_or(&empty);
             // pick and reject
             if w.flag != s.flag {
@@ -385,13 +390,17 @@ impl Engine {
             match found {
                 Some(id) => {
                     matched.insert(id.clone());
-                    self.queue_album_keys(&mut q, albums, &id, al);
+                    // someone else's album: pictures go in and out only as an editor
+                    if matches!(m.album_role(&id), "owner" | "editor") {
+                        self.queue_album_keys(&mut q, albums, &id, al);
+                    }
                 }
                 None => new_local.push(al),
             }
         }
         // an album gone and a new one with mostly its pictures (or the only two): renamed
-        let gone: Vec<String> = albums.keys().filter(|id| !matched.contains(*id)).cloned().collect();
+        // (someone else's album gone from the window is not theirs to delete or rename: left as is)
+        let gone: Vec<String> = albums.keys().filter(|id| !matched.contains(*id) && m.album_role(id) == "owner").cloned().collect();
         let only_pair = gone.len() == 1 && new_local.len() == 1;
         for id in gone {
             let had: HashSet<&String> = albums.get(&id).map(|e| e.1.iter().collect()).unwrap_or_default();

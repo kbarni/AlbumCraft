@@ -186,6 +186,12 @@ impl App {
         if video {
             row(ui, &tr!("info-length"), self.durations.get(&id).map(|&s| crate::video::fmt_duration(f64::from(s))));
         }
+        if let Some(owner) = self.server_people.shared.pictures.get(&p.key) {
+            ui.horizontal_top(|ui| {
+                name_cell(ui, &tr!("info-shared-by"));
+                ui.label(owner).on_hover_text(tr!("immich-shared-local-hint"));
+            });
+        }
         row(ui, &tr!("info-text-found"), self.server_people.texts.get(&p.key).cloned());
         row(ui, &tr!("info-file"), Some([format, Some(fmt_bytes(p.bytes))].into_iter().flatten().collect::<Vec<_>>().join(" · ")));
         if let Some(c) = c {
