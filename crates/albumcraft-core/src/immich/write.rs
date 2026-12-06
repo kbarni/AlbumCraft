@@ -46,12 +46,21 @@ pub enum Op {
     /// Two people are one: `from`'s faces become `into`'s and `from` goes.
     PersonMerge { into: String, from: String },
     PersonHide { person: String, hidden: bool },
+    /// One face given to another person.
+    FaceMove { face: String, person: String },
+    /// One face given to a new person of this name (made when sent).
+    FaceNewPerson { face: String, name: String },
     /// The whole edit recipe (`edits.rs`): kept in the picture's metadata, its turns and crop
     /// also as Immich's own edits.
     Edits { asset: String, ops: Vec<crate::imaging::EditOp> },
 }
 
 impl Op {
+    /// About the server's people (`people.rs`).
+    pub(super) fn about_people(&self) -> bool {
+        matches!(self, Op::PersonName { .. } | Op::PersonMerge { .. } | Op::PersonHide { .. } | Op::FaceMove { .. } | Op::FaceNewPerson { .. })
+    }
+
     fn asset(&self) -> Option<&str> {
         match self {
             Op::Favorite { asset, .. } | Op::Rating { asset, .. } | Op::Caption { asset, .. } | Op::Date { asset, .. } | Op::Place { asset, .. } | Op::Tag { asset, .. } | Op::Edits { asset, .. } => Some(asset),
@@ -73,6 +82,7 @@ impl Op {
             (Favorite { asset: a, .. }, Favorite { asset: b, .. }) | (Rating { asset: a, .. }, Rating { asset: b, .. }) | (Caption { asset: a, .. }, Caption { asset: b, .. }) | (Date { asset: a, .. }, Date { asset: b, .. }) | (Place { asset: a, .. }, Place { asset: b, .. }) => a == b,
             (Tag { asset: a, path: p, .. }, Tag { asset: b, path: q, .. }) => a == b && p.eq_ignore_ascii_case(q),
             (PersonName { person: a, .. }, PersonName { person: b, .. }) | (PersonHide { person: a, .. }, PersonHide { person: b, .. }) => a == b,
+            (FaceMove { face: a, .. } | FaceNewPerson { face: a, .. }, FaceMove { face: b, .. } | FaceNewPerson { face: b, .. }) => a == b,
             (Edits { asset: a, .. }, Edits { asset: b, .. }) => a == b,
             _ => false,
         }
@@ -127,7 +137,7 @@ impl Pending {
             if let Some(a) = op.album() {
                 p.albums.insert(a.to_string());
             }
-            if matches!(op, Op::PersonName { .. } | Op::PersonMerge { .. }) {
+            if op.about_people() && !matches!(op, Op::PersonHide { .. }) {
                 p.people = true;
             }
             let Some(asset) = op.asset() else { continue };
@@ -670,6 +680,8 @@ impl Engine {
                 Op::PersonName { name, .. } => name.clone(),
                 Op::PersonMerge { into, .. } => self.mirror.read().unwrap_or_else(PoisonError::into_inner).people.get(into).map(|p| p.name.clone()).unwrap_or_default(),
                 Op::PersonHide { .. } => crate::msg!("immich-person-hidden", "a person hidden").into(),
+                Op::FaceNewPerson { name, .. } => name.clone(),
+                Op::FaceMove { person, .. } => self.mirror.read().unwrap_or_else(PoisonError::into_inner).people.get(person).map(|p| p.name.clone()).unwrap_or_default(),
                 _ => self.album_name(op.album().unwrap_or_default()),
             };
             let r = match &op {
@@ -689,9 +701,22 @@ impl Engine {
                 Op::PersonName { person, name } => self.client.rename_person(person, name),
                 Op::PersonMerge { into, from } => self.client.merge_people(into, std::slice::from_ref(from)),
                 Op::PersonHide { person, hidden } => self.client.hide_person(person, *hidden),
+                Op::FaceMove { face, person } => self.client.reassign_face(person, face),
+                Op::FaceNewPerson { face, name } => match self.client.create_person(name) {
+                    // the person exists from here: a refused face stays theirs to give again
+                    Ok(id) => {
+                        let r = self.client.reassign_face(&id, face);
+                        self.person_made(&id, name);
+                        if r.is_ok() {
+                            self.person_done(&Op::FaceMove { face: face.clone(), person: id });
+                        }
+                        r
+                    }
+                    Err(e) => Err(e),
+                },
                 _ => Ok(()),
             };
-            if r.is_ok() && matches!(op, Op::PersonName { .. } | Op::PersonMerge { .. } | Op::PersonHide { .. }) {
+            if r.is_ok() && op.about_people() && !matches!(op, Op::FaceNewPerson { .. }) {
                 self.person_done(&op);
             }
             finish(&[seq], r, &label)?;

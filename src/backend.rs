@@ -202,6 +202,16 @@ pub trait Library {
         Err(tr!("immich-not-here"))
     }
 
+    /// The faces Immich found on a server picture, with their people.
+    fn server_faces(&self, _key: &str) -> Vec<crate::immich::people::PictureFace> {
+        vec![]
+    }
+
+    /// Name one face of a server picture (given to the person of that name, or a new one).
+    fn name_server_face(&self, _key: &str, _face: &str, _name: &str) -> Result<crate::immich::people::FaceNamed, String> {
+        Err(tr!("immich-not-here"))
+    }
+
     /// Hide a person of the server, or show them again.
     fn hide_server_person(&self, _person: &str, _hidden: bool) -> Result<(), String> {
         Err(tr!("immich-not-here"))

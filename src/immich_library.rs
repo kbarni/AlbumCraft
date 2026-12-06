@@ -481,6 +481,15 @@ impl Library for ImmichLibrary {
         s.engine.name_person(person, name, pictures)
     }
 
+    fn server_faces(&self, key: &str) -> Vec<crate::immich::people::PictureFace> {
+        self.server.as_ref().map(|s| s.engine.picture_faces(key)).unwrap_or_default()
+    }
+
+    fn name_server_face(&self, key: &str, face: &str, name: &str) -> Result<crate::immich::people::FaceNamed, String> {
+        let Some(s) = &self.server else { return Err(tr!("immich-not-here")) };
+        s.engine.name_face(key, face, name)
+    }
+
     fn hide_server_person(&self, person: &str, hidden: bool) -> Result<(), String> {
         let Some(s) = &self.server else { return Err(tr!("immich-not-here")) };
         s.engine.hide_person(person, hidden)

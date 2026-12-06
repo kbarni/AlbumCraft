@@ -11,7 +11,7 @@
 
 use crate::app::{App, Source, TraySet};
 use crate::i18n::tr;
-use crate::immich::people::{Named, ServerPerson};
+use crate::immich::people::{Named, PictureFace, ServerPerson};
 use crate::theme::t;
 use eframe::egui::{self, RichText, Sense, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +27,8 @@ pub struct ServerPeople {
     pub rects: HashMap<(String, u16), [f32; 4]>,
     /// Name fields of the People page being typed in, by person id.
     editing: HashMap<String, String>,
+    /// The faces of the picture open in the editor: its key, the `list_rev` they were read at.
+    picture: Option<(String, u64, Vec<PictureFace>)>,
 }
 
 impl App {
@@ -45,6 +47,43 @@ impl App {
             self.source = Source::People;
         }
         self.list_rev += 1;
+    }
+
+    /// The faces Immich found on a server picture (read again after each change).
+    pub fn server_picture_faces(&mut self, key: &str) -> Vec<PictureFace> {
+        let rev = self.list_rev;
+        if let Some((k, r, list)) = &self.server_people.picture
+            && k == key
+            && *r == rev
+        {
+            return list.clone();
+        }
+        let list = self.lib.server_faces(key);
+        for f in &list {
+            self.server_people.rects.insert((f.face.key.clone(), f.face.index), f.face.rect);
+        }
+        self.server_people.picture = Some((key.to_string(), rev, list.clone()));
+        list
+    }
+
+    /// Name one face of a server picture: sent to the server, and the picture's names here
+    /// changed the same way at once.
+    pub fn name_server_face(&mut self, key: &str, face: &str, name: &str) {
+        match self.lib.name_server_face(key, face, name) {
+            Ok(named) => {
+                let m = self.store.meta.entry(key.to_string()).or_default();
+                if let Some(r) = &named.removed {
+                    m.people.retain(|p| crate::tags::key(p) != crate::tags::key(r));
+                }
+                if !m.people.iter().any(|p| crate::tags::key(p) == crate::tags::key(&named.name)) {
+                    m.people.push(named.name.clone());
+                }
+                self.dirty = true;
+                self.people_changed();
+                self.refresh_server_people();
+            }
+            Err(e) => self.error(e),
+        }
     }
 
     pub fn server_person(&self, id: &str) -> Option<&ServerPerson> {

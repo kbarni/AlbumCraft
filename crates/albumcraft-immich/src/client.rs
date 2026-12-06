@@ -470,6 +470,24 @@ impl Client {
         self.send(Method::Put, &format!("/people/{person}"), &serde_json::json!({ "name": name })).map(|_| ())
     }
 
+    /// Make a person with this name, nobody's face yet (`POST /people`): their id.
+    pub fn create_person(&self, name: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            id: String,
+        }
+        let a: Answer = self.send_json(Method::Post, "/people", &serde_json::json!({ "name": name }))?;
+        check_id(&a.id)?;
+        Ok(a.id)
+    }
+
+    /// Give one face to another person (`PUT /faces/{person}` with the face's id).
+    pub fn reassign_face(&self, person: &str, face: &str) -> Result<(), Error> {
+        check_id(person)?;
+        check_id(face)?;
+        self.send(Method::Put, &format!("/faces/{person}"), &serde_json::json!({ "id": face })).map(|_| ())
+    }
+
     /// Hide a person, or show them again (`PUT /people/{id}`).
     pub fn hide_person(&self, person: &str, hidden: bool) -> Result<(), Error> {
         check_id(person)?;

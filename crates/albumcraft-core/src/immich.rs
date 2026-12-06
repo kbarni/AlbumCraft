@@ -1441,6 +1441,50 @@ mod tests {
     }
 
     #[test]
+    fn one_face_is_named_moved_or_made_a_person() {
+        const P1: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        const P2: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+        const F1: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+        const F2: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+        const F3: &str = "bbbbbbbb-0000-4000-8000-000000000003";
+        const F4: &str = "bbbbbbbb-0000-4000-8000-000000000004";
+        let e = filled();
+        {
+            let mut m = e.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            m.apply(line("PersonV1", serde_json::json!({"id": P1, "name": "Ann", "isHidden": false})));
+            m.apply(line("PersonV1", serde_json::json!({"id": P2, "name": "", "isHidden": false})));
+            let face = |id: &str, asset: &str, person: Option<&str>| serde_json::json!({"id": id, "assetId": asset, "personId": person, "isVisible": true, "imageWidth": 100, "imageHeight": 100, "boundingBoxX1": 10, "boundingBoxY1": 10, "boundingBoxX2": 30, "boundingBoxY2": 30});
+            m.apply(line("AssetFaceV3", face(F1, ID, Some(P1))));
+            m.apply(line("AssetFaceV3", face(F2, ID, Some(P2))));
+            m.apply(line("AssetFaceV3", face(F3, ID2, Some(P1))));
+            m.apply(line("AssetFaceV3", face(F4, ID2, None)));
+        }
+        let _ = e.take_changes();
+        let key1 = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
+        let key2 = format!("immich://photos.example.com/{ID2}/b.jpg");
+        let faces = e.picture_faces(&key2);
+        assert_eq!(faces.iter().map(|f| (f.face.index, f.name.as_str(), f.person.is_some())).collect::<Vec<_>>(), vec![(0, "Ann", true), (1, "", false)]);
+        // a face nobody has, given a name nobody has: a new person
+        assert_eq!(e.name_face(&key2, F4, "Cy"), Ok(people::FaceNamed { removed: None, name: "Cy".into() }));
+        assert_eq!(ops(&e), vec![Op::FaceNewPerson { face: F4.into(), name: "Cy".into() }]);
+        assert_eq!(e.picture_faces(&key2)[1].name, "Cy", "shown at once");
+        e.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clear();
+        // the name it has: nothing to do
+        assert_eq!(e.name_face(&key2, F3, "ann"), Ok(people::FaceNamed { removed: None, name: "Ann".into() }));
+        assert!(ops(&e).is_empty());
+        // the only face of a person: the person is named
+        assert_eq!(e.name_face(&key1, F2, "Dee"), Ok(people::FaceNamed { removed: None, name: "Dee".into() }));
+        assert_eq!(ops(&e), vec![Op::PersonName { person: P2.into(), name: "Dee".into() }]);
+        // one of Ann's faces is Dee's: moved, and Ann leaves that picture
+        assert_eq!(e.name_face(&key1, F1, "Dee"), Ok(people::FaceNamed { removed: Some("Ann".into()), name: "Dee".into() }));
+        assert_eq!(ops(&e)[1], Op::FaceMove { face: F1.into(), person: P2.into() });
+        assert_eq!(e.picture_faces(&key1).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Dee", "Dee"]);
+        let sent = e.sent.lock().unwrap_or_else(PoisonError::into_inner).notes.get(&key1).map(|n| n.people.clone());
+        assert_eq!(sent, Some(vec!["Dee".to_string()]), "the record has the picture's names as they will be");
+        assert!(e.name_face(&key1, F1, " ").is_err());
+    }
+
+    #[test]
     fn a_person_renamed_everywhere_is_sent() {
         let e = filled();
         {
