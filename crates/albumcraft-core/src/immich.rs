@@ -52,7 +52,9 @@ const PREVIEWS_MAX: u64 = 1 << 30;
 /// Lines applied to the mirror at a time (the lock is held only that long).
 const BATCH: usize = 2000;
 /// The sync stream's type for faces.
-const FACES_TYPE: &str = "AssetFacesV3";
+/// Sync positions are reset by the type of line (`SyncEntityType`), not of request.
+const FACES_TYPE: &str = "AssetFaceV3";
+const ASSETS_TYPE: &str = "AssetV2";
 
 /// The server account the user signed in to, kept in the library's settings (no secret here).
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
@@ -690,6 +692,19 @@ impl Engine {
             self.mirror.write().unwrap_or_else(PoisonError::into_inner).faces_boxed = true;
             changed = true;
         }
+        // a mirror saved before videos were read: the assets are read again (once)
+        let (videos, any) = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            (m.videos_read, m.complete || !m.assets.is_empty())
+        };
+        if !videos {
+            if any {
+                self.client.reset_sync(&[ASSETS_TYPE])?;
+                self.mirror.write().unwrap_or_else(PoisonError::into_inner).acks.retain(|k, _| !k.starts_with("AssetV"));
+            }
+            self.mirror.write().unwrap_or_else(PoisonError::into_inner).videos_read = true;
+            changed = true;
+        }
         for _ in 0..2 {
             let reset = self.mirror.read().unwrap_or_else(PoisonError::into_inner).reset_asked;
             if reset {
@@ -973,6 +988,12 @@ const PREVIEW_DIM: u32 = 1440;
 impl crate::remote::Source for Engine {
     fn picture(&self, key: &str, max_dim: u32) -> Option<RgbaImage> {
         let (a, _) = self.asset(key)?;
+        // a video with a frame chosen here: that frame, read from the video itself
+        if a.is_video()
+            && crate::video::poster_of(key).is_some()
+        {
+            return crate::video::poster(key, max_dim);
+        }
         let decoded = if max_dim > 0 && max_dim <= crate::library::THUMB_DIM {
             self.client.picture(&a.id, Size::Thumbnail).ok().and_then(|b| image::load_from_memory(&b).ok())
         } else {
@@ -1006,7 +1027,12 @@ impl crate::remote::Source for Engine {
 
     fn details(&self, key: &str) -> Option<crate::catalogue::Details> {
         let (a, _) = self.asset(key)?;
-        Some(crate::catalogue::Details { dims: self.plain_dims(&a.id), taken: taken_of(&a), secs: None })
+        let secs = a.is_video().then_some(a.duration).flatten().map(|ms| ms as f32 / 1000.0);
+        Some(crate::catalogue::Details { dims: self.plain_dims(&a.id), taken: taken_of(&a), secs })
+    }
+
+    fn local_file(&self, key: &str) -> Option<PathBuf> {
+        self.original(key)
     }
 
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo> {
@@ -1060,7 +1086,9 @@ pub const RENDERED_FROM: &str = "albumcraft.rendered-from";
 /// Shown in AlbumCraft: what `Asset::shown` says, except the edited versions AlbumCraft
 /// published (the picture they come from is shown, with its edits).
 fn shown(m: &Mirror, a: &Asset) -> bool {
-    a.shown() && !m.metadata.get(&a.id).is_some_and(|md| md.contains_key(RENDERED_FROM))
+    a.shown()
+        && (!a.is_video() || crate::video::is_video(&a.original_file_name))
+        && !m.metadata.get(&a.id).is_some_and(|md| md.contains_key(RENDERED_FROM))
 }
 
 /// The last part of a tag path: `Places/France/Paris` → `Paris`.

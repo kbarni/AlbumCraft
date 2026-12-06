@@ -318,6 +318,10 @@ mod with_ffmpeg {
         if !init() {
             return None;
         }
+        // a server's video: played from a copy downloaded here (FFmpeg reads files only)
+        if let Some(file) = crate::remote::ask(path, |s| s.local_file(path)) {
+            return ff::format::input(&file?).ok();
+        }
         ff::format::input(path).ok()
     }
 

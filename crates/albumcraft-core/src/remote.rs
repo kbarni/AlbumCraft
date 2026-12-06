@@ -34,6 +34,8 @@ pub trait Source: Send + Sync {
     fn details(&self, key: &str) -> Option<crate::catalogue::Details>;
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo>;
     fn gps(&self, key: &str) -> Option<crate::geo::LatLon>;
+    /// The file itself, downloaded to this computer (blocking): how videos are played.
+    fn local_file(&self, key: &str) -> Option<std::path::PathBuf>;
     /// Move pictures to the server's trash (blocking); how many went.
     fn trash(&self, keys: &[String]) -> Result<usize, String>;
 }

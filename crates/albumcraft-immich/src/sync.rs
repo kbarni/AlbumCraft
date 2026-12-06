@@ -91,7 +91,9 @@ pub struct Asset {
     pub is_favorite: bool,
     /// `timeline`, `archive`, `hidden`, `locked`.
     pub visibility: String,
-    pub duration: Option<String>,
+    /// A video's length in milliseconds (Immich sends a number; older ones `0:00:23.133`).
+    #[serde(deserialize_with = "duration_ms")]
+    pub duration: Option<u64>,
     pub stack_id: Option<String>,
     pub library_id: Option<String>,
     pub live_photo_video_id: Option<String>,
@@ -106,11 +108,30 @@ pub struct Asset {
 }
 
 impl Asset {
-    /// Shown in AlbumCraft: a still picture, not in the trash, not in the locked folder, not
-    /// the video half of a live photo (`hidden`).
+    /// Shown in AlbumCraft: a picture or a video, not in the trash, not in the locked folder,
+    /// not the video half of a live photo (`hidden`).
     pub fn shown(&self) -> bool {
-        self.kind == "IMAGE" && self.deleted_at.is_none() && matches!(self.visibility.as_str(), "timeline" | "archive")
+        matches!(self.kind.as_str(), "IMAGE" | "VIDEO") && self.deleted_at.is_none() && matches!(self.visibility.as_str(), "timeline" | "archive")
     }
+
+    pub fn is_video(&self) -> bool {
+        self.kind == "VIDEO"
+    }
+}
+
+/// A length as milliseconds: a number, or `H:MM:SS.fff` (older servers); anything else none.
+fn duration_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_f64().filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64),
+        serde_json::Value::String(s) => {
+            let mut secs = 0.0;
+            for part in s.trim().split(':') {
+                secs = secs * 60.0 + part.parse::<f64>().unwrap_or(f64::NAN);
+            }
+            (secs.is_finite() && secs >= 0.0).then(|| (secs * 1000.0).round() as u64)
+        }
+        _ => None,
+    })
 }
 
 /// What Immich read from a picture's file, and the caption and rating it keeps there
@@ -253,6 +274,8 @@ pub struct Mirror {
     /// The faces were read with their boxes (mirrors saved before boxes were kept read the
     /// faces again once).
     pub faces_boxed: bool,
+    /// Videos are read with their length (a mirror from before skipped them).
+    pub videos_read: bool,
 }
 
 fn str_field(v: &serde_json::Value, name: &str) -> Option<String> {
@@ -361,7 +384,7 @@ impl Mirror {
     /// Forget everything (after `SyncResetV1`, or signing in as someone else).
     pub fn clear(&mut self) {
         // everything is read again, faces with their boxes
-        *self = Mirror { faces_boxed: true, ..Mirror::default() };
+        *self = Mirror { faces_boxed: true, videos_read: true, ..Mirror::default() };
     }
 
     /// The acks to send now that the mirror is saved.
@@ -402,7 +425,8 @@ mod tests {
     use super::*;
 
     const STREAM: &str = r#"{"type":"AssetV2","data":{"id":"a1","ownerId":"u","originalFileName":"x.jpg","fileCreatedAt":"2006-06-15T23:32:26.000Z","localDateTime":"2006-06-15T23:32:26.000Z","type":"IMAGE","deletedAt":null,"isFavorite":true,"visibility":"timeline","width":500,"height":400,"isEdited":false,"checksum":"V2As/8RReMweVAInki9tWiFnFmU=","thumbhash":"iwcK","futureField":1},"ack":"AssetV2|1"}
-{"type":"AssetV2","data":{"id":"a2","type":"VIDEO","visibility":"timeline"},"ack":"AssetV2|2"}
+{"type":"AssetV2","data":{"id":"a2","type":"VIDEO","visibility":"timeline","duration":23133},"ack":"AssetV2|2"}
+{"type":"AssetV2","data":{"id":"a4","type":"VIDEO","visibility":"timeline","duration":"0:01:02.500"},"ack":"AssetV2|4"}
 {"type":"AssetV2","data":{"id":"a3","type":"IMAGE","visibility":"locked"},"ack":"AssetV2|3"}
 
 {"type":"AssetExifV1","data":{"assetId":"a1","description":"Beach","exifImageWidth":500,"exifImageHeight":400,"orientation":"1","latitude":45.03,"longitude":7.67,"city":"Moncalieri","rating":4,"iso":138},"ack":"AssetExifV1|1"}
@@ -429,10 +453,12 @@ mod tests {
     #[test]
     fn a_stream_fills_the_mirror() {
         let m = mirror_of(STREAM);
-        assert_eq!(m.assets.len(), 3);
+        assert_eq!(m.assets.len(), 4);
         let a = &m.assets["a1"];
         assert!(a.shown() && a.is_favorite && a.width == Some(500));
-        assert!(!m.assets["a2"].shown(), "videos are left out for now");
+        assert!(m.assets["a2"].shown() && m.assets["a2"].is_video());
+        assert_eq!(m.assets["a2"].duration, Some(23133));
+        assert_eq!(m.assets["a4"].duration, Some(62500));
         assert!(!m.assets["a3"].shown(), "the locked folder is never shown");
         assert_eq!(m.exif["a1"].rating, Some(4));
         assert_eq!(m.exif["a1"].description.as_deref(), Some("Beach"));
