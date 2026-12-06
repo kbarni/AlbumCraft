@@ -46,7 +46,7 @@ Every edit is non-destructive: it is stored in the library and applied when a pi
 
 | Editing with the Advanced sliders | Presets | Effects |
 |---|---|---|
-| ![](docs/screenshots/compare.jpg) | ![](docs/screenshots/presets.jpg) | ![](docs/screenshots/effects.jpg) |
+| ![](docs/screenshots/editor.jpg) | ![](docs/screenshots/presets.jpg) | ![](docs/screenshots/effects.jpg) |
 
 ## Share
 
