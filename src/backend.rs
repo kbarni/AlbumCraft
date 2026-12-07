@@ -453,10 +453,14 @@ impl Library for LocalLibrary {
             let dir = Path::new(&folder);
             while !stop.load(Relaxed) {
                 // a disk taken out: wait for it, without taking its pictures for new ones after
-                if dir.is_dir() {
-                    let new = watch.look(library::picture_files(dir, &excluded));
-                    if !new.is_empty() && !stop.load(Relaxed) {
-                        let (found, _) = library::scan_roots_except(std::slice::from_ref(&folder), &excluded, library::SCAN_LIMIT);
+                if let Ok(files) = library::picture_files(dir, &excluded)
+                    && let Some(new) = watch.look(files)
+                {
+                    let (mut found, _) = library::scan_roots_except(std::slice::from_ref(&folder), &excluded, library::SCAN_LIMIT);
+                    for (_, pictures) in &mut found {
+                        pictures.retain(|(key, _, _)| !watch.is_growing_new(key));
+                    }
+                    if !stop.load(Relaxed) {
                         send(Done::HotFolder { folder: folder.clone(), found, new });
                     }
                 }
@@ -936,6 +940,33 @@ mod tests {
         lib.watch_folder(None, vec![]);
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "nothing more");
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    #[ignore = "real directory polling"]
+    fn hot_folder_reports_a_deletion_without_a_new_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("old.jpg");
+        let retained = dir.path().join("retained.jpg");
+        std::fs::write(&original, b"old").unwrap();
+        std::fs::write(&retained, b"retained").unwrap();
+        let (lib, rx) = local();
+        lib.watch_folder(Some(dir.path().to_string_lossy().into_owned()), vec![]);
+        // Confirm that the watcher has seeded its initial file list before deleting.
+        // The extra file will have been observed on two polls when this event arrives.
+        std::thread::sleep(Duration::from_millis(1700));
+        let trigger = dir.path().join("trigger.jpg");
+        std::fs::write(&trigger, b"trigger").unwrap();
+        assert!(matches!(next(&rx), Done::HotFolder { new, .. } if new.iter().any(|key| key.ends_with("trigger.jpg"))));
+        std::fs::remove_file(original).unwrap();
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Done::HotFolder { found, new, .. }) => {
+                assert!(new.is_empty());
+                assert_eq!(found.iter().map(|(_, files)| files.len()).sum::<usize>(), 2);
+            }
+            other => panic!("expected a deletion refresh, got {}", if other.is_err() { "none" } else { "another event" }),
+        }
+        lib.watch_folder(None, vec![]);
     }
 
     #[test]

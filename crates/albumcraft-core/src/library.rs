@@ -1430,28 +1430,30 @@ pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bo
 
 /// The pictures in `dir` and its folders (four levels down at most, left-out ones passed over):
 /// path, size, date modified. For watching a folder: cheaper than a scan, nothing sorted.
-pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)> {
-    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) {
+pub fn picture_files(dir: &Path, excluded: &[String]) -> std::io::Result<Vec<(String, u64, i64)>> {
+    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) -> std::io::Result<()> {
         if depth > 4 || is_excluded(dir, excluded) {
-            return;
+            return Ok(());
         }
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
             let path = entry.path();
             if is_skipped_name(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            let Ok(md) = entry.metadata() else { continue };
+            let md = entry.metadata()?;
             if md.is_dir() {
-                walk(&path, depth + 1, excluded, out);
+                walk(&path, depth + 1, excluded, out)?;
             } else if is_picture_file(&path, &md) {
                 let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 out.push((path.to_string_lossy().into_owned(), md.len(), modified));
             }
         }
+        Ok(())
     }
     let mut out = vec![];
-    walk(dir, 0, excluded, &mut out);
-    out
+    walk(dir, 0, excluded, &mut out)?;
+    Ok(out)
 }
 
 /// What watching a folder found since the last look (`Watch::look`).
@@ -1466,9 +1468,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Look at the files now: the new (or changed) ones that have stopped changing. The files
-    /// there at the first look are not new.
-    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Vec<String> {
+    /// Request a refresh for a removal or for files that have stopped changing. The result
+    /// lists the new (or changed) files to announce. The first look only seeds the watcher.
+    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Option<Vec<String>> {
         let mut new = vec![];
         let mut growing = HashMap::new();
         let mut known = HashMap::new();
@@ -1480,14 +1482,23 @@ impl Watch {
                 new.push(path.clone());
                 known.insert(path, now);
             } else {
+                if let Some(previous) = self.known.get(&path) {
+                    known.insert(path.clone(), *previous);
+                }
                 growing.insert(path, now);
             }
         }
+        let removed = self.known.keys().any(|path| !known.contains_key(path));
         self.started = true;
         self.known = known;
         self.growing = growing;
         new.sort();
-        new
+        (removed || !new.is_empty()).then_some(new)
+    }
+
+    /// A scan triggered by a removal can overlap new files that are still growing.
+    pub fn is_growing_new(&self, path: &str) -> bool {
+        self.growing.contains_key(path) && !self.known.contains_key(path)
     }
 }
 
@@ -2065,15 +2076,27 @@ mod ini_tests {
     fn watch_reports_new_files_once_they_stop_growing() {
         let f = |p: &str, size: u64| (p.to_string(), size, 100);
         let mut w = Watch::default();
-        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_none());
         // b.jpg is being written
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_empty());
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), vec!["/hot/b.jpg"]);
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_none());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), Some(vec!["/hot/b.jpg".into()]));
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
         // written again in place
-        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), vec!["/hot/a.jpg"]);
+        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), Some(vec!["/hot/a.jpg".into()]));
+    }
+
+    #[test]
+    fn watch_reports_removals_without_announcing_a_growing_file() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(vec![("old.jpg".into(), 5, 10)]), None);
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec![]));
+        assert!(watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec!["shot.jpg".into()]));
+        assert!(!watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![]), Some(vec![]));
+        assert_eq!(watch.look(vec![]), None);
     }
 
     #[test]
