@@ -2282,3 +2282,17 @@ settings-faces-excluded = Left out of face detection
 settings-faces-excluded-none = Nothing is left out. Right-click pictures or a folder to leave them out (paintings, screenshots of games).
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
+
+immich-write-state-error = Could not read or save Immich sync state: { $error }
+immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-writes-paused = Immich changes paused
+immich-write-busy = Immich is still syncing. Try again when it finishes.
+
+immich-write-recover = Recover interrupted change
+immich-write-recover-help = Check Immich first. Retrying may create a duplicate. Discarding drops the pending change and any changes that depend on it. It cannot undo anything Immich already received.
+immich-recover-album = Create album “{ $name }”
+immich-recover-person = Create person “{ $name }”
+immich-recover-merge = Merge person { $from } into { $into }
+immich-write-retry = Retry interrupted change
+immich-write-discard = Discard pending change
+immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.

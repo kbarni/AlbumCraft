@@ -2,7 +2,7 @@
 //!
 //! The window's notes are compared with what was last agreed with the server (`Sent`) each
 //! time the library is saved (`Engine::queue_from`); each difference becomes an `Op` in the
-//! write queue, which is saved (`queue.json`) before anything is sent. The engine's thread
+//! write queue, which is saved with the notes checkpoint before anything is sent. The engine's thread
 //! sends the queue (`Engine::send_queue`), grouping what it can into one call, and removes
 //! each op once the server took it. An op the server refuses (a 4xx answer) is dropped with a
 //! message naming the pictures; one that could not reach the server stays for the next try.
@@ -19,7 +19,7 @@
 //! on this computer.
 
 use super::*;
-use crate::library::{Meta, Store};
+use crate::library::Meta;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -56,6 +56,19 @@ pub enum Op {
 }
 
 impl Op {
+    pub(super) fn uncertain(&self) -> bool {
+        matches!(self, Self::AlbumCreate { .. } | Self::FaceNewPerson { .. } | Self::PersonMerge { .. })
+    }
+
+    pub(super) fn recovery_detail(&self) -> Option<String> {
+        match self {
+            Self::AlbumCreate { name, .. } => Some(crate::msg!("immich-recover-album", "Create album “{name}”", name = name.clone()).into()),
+            Self::FaceNewPerson { name, .. } => Some(crate::msg!("immich-recover-person", "Create person “{name}”", name = name.clone()).into()),
+            Self::PersonMerge { into, from } => Some(crate::msg!("immich-recover-merge", "Merge person {from} into {into}", from = from.clone(), into = into.clone()).into()),
+            _ => None,
+        }
+    }
+
     /// About the server's people (`people.rs`).
     pub(super) fn about_people(&self) -> bool {
         matches!(self, Op::PersonName { .. } | Op::PersonMerge { .. } | Op::PersonHide { .. } | Op::FaceMove { .. } | Op::FaceNewPerson { .. })
@@ -95,12 +108,22 @@ impl Op {
 pub struct Queue {
     next: u64,
     pub ops: Vec<(u64, Op)>,
+    #[serde(skip)]
+    pub(super) protected: Vec<u64>,
 }
 
 impl Queue {
+    pub(super) fn valid(&self) -> bool {
+        // Leave headroom for allocating new sequence and temporary album ids.
+        self.next <= u64::MAX / 2
+            && self.ops.first().is_none_or(|(seq, _)| *seq > 0)
+            && self.ops.last().is_none_or(|(seq, _)| *seq <= self.next)
+            && self.ops.windows(2).all(|pair| pair[0].0 < pair[1].0)
+    }
+
     pub(super) fn push(&mut self, op: Op) {
         // a newer value of a field replaces the waiting one
-        self.ops.retain(|(_, o)| !o.same_field(&op));
+        self.ops.retain(|(seq, old)| self.protected.contains(seq) || !old.same_field(&op));
         self.next += 1;
         self.ops.push((self.next, op));
     }
@@ -117,8 +140,8 @@ pub(super) struct Pending {
     /// asset id → fields
     notes: HashMap<String, Fields>,
     pub albums: HashSet<String>,
-    /// A person's new name waits: the people of every picture stay as sent.
-    people: bool,
+    /// Pictures whose people have a pending change.
+    people: HashSet<String>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -131,14 +154,19 @@ struct Fields {
 }
 
 impl Pending {
-    pub(super) fn of(q: &Queue) -> Pending {
+    pub(super) fn of(q: &Queue, mirror: &Mirror) -> Pending {
         let mut p = Pending::default();
+        let mut people = HashSet::new();
+        let mut faces = HashSet::new();
         for (_, op) in &q.ops {
             if let Some(a) = op.album() {
                 p.albums.insert(a.to_string());
             }
-            if op.about_people() && !matches!(op, Op::PersonHide { .. }) {
-                p.people = true;
+            match op {
+                Op::PersonName { person, .. } => { people.insert(person.as_str()); }
+                Op::PersonMerge { into, from } => { people.extend([into.as_str(), from.as_str()]); }
+                Op::FaceMove { face, .. } | Op::FaceNewPerson { face, .. } => { faces.insert(face.as_str()); }
+                _ => {}
             }
             let Some(asset) = op.asset() else { continue };
             let f = p.notes.entry(asset.to_string()).or_default();
@@ -152,6 +180,12 @@ impl Pending {
                 _ => {}
             }
         }
+        if !people.is_empty() || !faces.is_empty() {
+            p.people.extend(mirror.faces.values().filter(|face| {
+                faces.contains(face.id.as_str())
+                    || face.person_id.as_deref().is_some_and(|id| people.contains(id))
+            }).map(|face| face.asset_id.clone()));
+        }
         p
     }
 
@@ -159,7 +193,7 @@ impl Pending {
     pub(super) fn hold(&self, asset: &str, server: &ServerNote, sent: Option<&ServerNote>) -> ServerNote {
         let Some(s) = sent else { return server.clone() };
         let mut n = server.clone();
-        if self.people {
+        if self.people.contains(asset) {
             n.people = s.people.clone();
         }
         let Some(f) = self.notes.get(asset) else { return n };
@@ -258,22 +292,31 @@ impl Engine {
     /// Compare the window's notes with what was last agreed with the server and queue the
     /// differences (called on the window's thread when the library is saved). Returns how
     /// many changes were queued.
-    pub fn queue_from(&self, store: &Store) -> usize {
-        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        // the window's notes are behind what it was given: compared once it has it again
-        if sent.unsynced {
-            return 0;
+    pub fn queue_from(&self, mut part: LibraryPart) -> Result<usize, String> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if writes.sent.unsynced {
+            if self.data.is_some() {
+                let mut next = writes.clone();
+                part.server_generation = next.notes.as_ref().map_or(0, |notes| notes.server_generation);
+                next.notes = Some(part);
+                if next.notes != writes.notes {
+                    self.commit_writes(&mut writes, next)?;
+                }
+            }
+            return Ok(0);
         }
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        let q = &mut next.queue;
         let before = q.ops.len();
         let mut queued = 0usize;
         let mut push = |q: &mut Queue, op: Op| {
             queued += 1;
             q.push(op);
         };
-        let Sent { notes, written, albums, .. } = &mut *sent;
+        let Sent { notes, written, albums, .. } = &mut next.sent;
         let empty = Meta::default();
+        let pending_people = q.ops.iter().any(|(_, op)| op.about_people());
         // names of people: on which pictures each was, and what each picture gained
         let mut lost: HashMap<String, Vec<String>> = HashMap::new();
         let mut gained: HashMap<String, Vec<String>> = HashMap::new();
@@ -284,26 +327,26 @@ impl Engine {
             if m.assets.get(&id).is_some_and(|a| !m.mine(a)) {
                 continue;
             }
-            let w = store.meta.get(key).unwrap_or(&empty);
+            let w = part.meta.get(key).unwrap_or(&empty);
             // pick and reject
             if w.flag != s.flag {
                 let (was_pick, pick) = (s.flag == Flag::Pick, w.flag == Flag::Pick);
                 let (was_reject, reject) = (s.flag == Flag::Reject, w.flag == Flag::Reject);
                 if was_pick != pick {
-                    push(&mut q, Op::Favorite { asset: id.clone(), on: pick });
+                    push(q, Op::Favorite { asset: id.clone(), on: pick });
                 }
                 if was_reject != reject {
-                    push(&mut q, Op::Tag { asset: id.clone(), path: REJECT_TAG.into(), on: reject });
+                    push(q, Op::Tag { asset: id.clone(), path: REJECT_TAG.into(), on: reject });
                 }
                 s.flag = w.flag;
             }
             let rating = w.rating.min(crate::library::MAX_RATING);
             if rating != s.rating {
-                push(&mut q, Op::Rating { asset: id.clone(), rating: (rating > 0).then_some(rating) });
+                push(q, Op::Rating { asset: id.clone(), rating: (rating > 0).then_some(rating) });
                 s.rating = rating;
             }
             if w.caption != s.caption {
-                push(&mut q, Op::Caption { asset: id.clone(), text: w.caption.clone() });
+                push(q, Op::Caption { asset: id.clone(), text: w.caption.clone() });
                 s.caption = w.caption.clone();
             }
             // tags, compared ignoring case
@@ -313,22 +356,22 @@ impl Engine {
                 let (wk, sk) = (keys(&wt), keys(&s.tags));
                 let on_server = m.tags_of(&id);
                 for t in wt.iter().filter(|t| !sk.contains(&crate::tags::key(t))) {
-                    push(&mut q, Op::Tag { asset: id.clone(), path: path_of(t, &store.tag_parents), on: true });
+                    push(q, Op::Tag { asset: id.clone(), path: path_of(t, &part.tag_parents), on: true });
                 }
                 for t in s.tags.iter().filter(|t| !wk.contains(&crate::tags::key(t))) {
                     // the path the server has it under
-                    let path = on_server.iter().find(|p| leaf(p).eq_ignore_ascii_case(t)).cloned().unwrap_or_else(|| path_of(t, &store.tag_parents));
-                    push(&mut q, Op::Tag { asset: id.clone(), path, on: false });
+                    let path = on_server.iter().find(|p| leaf(p).eq_ignore_ascii_case(t)).cloned().unwrap_or_else(|| path_of(t, &part.tag_parents));
+                    push(q, Op::Tag { asset: id.clone(), path, on: false });
                 }
                 s.tags = wt;
             }
             // the edit recipe (one of a newer AlbumCraft is never written over)
             if !s.edits_newer && w.edits != s.edits {
-                push(&mut q, Op::Edits { asset: id.clone(), ops: w.edits.clone() });
+                push(q, Op::Edits { asset: id.clone(), ops: w.edits.clone() });
                 s.edits = w.edits.clone();
             }
             // people: only a person renamed everywhere can be sent (below)
-            if w.people != s.people {
+            if !pending_people && w.people != s.people {
                 for n in s.people.iter().filter(|n| !w.people.contains(n)) {
                     lost.entry(n.clone()).or_default().push(key.clone());
                 }
@@ -343,7 +386,7 @@ impl Engine {
             if taken.is_some() && taken != wr.taken
                 && let Some(when) = taken.clone()
             {
-                push(&mut q, Op::Date { asset: id.clone(), when });
+                push(q, Op::Date { asset: id.clone(), when });
                 (wr.at, wr.tries) = (now_secs(), 0);
             }
             wr.taken = taken;
@@ -354,7 +397,7 @@ impl Engine {
             if place.is_some() && place != wr.place
                 && let Some((lat, lon)) = place
             {
-                push(&mut q, Op::Place { asset: id.clone(), lat, lon });
+                push(q, Op::Place { asset: id.clone(), lat, lon });
                 (wr.at, wr.tries) = (now_secs(), 0);
             }
             wr.place = place;
@@ -373,7 +416,7 @@ impl Engine {
             if m.people.values().any(|p| p.name == new) {
                 continue;
             }
-            push(&mut q, Op::PersonName { person: person.id.clone(), name: new.clone() });
+            push(q, Op::PersonName { person: person.id.clone(), name: new.clone() });
             for k in keys {
                 if let Some(s) = notes.get_mut(k) {
                     s.people.retain(|n| n != name);
@@ -385,14 +428,14 @@ impl Engine {
         // albums, by name; one album gone and one new together is a rename
         let mut matched: HashSet<String> = HashSet::new();
         let mut new_local = vec![];
-        for al in store.albums.iter().filter(|a| a.server) {
+        for al in part.albums.iter().filter(|a| a.server) {
             let found = albums.iter().find(|(id, (n, _))| *n == al.name && !matched.contains(*id)).map(|(id, _)| id.clone());
             match found {
                 Some(id) => {
                     matched.insert(id.clone());
                     // someone else's album: pictures go in and out only as an editor
                     if matches!(m.album_role(&id), "owner" | "editor") {
-                        self.queue_album_keys(&mut q, albums, &id, al);
+                        self.queue_album_keys(q, albums, &id, al);
                     }
                 }
                 None => new_local.push(al),
@@ -413,14 +456,14 @@ impl Engine {
             match best {
                 Some((i, l)) if only_pair || l >= 0.5 => {
                     let al = new_local.remove(i);
-                    push(&mut q, Op::AlbumRename { album: id.clone(), name: al.name.clone() });
+                    push(q, Op::AlbumRename { album: id.clone(), name: al.name.clone() });
                     if let Some(e) = albums.get_mut(&id) {
                         e.0 = al.name.clone();
                     }
-                    self.queue_album_keys(&mut q, albums, &id, al);
+                    self.queue_album_keys(q, albums, &id, al);
                 }
                 _ => {
-                    push(&mut q, Op::AlbumDelete { album: id.clone() });
+                    push(q, Op::AlbumDelete { album: id.clone() });
                     albums.remove(&id);
                 }
             }
@@ -428,16 +471,18 @@ impl Engine {
         for al in new_local {
             let temp = q.temp_album();
             let assets: Vec<String> = al.keys.iter().filter_map(|k| self.asset_of(k)).map(str::to_string).collect();
-            push(&mut q, Op::AlbumCreate { album: temp.clone(), name: al.name.clone(), assets });
+            push(q, Op::AlbumCreate { album: temp.clone(), name: al.name.clone(), assets });
             albums.insert(temp, (al.name.clone(), sorted_keys(&al.keys)));
         }
-        if queued > 0 || q.ops.len() != before {
-            self.save_queue(&q);
-            self.save_sent(&sent);
-            let waiting = q.ops.len();
-            self.set_status(|s| s.waiting = waiting);
+        if self.data.is_some() {
+            part.meta.retain(|_, meta| !meta.is_empty());
+            next.notes = Some(part);
         }
-        queued
+        if queued > 0 || q.ops.len() != before || next.notes != writes.notes {
+            drop(m);
+            self.commit_writes(&mut writes, next)?;
+        }
+        Ok(queued)
     }
 
     /// Dates and places written a while ago that the server doesn't show are sent again (at
@@ -456,6 +501,9 @@ impl Engine {
                 continue;
             }
             let (Some(a), e) = (m.assets.get(id), m.exif.get(id)) else { continue };
+            if !m.mine(a) {
+                continue;
+            }
             let mut again = false;
             if let Some(t) = &wr.taken
                 && a.local_date_time.as_deref().and_then(|s| s.get(..19)) != Some(t.as_str())
@@ -495,38 +543,64 @@ impl Engine {
         entry.1 = sorted_keys(&al.keys);
     }
 
-    pub(super) fn save_queue(&self, q: &Queue) {
-        if let (Some(d), Ok(bytes)) = (&self.data, serde_json::to_vec(q)) {
-            let _ = crate::library::write_library(&d.join("queue.json"), &bytes);
-        }
-    }
-
     /// Changes waiting to be sent.
     pub fn waiting(&self) -> usize {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.len()
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.len()
     }
 
     /// Send the waiting changes. Returns how many were taken by the server; stops at the first
     /// failure that isn't the server refusing the change (no network, signed out, the server
     /// failing), which is returned. `refused` is called with a message for each change dropped.
     pub fn send_queue(&self, refused: &dyn Fn(String)) -> Result<usize, api::Error> {
-        let ops = self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.clone();
+        let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
+        let ops = {
+            let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            if !writes.in_flight.is_empty() {
+                return Err(uncertain_write());
+            }
+            writes.queue.ops.iter().take(1_000).cloned().collect::<Vec<_>>()
+        };
         if ops.is_empty() {
             return Ok(0);
         }
+        let denied: HashSet<_> = {
+            let mirror = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            ops.iter().filter(|(_, op)| !may_send(&mirror, op)).map(|(seq, _)| *seq).collect()
+        };
+        let mut completed: Vec<_> = denied.iter().copied().collect();
+        if !denied.is_empty() {
+            refused(crate::msg!("immich-write-permission-changed", "Some queued changes could not be sent because access changed on Immich.").into());
+        }
+        let ops = ops.into_iter().filter(|(seq, _)| !denied.contains(seq)).collect();
+        let result = self.send_round(ops, refused, &mut completed);
+        if !completed.is_empty() {
+            if self.data.is_some() {
+                self.save_mirror().map_err(api::Error::Local)?;
+            }
+            self.done(&completed, None, true)?;
+            self.poke();
+        }
+        result
+    }
+
+    fn send_round(&self, ops: Vec<(u64, Op)>, refused: &dyn Fn(String), completed: &mut Vec<u64>) -> Result<usize, api::Error> {
         let mut sent = 0;
         let mut finish = |seqs: &[u64], r: Result<(), api::Error>, what: &str| -> Result<(), api::Error> {
             match r {
                 Ok(()) => {
+                    completed.extend_from_slice(seqs);
                     sent += seqs.len();
-                    self.done(seqs);
                     Ok(())
                 }
-                Err(e) if keeps(&e) => Err(e),
+                Err(e) if keeps(&e) => {
+                    self.allow_retry()?;
+                    Err(e)
+                }
                 Err(e) => {
                     refused(crate::msg!("immich-refused", "The server refused a change ({what}): {error}", what = what, error = e.to_string()).into());
-                    self.done(seqs);
+                    completed.extend_from_slice(seqs);
                     Ok(())
+
                 }
             }
         };
@@ -584,6 +658,9 @@ impl Engine {
             let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             for chunk in v.chunks(500) {
                 let (seqs, ids) = split(chunk);
+                if !self.begin_request(&seqs)? {
+                    continue;
+                }
                 rest(&ids);
                 finish(&seqs, self.client.update_assets(&ids, body.clone()), &self.names(&ids))?;
             }
@@ -618,6 +695,9 @@ impl Engine {
                 }
             }
             let seqs: Vec<u64> = v.iter().map(|x| x.0).collect();
+            if !self.begin_request(&seqs)? {
+                continue;
+            }
             rest(std::slice::from_ref(&asset));
             finish(&seqs, self.client.update_asset(&asset, serde_json::Value::Object(body)), &self.names(std::slice::from_ref(&asset)))?;
         }
@@ -645,13 +725,16 @@ impl Engine {
                 let (seqs, ids) = split(&v);
                 let Some(tag) = tag else {
                     // taking off a tag the server doesn't have: nothing to do
-                    self.done(&seqs);
+                    finish(&seqs, Ok(()), &path)?;
                     continue;
                 };
+                if !self.begin_request(&seqs)? {
+                    continue;
+                }
                 rest(&ids);
                 let r = if on { self.client.tag_assets(std::slice::from_ref(&tag), &ids) } else { self.client.untag_assets(&tag, &ids) };
                 let ok = r.is_ok();
-                finish(&seqs, r, &format!("{path}: {}", self.names(&ids)))?;
+                let label = format!("{path}: {}", self.names(&ids));
                 if ok {
                     let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
                     let set = m.tagged.entry(tag.clone()).or_default();
@@ -666,9 +749,8 @@ impl Engine {
                         m.tagged.remove(&tag);
                     }
                 }
+                finish(&seqs, r, &label)?;
             }
-            // tags are not in the sync stream: the mirror is saved here
-            let _ = self.save_mirror();
         }
         // edit recipes, for pictures not written to in this round
         for (seq, op) in &ops {
@@ -676,11 +758,15 @@ impl Engine {
             if resting.contains(asset) || written_now.contains(asset) {
                 continue;
             }
+            if !self.begin_request(&[*seq])? {
+                continue;
+            }
             rest(std::slice::from_ref(asset));
             let r = self.send_edits(asset, recipe);
             finish(&[*seq], r, &self.names(std::slice::from_ref(asset)))?;
         }
         // albums and people, in the order they were made
+        let mut albums_made = 0;
         for (seq, _) in albums {
             // as the queue has it now (an album made just before has its real id)
             let Some(op) = self.current(seq) else { continue };
@@ -693,14 +779,20 @@ impl Engine {
                 Op::FaceMove { person, .. } => self.mirror.read().unwrap_or_else(PoisonError::into_inner).people.get(person).map(|p| p.name.clone()).unwrap_or_default(),
                 _ => self.album_name(op.album().unwrap_or_default()),
             };
+            if !self.begin_request(&[seq])? {
+                continue;
+            }
             let r = match &op {
                 // an album whose making was refused: what followed can't be sent either
                 _ if op.album().is_some_and(|a| a.starts_with("new-")) && !matches!(op, Op::AlbumCreate { .. }) => Ok(()),
                 Op::AlbumCreate { album, name, assets } => match self.client.create_album(name, assets) {
                     Ok(id) => {
-                        self.album_made(album, &id, name, assets);
-                        Ok(())
+                        self.done(&[seq], Some((album, &id, name, assets)), true)?;
+                        // The id mapping and removal of the create operation were committed together.
+                        albums_made += 1;
+                        continue;
                     }
+                    Err(e) if uncertain_create(&e) => return Err(uncertain_write()),
                     Err(e) => Err(e),
                 },
                 Op::AlbumAdd { album, assets } => self.client.add_to_album(album, assets),
@@ -714,23 +806,38 @@ impl Engine {
                 Op::FaceNewPerson { face, name } => match self.client.create_person(name) {
                     // the person exists from here: a refused face stays theirs to give again
                     Ok(id) => {
-                        let r = self.client.reassign_face(&id, face);
                         self.person_made(&id, name);
-                        if r.is_ok() {
-                            self.person_done(&Op::FaceMove { face: face.clone(), person: id });
+                        if self.data.is_some() {
+                            self.save_mirror().map_err(api::Error::Local)?;
                         }
-                        r
+                        let move_face = Op::FaceMove { face: face.clone(), person: id };
+                        self.record_created_person(seq, move_face)?;
+                        // Leave the idempotent assignment queued for a later round.
+                        continue;
                     }
                     Err(e) => Err(e),
                 },
                 _ => Ok(()),
             };
-            if r.is_ok() && op.about_people() && !matches!(op, Op::FaceNewPerson { .. }) {
+            if op.uncertain() {
+                if r.as_ref().is_err_and(uncertain_create) {
+                    return Err(uncertain_write());
+                }
+                if r.is_ok() && op.about_people() {
+                    self.person_done(&op);
+                    if self.data.is_some() {
+                        self.save_mirror().map_err(api::Error::Local)?;
+                    }
+                    self.done(&[seq], None, true)?;
+                    albums_made += 1;
+                    continue;
+                }
+            } else if r.is_ok() && op.about_people() {
                 self.person_done(&op);
             }
             finish(&[seq], r, &label)?;
         }
-        Ok(sent)
+        Ok(sent + albums_made)
     }
 
     /// Write a picture's recipe to its metadata, and its turns and crop as Immich's own edits
@@ -768,43 +875,106 @@ impl Engine {
         }
         m.metadata.entry(asset.to_string()).or_default().insert(edits::KEY.into(), value);
         drop(m);
-        let _ = self.save_mirror();
         Ok(())
     }
 
-    /// Remove sent (or dropped) ops from the queue and save it.
-    fn done(&self, seqs: &[u64]) {
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        q.ops.retain(|(s, _)| !seqs.contains(s));
-        self.save_queue(&q);
-        let waiting = q.ops.len();
-        drop(q);
-        self.set_status(|s| s.waiting = waiting);
+    /// Record the sequences before the request. If another save superseded an operation
+    /// since the send round was planned, skip this batch and replan on the next round.
+    fn begin_request(&self, seqs: &[u64]) -> Result<bool, api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut uncertain = false;
+        for seq in seqs {
+            let Ok(index) = writes.queue.ops.binary_search_by_key(seq, |(s, _)| *s) else {
+                return Ok(false);
+            };
+            let Some((_, op)) = writes.queue.ops.get(index) else { return Ok(false) };
+            uncertain |= op.uncertain();
+        }
+        if uncertain {
+            let mut next = writes.clone();
+            next.in_flight = seqs.to_vec();
+            self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+        }
+        Ok(true)
     }
 
-    fn current(&self, seq: u64) -> Option<Op> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.iter().find(|(s, _)| *s == seq).map(|(_, o)| o.clone())
+    /// The caller can safely retry an idempotent request or one the server did not accept.
+    fn allow_retry(&self) -> Result<(), api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if writes.in_flight.is_empty() {
+            return Ok(());
+        }
+        let mut next = writes.clone();
+        next.in_flight.clear();
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)
     }
 
-    /// The server made an album: its id replaces the temporary one everywhere.
-    fn album_made(&self, temp: &str, id: &str, name: &str, assets: &[String]) {
-        {
-            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            for (_, op) in q.ops.iter_mut() {
+    /// Commit the acknowledgement, including any new album id, in the same checkpoint.
+    fn done(&self, seqs: &[u64], album_id: Option<(&str, &str, &str, &[String])>, acknowledged: bool) -> Result<(), api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        let seqs: HashSet<_> = seqs.iter().copied().collect();
+        next.queue.ops.retain(|(s, _)| !seqs.contains(s));
+        next.in_flight.retain(|seq| !seqs.contains(seq));
+        next.awaiting_readback |= acknowledged && self.data.is_some();
+        if let Some((temp, id, _, _)) = album_id {
+            for (_, op) in &mut next.queue.ops {
                 match op {
                     Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } | Op::AlbumRename { album, .. } | Op::AlbumDelete { album } if album == temp => *album = id.to_string(),
                     _ => {}
                 }
             }
-            self.save_queue(&q);
-        }
-        {
-            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(v) = sent.albums.remove(temp) {
-                sent.albums.insert(id.to_string(), v);
+            if let Some(entry) = next.sent.albums.remove(temp) {
+                next.sent.albums.insert(id.to_string(), entry);
             }
-            self.save_sent(&sent);
         }
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+        if let Some((_, id, name, assets)) = album_id {
+            self.remember_album(id, name, assets);
+        }
+        Ok(())
+    }
+
+    fn record_created_person(&self, seq: u64, assignment: Op) -> Result<(), api::Error> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        let index = next.queue.ops.binary_search_by_key(&seq, |(seq, _)| *seq)
+            .map_err(|_| uncertain_write())?;
+        let Some((_, op)) = next.queue.ops.get_mut(index) else { return Err(uncertain_write()) };
+        *op = assignment;
+        next.in_flight.retain(|id| *id != seq);
+        self.commit_writes(&mut writes, next).map_err(api::Error::Local)
+    }
+
+    pub fn resolve_interrupted(&self, retry: bool) -> Result<(), String> {
+        self.with_sender(|| {
+            let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = writes.clone();
+            if next.in_flight.is_empty() {
+                return Ok(());
+            }
+            if !retry {
+                let albums: HashSet<_> = next.queue.ops.iter()
+                    .filter(|(seq, _)| next.in_flight.contains(seq))
+                    .filter_map(|(_, op)| op.album().map(str::to_string)).collect();
+                next.queue.ops.retain(|(seq, op)| {
+                    !next.in_flight.contains(seq) && !op.album().is_some_and(|id| albums.contains(id))
+                });
+            }
+            next.in_flight.clear();
+            self.commit_writes(&mut writes, next)?;
+            self.set_status(|status| status.write_error = None);
+            self.poke();
+            self.send_soon();
+            Ok(())
+        })
+    }
+
+    fn current(&self, seq: u64) -> Option<Op> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.iter().find(|(s, _)| *s == seq).map(|(_, o)| o.clone())
+    }
+
+    fn remember_album(&self, id: &str, name: &str, assets: &[String]) {
         let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
         m.albums.insert(id.to_string(), api::sync::Album { id: id.to_string(), name: name.to_string(), ..Default::default() });
         for a in assets {
@@ -885,6 +1055,40 @@ impl Engine {
 /// How long a picture just written to is left alone (see `send_queue`).
 const REST: Duration = Duration::from_secs(5);
 
+/// A malformed response can also follow a successful POST.
+fn uncertain_create(e: &api::Error) -> bool {
+    match e {
+        api::Error::Network(_) | api::Error::Invalid(_) => true,
+        api::Error::Http { status, .. } => *status >= 500 || *status == 408,
+        _ => false,
+    }
+}
+
+pub(super) fn uncertain_write() -> api::Error {
+    api::Error::Local(crate::msg!("immich-write-uncertain", "Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.").into())
+}
+
+fn may_send(mirror: &Mirror, op: &Op) -> bool {
+    let own = |id: &str| mirror.assets.get(id).map_or(!mirror.complete, |asset| mirror.mine(asset));
+    if let Some(asset) = op.asset() {
+        return own(asset);
+    }
+    match op {
+        Op::FaceMove { face, .. } | Op::FaceNewPerson { face, .. } => {
+            mirror.faces.get(face).is_none_or(|face| own(&face.asset_id))
+        }
+        Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } => {
+            album.starts_with("new-") || ((!mirror.complete || mirror.albums.contains_key(album))
+                && matches!(mirror.album_role(album), "owner" | "editor"))
+        }
+        Op::AlbumRename { album, .. } | Op::AlbumDelete { album } => {
+            album.starts_with("new-") || ((!mirror.complete || mirror.albums.contains_key(album))
+                && mirror.album_role(album) == "owner")
+        }
+        _ => true,
+    }
+}
+
 /// A failure after which the change stays in the queue for the next try.
 fn keeps(e: &api::Error) -> bool {
     match e {
@@ -905,6 +1109,252 @@ fn sorted_keys(keys: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn account() -> Account {
+        Account { address: "https://photos.example.com".into(), ..Default::default() }
+    }
+
+    fn mock_requests(replies: Vec<(&'static str, serde_json::Value, &'static str)>) -> (Account, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let thread = std::thread::spawn(move || {
+            for (request, expected_body, response) in replies {
+                let mut socket = (0..250).find_map(|_| match listener.accept() {
+                    Ok((socket, _)) => Some(socket),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        None
+                    }
+                    Err(e) => panic!("test server accept: {e}"),
+                }).expect("expected the next request");
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                assert!(header.starts_with(request), "{header}");
+                let mut length = 0;
+                loop {
+                    header.clear();
+                    if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected_body);
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            }
+        });
+        (Account { address, ..Account::default() }, thread)
+    }
+
+    fn queue_album(engine: &Engine) -> u64 {
+        let mut writes = engine.writes.lock().unwrap();
+        let mut next = writes.clone();
+        let temp = next.queue.temp_album();
+        next.sent.albums.insert(temp.clone(), ("Test".into(), vec![]));
+        next.queue.push(Op::AlbumCreate { album: temp.clone(), name: "Test".into(), assets: vec![] });
+        let seq = next.queue.next;
+        next.queue.push(Op::AlbumRename { album: temp, name: "New name".into() });
+        engine.commit_writes(&mut writes, next).unwrap();
+        seq
+    }
+
+    #[test]
+    fn legacy_checkpoint_replays_uncertain_field_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut queue = Queue::default();
+        queue.push(Op::Rating { asset: "photo".into(), rating: Some(5) });
+        std::fs::write(path.join("writes.json"), serde_json::to_vec(&serde_json::json!({
+            "queue": queue,
+            "sent": {"generation": 2, "future_field": true},
+            "in_flight": [1],
+            "future_format_field": {"enabled": true}
+        })).unwrap()).unwrap();
+
+        let engine = Engine::open_in(account(), Some(path.into()), None).unwrap();
+        assert_eq!(engine.given(), 2);
+        assert_eq!(engine.waiting(), 1);
+        assert!(!engine.status().interrupted_write);
+        let before = std::fs::read(path.join("writes.json")).unwrap();
+        assert!(engine.begin_request(&[1]).unwrap());
+        assert_eq!(std::fs::read(path.join("writes.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn legacy_separate_files_are_read_without_new_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut queue = Queue::default();
+        queue.push(Op::PersonHide { person: "person".into(), hidden: true });
+        std::fs::write(path.join("queue.json"), serde_json::to_vec(&queue).unwrap()).unwrap();
+        std::fs::write(path.join("sent.json"), br#"{"generation":7,"future_field":1}"#).unwrap();
+        std::fs::write(path.join("library.json"), br#"{"server_generation":7}"#).unwrap();
+        let engine = Engine::open_in(account(), Some(path.into()), None).unwrap();
+        assert_eq!(engine.given(), 7);
+        assert_eq!(engine.load_notes().unwrap().server_generation, 7);
+        assert_eq!(engine.waiting(), 1);
+    }
+
+    #[test]
+    fn assigned_person_id_survives_restart_before_face_move() {
+        const PERSON: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        const FACE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let (account, server) = mock_requests(vec![
+            ("POST /api/people ", serde_json::json!({"name":"Alex"}), r#"{"id":"aaaaaaaa-0000-4000-8000-000000000001"}"#),
+            ("PUT /api/faces/aaaaaaaa-0000-4000-8000-000000000001 ", serde_json::json!({"id":FACE}), "{}"),
+        ]);
+        let engine = Engine::open_in(account.clone(), Some(data.clone()), None).unwrap();
+        {
+            let mut writes = engine.writes.lock().unwrap();
+            let mut next = writes.clone();
+            next.queue.push(Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() });
+            engine.commit_writes(&mut writes, next).unwrap();
+        }
+        assert_eq!(engine.send_queue(&|message| panic!("{message}")).unwrap(), 0);
+        let assignment = Op::FaceMove { face: FACE.into(), person: PERSON.into() };
+        drop(engine);
+        let reopened = Engine::open_in(account, Some(data), None).unwrap();
+        assert_eq!(reopened.current(1), Some(assignment));
+        assert!(!reopened.status().interrupted_write);
+        assert_eq!(reopened.send_queue(&|message| panic!("{message}")).unwrap(), 1);
+        assert_eq!(reopened.waiting(), 0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn discard_drops_only_the_interrupted_album_and_its_dependants() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let engine = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&engine);
+        {
+            let mut writes = engine.writes.lock().unwrap();
+            let mut next = writes.clone();
+            next.queue.push(Op::AlbumRename { album: "different-id".into(), name: "Test".into() });
+            engine.commit_writes(&mut writes, next).unwrap();
+        }
+        assert!(engine.begin_request(&[seq]).unwrap());
+        engine.resolve_interrupted(false).unwrap();
+        drop(engine);
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(reopened.waiting(), 1);
+        assert_eq!(reopened.current(seq + 2), Some(Op::AlbumRename { album: "different-id".into(), name: "Test".into() }));
+        assert!(!reopened.status().interrupted_write);
+    }
+
+    #[test]
+    fn queued_permissions_are_checked_again() {
+        let mut mirror = Mirror::default();
+        mirror.me = "me".into();
+        mirror.complete = true;
+        mirror.assets.insert("photo".into(), Asset { id: "photo".into(), owner_id: "partner".into(), ..Asset::default() });
+        mirror.albums.insert("shared".into(), api::sync::Album::default());
+        mirror.album_users.insert("shared".into(), [("me".into(), "viewer".into()), ("partner".into(), "owner".into())].into());
+        let rating = Op::Rating { asset: "photo".into(), rating: Some(5) };
+        let add = Op::AlbumAdd { album: "shared".into(), assets: vec!["photo".into()] };
+        assert!(!may_send(&mirror, &rating));
+        assert!(!may_send(&mirror, &add));
+        mirror.album_users.get_mut("shared").unwrap().insert("me".into(), "editor".into());
+        assert!(may_send(&mirror, &add));
+    }
+
+    #[test]
+    fn acknowledged_album_and_new_id_are_committed_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true).unwrap();
+        drop(e);
+
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        let writes = reopened.writes.lock().unwrap();
+        assert!(writes.in_flight.is_empty());
+        assert_eq!(writes.queue.ops, vec![(seq + 1, Op::AlbumRename { album: "server-id".into(), name: "New name".into() })]);
+        assert!(writes.sent.albums.contains_key("server-id"));
+        assert!(!writes.sent.albums.contains_key("new-1"));
+    }
+
+    #[test]
+    fn unable_to_save_acknowledgement_keeps_request_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("account");
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        let checkpoint = std::fs::read(data.join("writes.json")).unwrap();
+        let blocked = data.join("writes.json");
+        let backup = dir.path().join("saved");
+        std::fs::rename(&blocked, &backup).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(matches!(e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true), Err(api::Error::Local(_))));
+        assert_eq!(e.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+
+        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::rename(backup, &blocked).unwrap();
+        drop(e);
+        assert_eq!(std::fs::read(data.join("writes.json")).unwrap(), checkpoint);
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(reopened.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+    }
+
+    #[test]
+    fn reopening_a_retired_writer_does_not_wait_for_old_engine_clones() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        {
+            let _sending = e.sending.lock().unwrap();
+            assert!(e.retire_after(|| -> Result<(), String> { panic!("busy writer must reject before the switch") }).is_err());
+        }
+        assert!(e.retire_after(|| Err::<(), _>("library switch failed".into())).is_err());
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        e.retire_after(|| Ok(())).unwrap();
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert!(e.save_mirror().is_err(), "retired engine cannot write with a replacement open");
+        assert!(reopened.save_mirror().is_ok());
+    }
+
+    #[test]
+    fn interrupted_request_does_not_replay_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "immich::write::tests::interruption_child", "--ignored"])
+            .env("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR", &data)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(23), "{child:?}");
+        let e = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(e.waiting(), 2);
+        assert!(e.status().write_error.is_some());
+        assert_eq!(e.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+        e.resolve_interrupted(true).unwrap();
+        assert_eq!(e.waiting(), 2);
+        assert!(!e.status().interrupted_write);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture for interrupted_request_does_not_replay_after_restart"]
+    fn interruption_child() {
+        let dir = PathBuf::from(std::env::var_os("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR").unwrap());
+        let e = Engine::open_in(account(), Some(dir), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        std::process::exit(23);
+    }
+
     #[test]
     fn tag_paths() {
         let parents: BTreeMap<String, String> = [("Paris".to_string(), "France".to_string()), ("France".to_string(), "Places".to_string()), ("A".to_string(), "B".to_string()), ("B".to_string(), "A".to_string())].into();
@@ -912,6 +1362,51 @@ mod tests {
         assert_eq!(path_of("paris", &parents), "Places/France/paris", "found ignoring case");
         assert_eq!(path_of("Sea", &parents), "Sea");
         assert_eq!(path_of("A", &parents), "B/A", "a loop stops");
+    }
+
+    #[test]
+    #[ignore = "synthetic filesystem benchmark"]
+    fn benchmark_checkpoint_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        for count in [10_000, 50_000, 100_000, 200_000] {
+            let data = dir.path().join(count.to_string());
+            let engine = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+            let mut snapshot = WriteState::default();
+            let mut notes = LibraryPart::default();
+            for index in 0..count {
+                let id = format!("{index:08x}-0000-4000-8000-000000000001");
+                let key = format!("immich://photos.example.com/{id}/IMG_{index}.jpg");
+                let caption = format!("Test caption for picture {index}");
+                snapshot.sent.notes.insert(key.clone(), ServerNote {
+                    rating: 3, caption: caption.clone(), tags: vec!["Studio".into()],
+                    ..ServerNote::default()
+                });
+                notes.meta.insert(key, Meta { rating: 3, caption, tags: vec!["Studio".into()], ..Meta::default() });
+                if index < 1_000 {
+                    snapshot.queue.push(Op::Edits {
+                        asset: id,
+                        ops: vec![crate::imaging::EditOp::Rotate(1)],
+                    });
+                }
+            }
+            snapshot.notes = Some(notes);
+            let seqs: Vec<_> = snapshot.queue.ops.iter().map(|(seq, _)| *seq).collect();
+            let time = Instant::now();
+            let bytes_initial = serde_json::to_vec(&snapshot).unwrap().len();
+            let serialize = time.elapsed();
+            let time = Instant::now();
+            {
+                let mut writes = engine.writes.lock().unwrap();
+                engine.commit_writes(&mut writes, snapshot).unwrap();
+            }
+            for seq in &seqs {
+                assert!(engine.begin_request(&[*seq]).unwrap());
+            }
+            engine.done(&seqs, None, true).unwrap();
+            let bytes_final = std::fs::metadata(data.join("writes.json")).unwrap().len();
+            println!("{count} assets, 1000 edits: initial checkpoint {bytes_initial} B; initial serialization {serialize:?}; initial and batch commit {} B in {:?}",
+                bytes_initial as u64 + bytes_final, time.elapsed());
+        }
     }
 
     #[test]

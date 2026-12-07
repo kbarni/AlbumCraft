@@ -2274,3 +2274,14 @@ settings-faces-excluded = Excluídos da detecção de rostos
 settings-faces-excluded-none = Nada está excluído. Clique com o botão direito em fotos ou em uma pasta para excluí-las (pinturas, capturas de tela de jogos).
 settings-faces-excluded-remove-hint = Procurar rostos aqui de novo
 movie-encode-failed = Não foi possível fazer o filme: { $error }
+
+immich-write-state-error = Could not read or save Immich sync state: { $error }
+immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-writes-paused = Immich changes paused
+immich-write-busy = Immich is still syncing. Try again when it finishes.
+
+immich-write-recover = Recover interrupted change
+immich-write-recover-help = Check Immich first. Retrying may create a duplicate. Discarding drops the pending change without undoing anything Immich already received.
+immich-write-retry = Retry interrupted change
+immich-write-discard = Discard pending change
+immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.

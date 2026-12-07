@@ -85,6 +85,12 @@ pub trait Host {
     fn show_server(&mut self, _shown: bool) -> Result<bool, String> {
         Err("showing the Immich server needs the window open".into())
     }
+
+    /// Resolve a possibly applied write for the active Immich account.
+    fn recover_immich_write(&mut self, _retry: bool) -> Result<(), String> {
+        Err("Immich recovery needs the window open with an active account".into())
+    }
+
 }
 
 /// The position to use for a picture: the place set by the user, else the file's GPS.
@@ -516,6 +522,13 @@ Call `rescan` afterwards to see the new pictures in the library.",
             name: "show_server",
             description: "Show the pictures of the Immich server signed in to beside this computer's folders (`shown: true`), or leave them out of the window (`shown: false`; their notes stay saved and nothing is changed on the server). No restart; this computer's folders are not scanned again. Answers whether the server is shown now.",
             schema: || json!({ "type": "object", "properties": { "shown": { "type": "boolean" } }, "required": ["shown"] }),
+        },
+        Spec {
+            name: "recover_immich_write",
+            description: "Resolve an interrupted Immich operation after the user checks the server. Retry may duplicate a creation. Discard drops the pending operation without undoing server changes. Ask the user first.",
+            schema: || json!({ "type": "object", "properties": {
+                "action": { "enum": ["retry", "discard"] }, "confirm": { "type": "boolean" }
+            }, "required": ["action", "confirm"] }),
         },
         Spec {
             name: "send_to_server",
@@ -1820,6 +1833,18 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let shown = args.get("shown").and_then(Value::as_bool).ok_or("`shown` must be true or false")?;
             let now_shown = host.show_server(shown)?;
             now(json!({ "shown": now_shown }))
+        }
+        "recover_immich_write" => {
+            if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+                return Err("confirm the Immich recovery decision first".into());
+            }
+            let retry = match args.get("action").and_then(Value::as_str) {
+                Some("retry") => true,
+                Some("discard") => false,
+                _ => return Err("action must be retry or discard".into()),
+            };
+            host.recover_immich_write(retry)?;
+            now(json!({ "resolved": true }))
         }
         "publish_edited" => {
             let chosen = ids(host, args)?;

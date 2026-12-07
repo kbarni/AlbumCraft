@@ -111,15 +111,19 @@ fn overlay(people: &mut People, faces: &mut Faces, op: &Op) {
 }
 
 impl Engine {
+    fn pending_people(&self) -> Vec<Op> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner).queue.ops.iter()
+            .filter(|(_, op)| op.about_people()).map(|(_, op)| op.clone()).collect()
+    }
+
     /// The mirror's people and faces with the changes waiting to be sent applied (copied only
     /// when there are some).
-    fn people_now<'m>(&self, m: &'m Mirror) -> (Cow<'m, People>, Cow<'m, Faces>) {
-        let ops: Vec<Op> = self.queue.lock().unwrap_or_else(PoisonError::into_inner).ops.iter().filter(|(_, o)| o.about_people()).map(|(_, o)| o.clone()).collect();
+    fn people_now<'m>(m: &'m Mirror, ops: &[Op]) -> (Cow<'m, People>, Cow<'m, Faces>) {
         if ops.is_empty() {
             return (Cow::Borrowed(&m.people), Cow::Borrowed(&m.faces));
         }
         let (mut people, mut faces) = (m.people.clone(), m.faces.clone());
-        for op in &ops {
+        for op in ops {
             overlay(&mut people, &mut faces, op);
         }
         (Cow::Owned(people), Cow::Owned(faces))
@@ -138,8 +142,9 @@ impl Engine {
     /// out); changes waiting to be sent applied.
     pub fn picture_faces(&self, key: &str) -> Vec<PictureFace> {
         let Some(asset) = self.asset_of(key).map(str::to_string) else { return vec![] };
+        let ops = self.pending_people();
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-        let (people, faces) = self.people_now(&m);
+        let (people, faces) = Self::people_now(&m, &ops);
         let mut list: Vec<&api::sync::Face> = faces.values().filter(|f| f.asset_id == asset && f.deleted_at.is_none() && f.is_visible).collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         list.iter()
@@ -170,8 +175,9 @@ impl Engine {
         }
         api::client::check_id(face).map_err(|e| e.to_string())?;
         let (op, now, removed) = {
+            let ops = self.pending_people();
             let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-            let (people, faces) = self.people_now(&m);
+            let (people, faces) = Self::people_now(&m, &ops);
             let f = faces.get(face).ok_or("the face is not on the server any more")?;
             let current = f.person_id.as_deref().and_then(|p| people.get(p));
             let same = people.values().filter(|p| !p.name.trim().is_empty()).find(|p| crate::tags::key(p.name.trim()) == crate::tags::key(name));
@@ -195,9 +201,10 @@ impl Engine {
             _ => vec![key.to_string()],
         };
         {
-            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = writes.clone();
             for k in &renamed_person {
-                if let Some(s) = sent.notes.get_mut(k) {
+                if let Some(s) = next.sent.notes.get_mut(k) {
                     if let Some(r) = &removed {
                         s.people.retain(|p| p != r);
                     }
@@ -207,14 +214,9 @@ impl Engine {
                     }
                 }
             }
-            self.save_sent(&sent);
+            next.queue.push(op);
+            self.commit_writes(&mut writes, next)?;
         }
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        q.push(op);
-        self.save_queue(&q);
-        let waiting = q.ops.len();
-        drop(q);
-        self.set_status(|s| s.waiting = waiting);
         self.send_soon();
         Ok(FaceNamed { removed, name: now })
     }
@@ -229,8 +231,9 @@ impl Engine {
     /// then the others with the most faces first; hidden ones only when `hidden`. Changes
     /// waiting to be sent are already applied.
     pub fn people(&self, hidden: bool) -> Vec<ServerPerson> {
+        let ops = self.pending_people();
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-        let (people, faces) = self.people_now(&m);
+        let (people, faces) = Self::people_now(&m, &ops);
         // each picture's faces in the order of their ids: their places
         let by_asset = Self::faces_by_asset(&faces);
         let mut found: BTreeMap<&str, ServerPerson> = BTreeMap::new();
@@ -280,8 +283,9 @@ impl Engine {
         }
         api::client::check_id(person).map_err(|e| e.to_string())?;
         let same = {
+            let ops = self.pending_people();
             let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-            let (people, _) = self.people_now(&m);
+            let (people, _) = Self::people_now(&m, &ops);
             people.values().filter(|p| p.id != person && !p.name.trim().is_empty()).find(|p| crate::tags::key(p.name.trim()) == crate::tags::key(name)).cloned()
         };
         let (op, named, name) = match same {
@@ -289,23 +293,19 @@ impl Engine {
             None => (Op::PersonName { person: person.to_string(), name: name.to_string() }, Named::Named, name.to_string()),
         };
         {
-            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = writes.clone();
             for k in pictures {
-                if let Some(s) = sent.notes.get_mut(k)
+                if let Some(s) = next.sent.notes.get_mut(k)
                     && !s.people.contains(&name)
                 {
                     s.people.push(name.clone());
                     s.people.sort();
                 }
             }
-            self.save_sent(&sent);
+            next.queue.push(op);
+            self.commit_writes(&mut writes, next)?;
         }
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        q.push(op);
-        self.save_queue(&q);
-        let waiting = q.ops.len();
-        drop(q);
-        self.set_status(|s| s.waiting = waiting);
         self.send_soon();
         Ok(named)
     }
@@ -313,12 +313,10 @@ impl Engine {
     /// Hide a person nobody named (a stranger), or show them again.
     pub fn hide_person(&self, person: &str, hidden: bool) -> Result<(), String> {
         api::client::check_id(person).map_err(|e| e.to_string())?;
-        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        q.push(Op::PersonHide { person: person.to_string(), hidden });
-        self.save_queue(&q);
-        let waiting = q.ops.len();
-        drop(q);
-        self.set_status(|s| s.waiting = waiting);
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = writes.clone();
+        next.queue.push(Op::PersonHide { person: person.to_string(), hidden });
+        self.commit_writes(&mut writes, next)?;
         self.send_soon();
         Ok(())
     }
@@ -328,8 +326,6 @@ impl Engine {
         let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
         let Mirror { people, faces, .. } = &mut *m;
         overlay(people, faces, op);
-        drop(m);
-        let _ = self.save_mirror();
     }
 
     /// The text Immich read in each shown picture, by key (for the search box).
