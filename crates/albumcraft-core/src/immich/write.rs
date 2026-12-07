@@ -478,9 +478,13 @@ impl Engine {
             part.meta.retain(|_, meta| !meta.is_empty());
             next.notes = Some(part);
         }
-        if queued > 0 || q.ops.len() != before || next.notes != writes.notes {
+        let resume_albums = std::mem::take(&mut next.save_recovered_album_edits);
+        if queued > 0 || q.ops.len() != before || next.notes != writes.notes || resume_albums {
             drop(m);
             self.commit_writes(&mut writes, next)?;
+        }
+        if resume_albums {
+            self.poke();
         }
         Ok(queued)
     }

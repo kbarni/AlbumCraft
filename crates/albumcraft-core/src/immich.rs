@@ -381,6 +381,9 @@ struct WriteState {
     /// The ID-keyed album checkpoint was already restored before opening the window.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     recovered_albums: bool,
+    /// Save album edits against their recovered baseline before applying newer server albums.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    save_recovered_album_edits: bool,
     /// The separate legacy files may describe different saves even at the same generation.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     legacy_queue: bool,
@@ -768,6 +771,18 @@ impl Engine {
         let pending = write::Pending::of(&writes.queue, &m);
         drop(m);
         let mut next = writes.clone();
+        if next.sent.unsynced && next.recovered_albums && let Some(store) = store {
+            let mut local: Vec<_> = store.albums.iter().filter(|album| album.server).map(|album| {
+                let mut keys = album.keys.clone();
+                keys.sort_unstable();
+                keys.dedup();
+                (album.name.clone(), keys)
+            }).collect();
+            let mut baseline: Vec<_> = next.sent.albums.values().cloned().collect();
+            local.sort_unstable();
+            baseline.sort_unstable();
+            next.save_recovered_album_edits = local != baseline;
+        }
         let sent = &mut next.sent;
         for (key, n) in notes.iter_mut() {
             if let Some(id) = self.asset_of(key) {
@@ -783,6 +798,9 @@ impl Engine {
                     albums.remove(id);
                 }
             }
+        }
+        if next.save_recovered_album_edits {
+            albums.clone_from(&sent.albums);
         }
         let mut ch = Changes {
             replace_server_albums: sent.unsynced && !next.recovered_albums,
@@ -1831,6 +1849,27 @@ mod tests {
         assert_eq!(store.albums.len(), 2);
         engine.queue_from(store.server_part()).unwrap();
         assert!(matches!(ops(&engine).as_slice(), [Op::AlbumCreate { name, .. }] if name == "New client album"));
+    }
+
+    #[test]
+    fn older_generation_queues_local_album_edits_before_applying_remote_changes() {
+        let engine = filled();
+        engine.take_changes(None).unwrap();
+        let mut part = LibraryPart::default();
+        engine.check_given(&mut part).unwrap();
+        engine.mirror.write().unwrap().album_assets.insert(("al".into(), ID2.into()));
+
+        let local_id = "3c27e4ea-29d7-451e-b777-3191930cda3b";
+        let local_key = format!("immich://photos.example.com/{local_id}/new.jpg");
+        let mut store = Store::default();
+        store.put_server(crate::library::ServerPart::of(part));
+        store.albums[0].keys.push(local_key.clone());
+        let changes = engine.take_changes(Some(&store)).unwrap();
+        changes.apply_to(&mut store.meta, &mut store.albums, &mut store.tag_parents);
+        assert!(store.albums[0].keys.contains(&local_key));
+        assert!(engine.take_changes(Some(&store)).unwrap().albums.is_empty());
+        engine.queue_from(store.server_part()).unwrap();
+        assert_eq!(ops(&engine), vec![Op::AlbumAdd { album: "al".into(), assets: vec![local_id.into()] }]);
     }
 
     #[test]
