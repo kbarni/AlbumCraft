@@ -2281,7 +2281,10 @@ immich-writes-paused = Immich changes paused
 immich-write-busy = Immich is still syncing. Try again when it finishes.
 
 immich-write-recover = Recover interrupted change
-immich-write-recover-help = Check Immich first. Retrying may create a duplicate. Discarding drops the pending change without undoing anything Immich already received.
+immich-write-recover-help = Controlla prima in Immich. Riprovare può creare un duplicato. Scartare elimina la modifica in sospeso e le modifiche che ne dipendono. Le modifiche già ricevute da Immich non vengono annullate.
+immich-recover-album = Crea l’album «{ $name }»
+immich-recover-person = Crea la persona «{ $name }»
+immich-recover-merge = Unisci la persona { $from } a { $into }
 immich-write-retry = Retry interrupted change
 immich-write-discard = Discard pending change
 immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
