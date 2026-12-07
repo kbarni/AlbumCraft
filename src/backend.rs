@@ -945,17 +945,18 @@ mod tests {
     #[test]
     #[ignore = "real directory polling"]
     fn hot_folder_reports_a_deletion_without_a_new_picture() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("old.jpg");
-        let retained = dir.path().join("retained.jpg");
+        let dir = std::env::temp_dir().join(format!("albumcraft-hot-removal-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let original = dir.join("old.jpg");
+        let retained = dir.join("retained.jpg");
         std::fs::write(&original, b"old").unwrap();
         std::fs::write(&retained, b"retained").unwrap();
         let (lib, rx) = local();
-        lib.watch_folder(Some(dir.path().to_string_lossy().into_owned()), vec![]);
+        lib.watch_folder(Some(dir.to_string_lossy().into_owned()), vec![]);
         // Confirm that the watcher has seeded its initial file list before deleting.
         // The extra file will have been observed on two polls when this event arrives.
         std::thread::sleep(Duration::from_millis(1700));
-        let trigger = dir.path().join("trigger.jpg");
+        let trigger = dir.join("trigger.jpg");
         std::fs::write(&trigger, b"trigger").unwrap();
         assert!(matches!(next(&rx), Done::HotFolder { new, .. } if new.iter().any(|key| key.ends_with("trigger.jpg"))));
         std::fs::remove_file(original).unwrap();
@@ -967,6 +968,7 @@ mod tests {
             other => panic!("expected a deletion refresh, got {}", if other.is_err() { "none" } else { "another event" }),
         }
         lib.watch_folder(None, vec![]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
