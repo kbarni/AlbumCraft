@@ -294,7 +294,7 @@ impl Engine {
     /// many changes were queued.
     pub fn queue_from(&self, mut part: LibraryPart) -> Result<usize, String> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        if writes.sent.unsynced {
+        if writes.sent.unsynced || writes.legacy_queue {
             if self.data.is_some() {
                 let mut next = writes.clone();
                 part.server_generation = next.notes.as_ref().map_or(0, |notes| notes.server_generation);
@@ -893,7 +893,12 @@ impl Engine {
         if uncertain {
             let mut next = writes.clone();
             next.in_flight = seqs.to_vec();
+            let needs_review = next.legacy_review.iter().any(|seq| seqs.contains(seq));
+            next.legacy_review.retain(|seq| !seqs.contains(seq));
             self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+            if needs_review {
+                return Err(uncertain_write());
+            }
         }
         Ok(true)
     }
@@ -916,6 +921,7 @@ impl Engine {
         let seqs: HashSet<_> = seqs.iter().copied().collect();
         next.queue.ops.retain(|(s, _)| !seqs.contains(s));
         next.in_flight.retain(|seq| !seqs.contains(seq));
+        next.legacy_review.retain(|seq| !seqs.contains(seq));
         next.awaiting_readback |= acknowledged && self.data.is_some();
         if let Some((temp, id, _, _)) = album_id {
             for (_, op) in &mut next.queue.ops {
@@ -960,6 +966,7 @@ impl Engine {
                 next.queue.ops.retain(|(seq, op)| {
                     !next.in_flight.contains(seq) && !op.album().is_some_and(|id| albums.contains(id))
                 });
+                next.legacy_review.retain(|seq| next.queue.ops.binary_search_by_key(seq, |(seq, _)| *seq).is_ok());
             }
             next.in_flight.clear();
             self.commit_writes(&mut writes, next)?;
@@ -1075,7 +1082,7 @@ fn may_send(mirror: &Mirror, op: &Op) -> bool {
     }
     match op {
         Op::FaceMove { face, .. } | Op::FaceNewPerson { face, .. } => {
-            mirror.faces.get(face).is_none_or(|face| own(&face.asset_id))
+            mirror.faces.get(face).map_or(!mirror.complete, |face| own(&face.asset_id))
         }
         Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } => {
             album.starts_with("new-") || ((!mirror.complete || mirror.albums.contains_key(album))
@@ -1203,6 +1210,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_creation_requires_a_decision_before_transmission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut queue = Queue::default();
+        queue.push(Op::AlbumCreate { album: "new-1".into(), name: "Archive".into(), assets: vec![] });
+        std::fs::write(path.join("queue.json"), serde_json::to_vec(&queue).unwrap()).unwrap();
+        std::fs::write(path.join("sent.json"), b"{}").unwrap();
+        let engine = Engine::open_in(account(), Some(path.into()), None).unwrap();
+        assert_eq!(engine.begin_request(&[1]), Err(uncertain_write()));
+        assert!(engine.status().interrupted_write);
+        drop(engine);
+
+        let reopened = Engine::open_in(account(), Some(path.into()), None).unwrap();
+        assert!(reopened.status().interrupted_write);
+        reopened.resolve_interrupted(true).unwrap();
+        assert!(reopened.begin_request(&[1]).unwrap());
+    }
+
+    #[test]
     fn assigned_person_id_survives_restart_before_face_move() {
         const PERSON: &str = "aaaaaaaa-0000-4000-8000-000000000001";
         const FACE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -1261,8 +1287,10 @@ mod tests {
         mirror.album_users.insert("shared".into(), [("me".into(), "viewer".into()), ("partner".into(), "owner".into())].into());
         let rating = Op::Rating { asset: "photo".into(), rating: Some(5) };
         let add = Op::AlbumAdd { album: "shared".into(), assets: vec!["photo".into()] };
+        let name_face = Op::FaceNewPerson { face: "deleted-face".into(), name: "Alex".into() };
         assert!(!may_send(&mirror, &rating));
         assert!(!may_send(&mirror, &add));
+        assert!(!may_send(&mirror, &name_face));
         mirror.album_users.get_mut("shared").unwrap().insert("me".into(), "editor".into());
         assert!(may_send(&mirror, &add));
     }

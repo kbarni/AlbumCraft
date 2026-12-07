@@ -155,15 +155,17 @@ impl Engine {
         // then the notes, through the queue (one call per picture, edits after)
         {
             let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            let owner_id = m.me.clone();
             for (i, id) in &sent {
                 let j = &batch[*i];
                 let dims = crate::imaging::oriented_dims(&j.key);
-                m.assets.insert(id.clone(), Asset { id: id.clone(), original_file_name: name(j), kind: "IMAGE".into(), visibility: "timeline".into(), width: dims.map(|d| d.0), height: dims.map(|d| d.1), ..Default::default() });
+                m.assets.insert(id.clone(), Asset { id: id.clone(), owner_id: owner_id.clone(), original_file_name: name(j), kind: "IMAGE".into(), visibility: "timeline".into(), width: dims.map(|d| d.0), height: dims.map(|d| d.1), ..Default::default() });
             }
         }
         {
             let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-            let q = &mut writes.queue;
+            let mut next = writes.clone();
+            let q = &mut next.queue;
             let mut by_album: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (i, id) in &sent {
                 let j = &batch[*i];
@@ -172,16 +174,19 @@ impl Engine {
                     by_album.entry(a.clone()).or_default().push(id.clone());
                 }
             }
-            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
-            for (name, assets) in by_album {
-                match m.albums.values().find(|a| a.name == name) {
-                    Some(a) => q.push(Op::AlbumAdd { album: a.id.clone(), assets }),
-                    None => {
-                        let temp = q.temp_album();
-                        q.push(Op::AlbumCreate { album: temp, name, assets });
+            {
+                let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+                for (name, assets) in by_album {
+                    match m.albums.values().find(|a| a.name == name) {
+                        Some(a) => q.push(Op::AlbumAdd { album: a.id.clone(), assets }),
+                        None => {
+                            let temp = q.temp_album();
+                            q.push(Op::AlbumCreate { album: temp, name, assets });
+                        }
                     }
                 }
             }
+            self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
         }
         let refused = Mutex::new(vec![]);
         let t0 = Instant::now();

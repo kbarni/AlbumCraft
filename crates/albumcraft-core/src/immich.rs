@@ -381,6 +381,12 @@ struct WriteState {
     /// The ID-keyed album checkpoint was already restored before opening the window.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     recovered_albums: bool,
+    /// The separate legacy files may describe different saves even at the same generation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    legacy_queue: bool,
+    /// Legacy creations have no durable request marker. Ask before replaying each one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    legacy_review: Vec<u64>,
 }
 
 impl WriteState {
@@ -474,7 +480,9 @@ impl Engine {
                     if sent.is_none() && !queue.ops.is_empty() {
                         return Err(write_state_error("queue.json has changes but sent.json is missing"));
                     }
-                    WriteState { sent: sent.unwrap_or_default(), queue, ..WriteState::default() }
+                    let legacy_queue = !queue.ops.is_empty();
+                    let legacy_review = queue.ops.iter().filter_map(|(seq, op)| op.uncertain().then_some(*seq)).collect();
+                    WriteState { sent: sent.unwrap_or_default(), queue, legacy_queue, legacy_review, ..WriteState::default() }
                 }
             };
             if !writes.queue.valid() {
@@ -694,7 +702,7 @@ impl Engine {
     /// it never saved would be taken for notes it removed, and removed on the server.
     pub fn check_given(&self, window: &mut LibraryPart) -> Result<(), String> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        if writes.sent.unsynced || writes.sent.generation == window.server_generation {
+        if writes.sent.unsynced || (!writes.legacy_queue && writes.sent.generation == window.server_generation) {
             return Ok(());
         }
         let mut next = writes.clone();
@@ -702,6 +710,7 @@ impl Engine {
             let mirror = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
             write::Pending::of(&next.queue, &mirror)
         };
+        let mut recovered = window.clone();
         for (key, previous) in &mut next.sent.notes {
             let loaded = window.meta.get(key).map(|note| ServerNote {
                 flag: note.flag,
@@ -713,12 +722,19 @@ impl Engine {
                 edits_newer: previous.edits_newer,
             }).unwrap_or_default();
             if let Some(asset) = self.asset_of(key) {
-                *previous = pending.hold(asset, &loaded, Some(previous));
+                if next.legacy_queue {
+                    *previous = loaded;
+                } else {
+                    let held = pending.hold(asset, &loaded, Some(previous));
+                    if let Some(change) = NoteChange::between(Some(&loaded), &held) {
+                        change.apply(recovered.meta.entry(key.clone()).or_default());
+                    }
+                    *previous = held;
+                }
             }
         }
         // Restore the exact ID-keyed album snapshot before anyone can edit it. A later
         // reconciliation of picture notes must not replace newly created albums.
-        let mut recovered = window.clone();
         recovered.albums = next.sent.albums.values().map(|(name, keys)| Album {
             name: name.clone(), keys: keys.clone(), server: true,
         }).collect();
@@ -739,7 +755,7 @@ impl Engine {
     /// record the notes are compared with.
     pub fn take_changes(&self, store: Option<&Store>) -> Result<Changes, String> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        if writes.awaiting_readback {
+        if writes.awaiting_readback || (writes.legacy_queue && !writes.queue.ops.is_empty()) {
             return Ok(Changes::default());
         }
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
@@ -820,6 +836,7 @@ impl Engine {
             sent.generation = sent.generation.checked_add(1).ok_or_else(|| write_state_error("generation exhausted"))?;
             sent.unsynced = false;
             next.recovered_albums = false;
+            next.legacy_queue = false;
         }
         if changed || verified || recover {
             if let Some(store) = store {
@@ -1741,6 +1758,40 @@ mod tests {
         let given = e.given();
         e.check_given(&mut LibraryPart { server_generation: given, ..LibraryPart::default() }).unwrap();
         assert!(e.take_changes(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_queue_can_be_ahead_of_notes_at_the_same_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = filled();
+        let key = format!("immich://photos.example.com/{ID}/IMG_1.jpg");
+        let mut library = LibraryPart { server_generation: 3, ..LibraryPart::default() };
+        library.meta.insert(key.clone(), Meta { caption: "Saved caption".into(), ..Meta::default() });
+        std::fs::write(dir.path().join("library.json"), serde_json::to_vec(&library).unwrap()).unwrap();
+
+        let mut queue = write::Queue::default();
+        queue.push(Op::Caption { asset: ID.into(), text: "New queued caption".into() });
+        let temp = queue.temp_album();
+        queue.push(Op::AlbumCreate { album: temp.clone(), name: "Queued album".into(), assets: vec![] });
+        let mut sent = Sent { generation: 3, ..Sent::default() };
+        sent.notes.insert(key, ServerNote { caption: "New queued caption".into(), ..ServerNote::default() });
+        sent.albums.insert(temp, ("Queued album".into(), vec![]));
+        std::fs::write(dir.path().join("sent.json"), serde_json::to_vec(&sent).unwrap()).unwrap();
+        std::fs::write(dir.path().join("queue.json"), serde_json::to_vec(&queue).unwrap()).unwrap();
+
+        let engine = Engine::open_in(sample.account.clone(), Some(dir.path().into()), None).unwrap();
+        *engine.mirror.write().unwrap() = sample.mirror.read().unwrap().clone();
+        let mut recovered = engine.load_notes().unwrap();
+        engine.check_given(&mut recovered).unwrap();
+        assert!(engine.take_changes(None).unwrap().is_empty());
+        assert_eq!(engine.queue_from(recovered).unwrap(), 0);
+        assert_eq!(ops(&engine), queue.ops.iter().map(|(_, op)| op.clone()).collect::<Vec<_>>());
+        drop(engine);
+
+        let reopened = Engine::open_in(sample.account.clone(), Some(dir.path().into()), None).unwrap();
+        let writes = reopened.writes.lock().unwrap();
+        assert_eq!(writes.queue.ops, queue.ops);
+        assert_eq!(writes.legacy_review, vec![queue.ops[1].0]);
     }
 
     #[test]
