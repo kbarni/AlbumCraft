@@ -46,12 +46,15 @@ pub struct Rule {
     pub lowercase_extension: bool,
     /// Write `.jpeg` as `.jpg` (the file is not converted).
     pub jpeg_to_jpg: bool,
+    /// Name by this camera profile's numbering (`camera_numbers`) instead of find and replace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<u32>,
 }
 
 impl Rule {
     /// The rule changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.find.is_empty() && !self.lowercase_extension && !self.jpeg_to_jpg
+        self.find.is_empty() && self.camera.is_none() && !self.lowercase_extension && !self.jpeg_to_jpg
     }
 }
 
@@ -272,6 +275,12 @@ pub enum Problem {
     Group,
     /// `photo.xmp` also belongs to a file that is not renamed (e.g. `photo.psd`): it stays.
     SharedSidecar,
+    /// Camera numbering: the name doesn't follow the camera's own pattern (`DSC_####`).
+    NoNumber,
+    /// Camera numbering: the picture's EXIF names another camera than the profile's.
+    OtherCamera,
+    /// Camera numbering: no date taken, so its place in the camera's count is not known.
+    NoDate,
 }
 
 impl Problem {
@@ -285,6 +294,9 @@ impl Problem {
             Problem::NotLocal => crate::msg!("rename-problem-not-local", "Not a file on this computer.").into(),
             Problem::Group => crate::msg!("rename-problem-group", "Stays with a file of the same name that can't be renamed.").into(),
             Problem::SharedSidecar => crate::msg!("rename-problem-shared-sidecar", "Stays: it also belongs to a file that is not renamed.").into(),
+            Problem::NoNumber => crate::msg!("rename-problem-no-number", "The name doesn't follow the camera's pattern.").into(),
+            Problem::OtherCamera => crate::msg!("rename-problem-other-camera", "Taken with another camera.").into(),
+            Problem::NoDate => crate::msg!("rename-problem-no-date", "No date taken: its place in the camera's count is not known.").into(),
         }
     }
 
@@ -428,6 +440,21 @@ fn start_status(new: &str) -> Status {
 /// Work out a batch rename: the pictures `keys` (paths), renamed by `rule`, from the listings in
 /// `snap`. Reads and changes nothing.
 pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
+    plan_by(keys, rule, snap, &mut |_, stem| Ok(replace_all(stem, &rule.find, &rule.replace, rule.ignore_case)))
+}
+
+/// A name with its extension written as the rule writes it.
+pub fn with_extension(stem: &str, ext: Option<&str>, rule: &Rule) -> String {
+    match ext {
+        Some(e) => format!("{stem}.{}", new_extension(e, rule)),
+        None => stem.to_string(),
+    }
+}
+
+/// `plan` with the new name of each group (folder, name without extension) given by `new_stem`:
+/// find and replace, or a camera's numbering (`camera_numbers`). A group it refuses stays, with
+/// that reason. The extensions follow `rule`.
+pub fn plan_by(keys: &[String], rule: &Rule, snap: &Snapshot, new_stem: &mut dyn FnMut(&str, &str) -> Result<String, Problem>) -> Plan {
     let mut rows: Vec<Row> = vec![];
     // each folder's listing indexed once: by name, and by name without its extension (ASCII
     // letters folded, for sidecars written in another case)
@@ -473,17 +500,23 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
     for (g, (dir, stem)) in groups.iter().enumerate() {
         let Some(ix) = index.get(dir.as_str()) else { continue };
         let near = |base: &str| ix.by_stem.get(&base.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
-        let new_stem = replace_all(stem, &rule.find, &rule.replace, rule.ignore_case);
+        let renamed = new_stem(dir, stem);
         let same_stem = near(stem);
         let mut members: Vec<&Entry> = same_stem.iter().copied().filter(|e| e.is_file && split_name(&e.name).0 == stem && is_picture(split_name(&e.name).1)).collect();
         members.sort_by(|a, b| a.name.cmp(&b.name));
         let mut new_of: HashMap<&str, String> = HashMap::new();
         for e in &members {
-            let to = new_name(&e.name, rule);
-            new_of.insert(e.name.as_str(), to.clone());
             let from = join(dir, &e.name);
             let role = if chosen.contains(&from) { Role::Picture } else { Role::Companion };
-            rows.push(Row { status: start_status(&to), to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified });
+            let (to, status) = match &renamed {
+                Ok(n) => {
+                    let to = with_extension(n, split_name(&e.name).1, rule);
+                    new_of.insert(e.name.as_str(), to.clone());
+                    (join(dir, &to), start_status(&to))
+                }
+                Err(p) => (from.clone(), Status::Skipped(p.clone())),
+            };
+            rows.push(Row { status, to, from, role, group: g, len: e.len, modified: e.modified });
         }
         // files of the same name that are not pictures: they share `photo.xmp`
         let others = same_stem.iter().any(|e| split_name(&e.name).0 == stem && !is_picture(split_name(&e.name).1) && !is_xmp(split_name(&e.name).1));
@@ -497,7 +530,13 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
             let from = join(dir, &e.name);
             // photo.jpg.xmp: the sidecar of that one file (its name exactly, else in other case)
             let owner = members.iter().find(|m| m.name == base).or_else(|| members.iter().find(|m| m.name.eq_ignore_ascii_case(base)));
-            let (to, status) = if let Some(m) = owner {
+            if owner.is_none() && base != stem {
+                continue;
+            }
+            let (to, status) = if renamed.is_err() {
+                // its pictures stay: so does it
+                (e.name.clone(), Status::Skipped(Problem::Group))
+            } else if let Some(m) = owner {
                 let new = new_of.get(m.name.as_str()).cloned().unwrap_or_else(|| m.name.clone());
                 (format!("{new}.{xmp_ext}"), Status::Rename)
             } else if base == stem {
@@ -505,7 +544,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
                 if others {
                     (e.name.clone(), Status::Skipped(Problem::SharedSidecar))
                 } else {
-                    (format!("{new_stem}.{xmp_ext}"), Status::Rename)
+                    (format!("{}.{xmp_ext}", renamed.as_deref().unwrap_or(stem)), Status::Rename)
                 }
             } else {
                 continue;

@@ -397,6 +397,9 @@ pub struct Store {
     /// Batch rename rules saved under a name (`rename`, the Batch rename dialog).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub rename_presets: Vec<crate::rename::Preset>,
+    /// Cameras for batch renaming by camera numbering, with their counters (`camera_numbers`).
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub camera_profiles: Vec<crate::camera_numbers::Profile>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -630,6 +633,7 @@ impl Default for Store {
             hidden_groups: Default::default(),
             faces_excluded: vec![],
             rename_presets: vec![],
+            camera_profiles: vec![],
             gallery: Default::default(),
             check_updates: true,
             immich: None,
