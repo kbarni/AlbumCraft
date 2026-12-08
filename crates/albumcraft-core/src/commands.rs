@@ -40,6 +40,11 @@ pub trait Host {
     fn rename_snapshot(&mut self, dirs: &[String]) -> crate::rename::Snapshot {
         crate::rename::snapshot(dirs)
     }
+    /// The camera facts of these pictures (`camera_numbers::facts`: make, model, serial number,
+    /// date taken), for camera numbering.
+    fn camera_facts(&mut self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
+        keys.iter().map(|k| (k.clone(), crate::camera_numbers::facts(k))).collect()
+    }
     /// Do a batch rename's moves on disk (`rename::execute`); `rename::apply` moves the notes.
     fn rename_files(&mut self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
         crate::rename::execute(moves)
@@ -565,7 +570,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "preview_rename",
-            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar) and a `plan` fingerprint to pass to rename_pictures.",
+            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar, and with camera_profile no_number, other_camera, no_date) and a `plan` fingerprint to pass to rename_pictures. With camera_profile the names come from the camera's numbering instead, and `numbering` tells the cycles used, the counter before and after, and a `doubt` (no counter yet, pictures older than the counter, a possible reset of the camera's numbering) that rename_pictures needs confirmed.",
             schema: || rename_schema(json!({})),
         },
         Spec {
@@ -584,9 +589,10 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "undo_rename",
-            description: "Put back files renamed by rename_pictures (its `renamed` list). Refused, changing nothing, when one of the old names has been taken since or a renamed file is gone.",
+            description: "Put back files renamed by rename_pictures (its `renamed` list). Refused, changing nothing, when one of the old names has been taken since or a renamed file is gone. With its `counter`, a camera's counter goes back too when nothing moved it since.",
             schema: || json!({ "type": "object", "properties": {
-                "renamed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"] }, "description": "The `renamed` list of rename_pictures" }
+                "renamed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"] }, "description": "The `renamed` list of rename_pictures" },
+                "counter": { "type": "object", "description": "The `counter` answered by rename_pictures (camera numbering)" }
             }, "required": ["renamed"] }),
         },
         Spec {
@@ -598,6 +604,31 @@ Call `rescan` afterwards to see the new pictures in the library.",
                 "find": { "type": "string" }, "replace": { "type": "string" },
                 "case_sensitive": { "type": "boolean" }, "lowercase_extension": { "type": "boolean" }, "jpeg_to_jpg": { "type": "boolean" }
             }, "required": ["action"] }),
+        },
+        Spec {
+            name: "camera_profiles",
+            description: "Cameras for batch renaming by camera numbering (preview_rename's camera_profile): a camera's own names (patterns like DSC_####, # for each digit) become prefix + cycle + frame number, the cycle counting how many times the camera's counter went round (DSC_8333 of the second cycle → DZZ3018333 with prefix DZZ30). list (with `keys`: also the profile their EXIF make, model and serial number suggest, if only one fits), save (new, or the one named by camera_profile; its counter is kept), delete, set_counter (cycle and frame by hand, or clear: true). Each profile has its counter (the highest cycle and frame renamed) and its history.",
+            schema: || json!({ "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["list", "save", "delete", "set_counter"] },
+                "camera_profile": { "type": "string", "description": "The profile to change (its name or id); save without it makes a new one" },
+                "keys": { "type": "array", "items": { "type": "string" }, "description": "list: pictures whose camera to recognise" },
+                "name": { "type": "string" }, "make": { "type": "string", "description": "EXIF make; empty: any" }, "model": { "type": "string", "description": "EXIF model; empty: any" },
+                "serial": { "type": "string", "description": "EXIF body serial number; empty: any" },
+                "patterns": { "type": "array", "items": { "type": "string" }, "description": "The camera's names, # for each digit: [\"DSC_####\", \"_DSC####\"]" },
+                "prefix": { "type": "string" }, "cycle_digits": { "type": "integer", "minimum": 1, "maximum": 4 }, "first_cycle": { "type": "integer", "minimum": 0 },
+                "cycle": { "type": "integer", "minimum": 0 }, "frame": { "type": "integer", "minimum": 0 }, "clear": { "type": "boolean" }
+            }, "required": ["action"] }),
+        },
+        Spec {
+            name: "learn_camera_counter",
+            description: "Read a camera's counter from pictures already in the library (an archive), changing nothing unless confirm is true: names given by the profile tell their cycle and frame; the camera's own names taken after the newest of those are numbered on from it (or, when there is none, from start_cycle). Answers the counter found, how many names of each kind, those out of order by date, and a doubt to check. With confirm: true the profile's counter is set to it.",
+            schema: || json!({ "type": "object", "properties": {
+                "keys": { "type": "array", "items": { "type": "string" }, "description": KEYS },
+                "folder": { "type": "string", "description": "Instead of keys: every picture of this library folder" },
+                "camera_profile": { "type": "string", "description": "The profile (its name or id)" },
+                "start_cycle": { "type": "integer", "minimum": 0, "description": "The cycle of the oldest camera-named picture, when no picture has a renamed name yet" },
+                "confirm": { "type": "boolean", "description": "Set the profile's counter to what was found" }
+            }, "required": ["camera_profile"] }),
         },
         Spec {
             name: "write_xmp",
@@ -1206,7 +1237,10 @@ fn rename_schema(extra: Value) -> Value {
         "replace": { "type": "string", "description": "What takes its place, exactly as written (may be empty)" },
         "case_sensitive": { "type": "boolean", "description": "Match find only as written (default true)" },
         "lowercase_extension": { "type": "boolean", "description": "Write extensions in lower case (.JPG → .jpg)" },
-        "jpeg_to_jpg": { "type": "boolean", "description": "Write .jpeg as .jpg (no conversion)" }
+        "jpeg_to_jpg": { "type": "boolean", "description": "Write .jpeg as .jpg (no conversion)" },
+        "camera_profile": { "type": "string", "description": "Instead of find / replace: name the pictures by this camera's numbering (camera_profiles; its name or id): prefix, cycle and the camera's own frame number, e.g. DSC_8333 → DZZ3018333" },
+        "start_cycle": { "type": "integer", "minimum": 0, "description": "Camera numbering: the cycle the oldest picture of the batch is in (default: from the camera's counter)" },
+        "confirm_cycle": { "type": "boolean", "description": "Camera numbering: the cycle was checked (needed when the preview's numbering has a `doubt`)" }
     });
     if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
         for (k, v) in e {
@@ -1223,10 +1257,40 @@ fn rename_rule(host: &dyn Host, args: &Value) -> Result<crate::rename::Rule, Str
         None => crate::rename::Rule::default(),
     };
     rule_args(&mut rule, args)?;
+    if let Some(id) = camera_profile_arg(host.store(), args)? {
+        rule.camera = Some(id);
+    }
     if rule.is_empty() {
-        return Err("nothing to change: give `find` (and `replace`), `lowercase_extension` or `jpeg_to_jpg`".into());
+        return Err("nothing to change: give `find` (and `replace`), `camera_profile`, `lowercase_extension` or `jpeg_to_jpg`".into());
     }
     Ok(rule)
+}
+
+fn opt_u32(args: &Value, name: &str) -> Result<Option<u32>, String> {
+    opt_u64(args, name)?.map(|v| u32::try_from(v).map_err(|_| format!("`{name}` is too large"))).transpose()
+}
+
+/// The camera profile named by `camera_profile` (its id or name, ignoring case).
+fn camera_profile_arg(store: &crate::library::Store, args: &Value) -> Result<Option<u32>, String> {
+    let found = |pred: &dyn Fn(&crate::camera_numbers::Profile) -> bool| store.camera_profiles.iter().find(|p| pred(p)).map(|p| p.id);
+    match args.get("camera_profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n.as_u64().and_then(|id| found(&|p| u64::from(p.id) == id)).map(Some).ok_or_else(|| format!("no camera profile has the id {n} (see camera_profiles)")),
+        Some(Value::String(t)) => {
+            let t = t.trim();
+            found(&|p| p.name.trim().to_lowercase() == t.to_lowercase())
+                .or_else(|| t.parse::<u32>().ok().and_then(|id| found(&|p| p.id == id)))
+                .map(Some)
+                .ok_or_else(|| format!("no camera profile is named {t:?} (see camera_profiles)"))
+        }
+        Some(_) => Err("`camera_profile` must be a profile's name or id".into()),
+    }
+}
+
+fn camera_profile(store: &crate::library::Store, id: u32) -> Result<crate::camera_numbers::Profile, String> {
+    let p = store.camera_profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| format!("no camera profile has the id {id}"))?;
+    p.check()?;
+    Ok(p)
 }
 
 fn rule_args(rule: &mut crate::rename::Rule, args: &Value) -> Result<(), String> {
@@ -1265,12 +1329,52 @@ fn rename_keys(host: &dyn Host, args: &Value) -> Result<Vec<String>, String> {
     }
 }
 
+/// A batch rename planned from a command's parameters, with how a camera numbered it.
+struct Planned {
+    plan: crate::rename::Plan,
+    numbering: Option<(u32, crate::camera_numbers::Numbered)>,
+}
+
 /// Plan a batch rename from a command's parameters.
-fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<crate::rename::Plan, String> {
+fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<Planned, String> {
     let keys = rename_keys(host, args)?;
     let rule = rename_rule(host, args)?;
     let snap = host.rename_snapshot(&crate::rename::dirs_of(&keys));
-    Ok(crate::rename::plan(&keys, &rule, &snap))
+    let Some(id) = rule.camera else {
+        return Ok(Planned { plan: crate::rename::plan(&keys, &rule, &snap), numbering: None });
+    };
+    let profile = camera_profile(host.store(), id)?;
+    let start = opt_u32(args, "start_cycle")?;
+    let facts = host.camera_facts(&keys);
+    let (plan, numbered) = crate::camera_numbers::plan(&profile, &keys, &rule, &snap, &facts, start);
+    Ok(Planned { plan, numbering: Some((id, numbered)) })
+}
+
+/// How a camera numbered a batch, for agents.
+fn numbering_json(store: &crate::library::Store, id: u32, n: &crate::camera_numbers::Numbered) -> Value {
+    let name = store.camera_profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+    json!({
+        "camera_profile": name,
+        "camera_profile_id": id,
+        "start_cycle": n.start_cycle,
+        "doubt": n.doubt.as_ref().map(|d| { let mut v = serde_json::to_value(d).unwrap_or(Value::Null); v["text"] = json!(d.text()); v }),
+        "first": n.span.map(|s| s.0),
+        "last": n.span.map(|s| s.1),
+        "counter_before": n.before,
+        "counter_after": n.after,
+        "without_date": n.no_date.len(),
+    })
+}
+
+fn profile_json(p: &crate::camera_numbers::Profile) -> Value {
+    let next = p.counter.map(|c| (c.cycle, c.frame.saturating_add(1).min(p.max_frame()))).unwrap_or((p.first_cycle, 1));
+    json!({
+        "id": p.id, "name": p.name, "make": p.make, "model": p.model, "serial": p.serial,
+        "patterns": p.patterns, "prefix": p.prefix, "cycle_digits": p.cycle_digits, "first_cycle": p.first_cycle,
+        "counter": p.counter,
+        "example": p.name_of(next.0, next.1).ok(),
+        "history": p.history.iter().rev().take(10).collect::<Vec<_>>(),
+    })
 }
 
 fn rename_rule_json(r: &crate::rename::Rule) -> Value {
@@ -1288,13 +1392,28 @@ fn moved_reply(m: Moves) -> Result<Outcome, String> {
 }
 
 /// The answer of rename_pictures / undo_rename.
-fn renamed_reply(ex: crate::rename::Executed, skipped: usize) -> Result<Outcome, String> {
+fn renamed_reply(ex: crate::rename::Executed, skipped: usize, extra: Value) -> Result<Outcome, String> {
     let stranded = crate::rename::stranded_text(&ex);
     if ex.done.is_empty() {
         return Err([ex.error, stranded].into_iter().flatten().collect::<Vec<_>>().join(" "));
     }
     let renamed: Vec<Value> = ex.done.iter().map(|m| json!({ "from": m.from, "to": m.to })).collect();
-    Ok(Outcome::Now(Reply::json(json!({ "renamed": renamed, "skipped": skipped, "error": ex.error, "stranded": stranded }))))
+    let mut v = json!({ "renamed": renamed, "skipped": skipped, "error": ex.error, "stranded": stranded });
+    if let (Some(v), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+        for (k, x) in e {
+            v.insert(k.clone(), x.clone());
+        }
+    }
+    Ok(Outcome::Now(Reply::json(v)))
+}
+
+/// The groups (folder, name without extension) of the pictures a plan renames.
+fn renamed_groups(plan: &crate::rename::Plan) -> std::collections::HashSet<(String, String)> {
+    plan.rows
+        .iter()
+        .filter(|r| r.status.moves() && r.role != crate::rename::Role::Sidecar)
+        .filter_map(|r| crate::rename::dir_and_name(&r.from).map(|(d, n)| (d, crate::rename::split_name(&n).0.to_string())))
+        .collect()
 }
 
 fn existing_dir(path: &str) -> Result<PathBuf, String> {
@@ -2292,7 +2411,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             moved_reply(move_on_disk(host, &[(key, to)]))
         }
         "preview_rename" => {
-            let plan = rename_plan(host, args)?;
+            let Planned { plan, numbering } = rename_plan(host, args)?;
             let rows: Vec<Value> = plan
                 .rows
                 .iter()
@@ -2309,11 +2428,12 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                     v
                 })
                 .collect();
-            now(json!({ "files": rows, "counts": plan.counts(), "plan": plan.fingerprint() }))
+            let numbering = numbering.map(|(id, n)| numbering_json(host.store(), id, &n));
+            now(json!({ "files": rows, "counts": plan.counts(), "plan": plan.fingerprint(), "numbering": numbering }))
         }
         "rename_pictures" => {
             let want = str_arg(args, "plan")?;
-            let plan = rename_plan(host, args)?;
+            let Planned { plan, numbering } = rename_plan(host, args)?;
             if plan.fingerprint() != want {
                 return Err("the files changed since the preview (or the parameters differ): call preview_rename again".into());
             }
@@ -2321,12 +2441,28 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             if c.skipped > 0 && opt_bool(args, "skip_conflicts")? != Some(true) {
                 return Err(format!("{} file(s) can't be renamed (see preview_rename); pass skip_conflicts: true to rename the others", c.skipped));
             }
+            if let Some((_, n)) = &numbering
+                && let Some(d) = &n.doubt
+                && opt_bool(args, "confirm_cycle")? != Some(true)
+            {
+                return Err(format!("{} Give `start_cycle`, or pass confirm_cycle: true to use cycle {}.", d.text(), n.start_cycle));
+            }
             let moves = plan.moves();
             if moves.is_empty() {
                 return Err("nothing to rename".into());
             }
             let ex = crate::rename::apply(host, &moves);
-            renamed_reply(ex, c.skipped)
+            // the camera's counter moves only once the files were renamed
+            let mut extra = json!({});
+            if let Some((id, n)) = &numbering
+                && !ex.done.is_empty()
+                && ex.error.is_none()
+            {
+                let groups = renamed_groups(&plan);
+                let change = crate::camera_numbers::advance(&mut host.store_mut().camera_profiles, *id, &n.only(&groups), groups.len(), "rename");
+                extra = json!({ "counter": change });
+            }
+            renamed_reply(ex, c.skipped, extra)
         }
         "undo_rename" => {
             let list = match args.get("renamed") {
@@ -2341,8 +2477,19 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 let e = crate::rename::entry_of(Path::new(to)).ok_or_else(|| format!("{to:?} is not there any more"))?;
                 moves.push(crate::rename::Move { from: to.to_string(), to: from.to_string(), len: e.len, modified: e.modified });
             }
+            let change: Option<crate::camera_numbers::CounterChange> = match args.get("counter") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| "`counter` must be the `counter` answered by rename_pictures".to_string())?),
+            };
             let ex = crate::rename::apply(host, &moves);
-            renamed_reply(ex, 0)
+            let mut extra = json!({});
+            if let Some(change) = change
+                && !ex.done.is_empty()
+                && ex.error.is_none()
+            {
+                extra = json!({ "counter_restored": crate::camera_numbers::put_back(&mut host.store_mut().camera_profiles, &change) });
+            }
+            renamed_reply(ex, 0, extra)
         }
         "rename_presets" => {
             let action = str_arg(args, "action")?;
@@ -2370,6 +2517,77 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             }
             let list: Vec<Value> = host.store().rename_presets.iter().map(|p| json!({ "name": p.name, "rule": rename_rule_json(&p.rule) })).collect();
             now(json!({ "presets": list }))
+        }
+        "camera_profiles" => {
+            let action = str_arg(args, "action")?;
+            let chosen = camera_profile_arg(host.store(), args)?;
+            match action {
+                "list" => {}
+                "save" => {
+                    let mut p = chosen.and_then(|id| host.store().camera_profiles.iter().find(|p| p.id == id).cloned()).unwrap_or_default();
+                    for (name, field) in [("name", &mut p.name), ("make", &mut p.make), ("model", &mut p.model), ("serial", &mut p.serial), ("prefix", &mut p.prefix)] {
+                        match args.get(name) {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(t)) => *field = t.trim().to_string(),
+                            Some(_) => return Err(format!("`{name}` must be text")),
+                        }
+                    }
+                    if args.get("patterns").is_some() {
+                        p.patterns = string_list(args, "patterns")?.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                    }
+                    if let Some(n) = opt_u32(args, "cycle_digits")? {
+                        p.cycle_digits = n;
+                    }
+                    if let Some(n) = opt_u32(args, "first_cycle")? {
+                        p.first_cycle = n;
+                    }
+                    crate::camera_numbers::save(&mut host.store_mut().camera_profiles, p)?;
+                }
+                "delete" => {
+                    let id = chosen.ok_or("give `camera_profile`")?;
+                    host.store_mut().camera_profiles.retain(|p| p.id != id);
+                }
+                "set_counter" => {
+                    let id = chosen.ok_or("give `camera_profile`")?;
+                    let counter = if opt_bool(args, "clear")? == Some(true) {
+                        None
+                    } else {
+                        let (Some(cycle), Some(frame)) = (opt_u32(args, "cycle")?, opt_u32(args, "frame")?) else {
+                            return Err("give `cycle` and `frame` (or clear: true)".into());
+                        };
+                        let max = camera_profile(host.store(), id)?.max_frame();
+                        if frame > max {
+                            return Err(format!("the frame number goes up to {max}"));
+                        }
+                        Some(crate::camera_numbers::Counter { cycle, frame, taken: None })
+                    };
+                    crate::camera_numbers::set_counter(&mut host.store_mut().camera_profiles, id, counter, "set");
+                }
+                _ => return Err("`action` must be list, save, delete or set_counter".into()),
+            }
+            let suggested = if action == "list" && args.get("keys").is_some() {
+                let keys: Vec<String> = ids(host, args)?.into_iter().map(|id| host.photos()[id].key.clone()).collect();
+                let facts: Vec<crate::camera_numbers::Facts> = host.camera_facts(&keys).into_values().collect();
+                crate::camera_numbers::suggest(&host.store().camera_profiles, &facts)
+            } else {
+                None
+            };
+            let list: Vec<Value> = host.store().camera_profiles.iter().map(profile_json).collect();
+            now(json!({ "profiles": list, "suggested": suggested }))
+        }
+        "learn_camera_counter" => {
+            let keys = rename_keys(host, args)?;
+            let id = camera_profile_arg(host.store(), args)?.ok_or("give `camera_profile`")?;
+            let profile = camera_profile(host.store(), id)?;
+            let facts = host.camera_facts(&keys);
+            let learned = crate::camera_numbers::learn(&profile, &keys, &facts, opt_u32(args, "start_cycle")?);
+            let mut set = Value::Null;
+            if opt_bool(args, "confirm")? == Some(true) {
+                let c = learned.counter.ok_or("these names give no counter: set it with camera_profiles set_counter")?;
+                set = json!(crate::camera_numbers::set_counter(&mut host.store_mut().camera_profiles, id, Some(c), "learned"));
+            }
+            let doubt = learned.doubt.as_ref().map(|d| d.text());
+            now(json!({ "learned": learned, "doubt_text": doubt, "set": set }))
         }
         "move_pictures" => {
             let chosen = ids(host, args)?;
@@ -3234,6 +3452,91 @@ mod tests {
             assert!(call(&mut h, "preview_rename", bad).is_err());
         }
         assert!(call(&mut h, "undo_rename", json!({ "renamed": [] })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Camera numbering through the commands: a profile, a batch going round the camera's
+    /// counter, the doubt of a first batch, the counter moving only after the rename, Undo
+    /// putting it back, learning it from the renamed names, and a next batch numbered on.
+    #[test]
+    fn camera_numbering_commands() {
+        use crate::camera_numbers::write_test_jpeg;
+        let (dir, mut h, _keys) = fixture("cameranumbers");
+        let pics = dir.join("pics");
+        let shot = |name: &str, minute: u32| write_test_jpeg(&pics.join(name), "NIKON Z 6", "3012345", &format!("2024:05:01 10:{minute:02}:00"));
+        shot("DSC_9998.JPG", 0);
+        shot("DSC_9999.JPG", 1);
+        std::fs::write(pics.join("DSC_9999.NEF"), b"raw").unwrap();
+        shot("DSC_0001.JPG", 2);
+        h.rescan();
+        let path = |n: &str| pics.join(n).to_string_lossy().to_string();
+        h.store.meta.entry(path("DSC_9998.JPG")).or_default().rating = 5;
+        let saved = call(&mut h, "camera_profiles", json!({ "action": "save", "name": "Z6", "model": "NIKON Z 6", "serial": "3012345", "prefix": "DZZ30", "patterns": ["DSC_####", "_DSC####"] })).unwrap();
+        assert_eq!(saved["profiles"][0]["example"], "DZZ3000001", "{saved}");
+        assert!(call(&mut h, "camera_profiles", json!({ "action": "save", "name": "Bad", "patterns": ["DSC_"] })).is_err());
+        let keys = json!([path("DSC_9998.JPG"), path("DSC_9999.JPG"), path("DSC_0001.JPG")]);
+        let listed = call(&mut h, "camera_profiles", json!({ "action": "list", "keys": keys })).unwrap();
+        assert_eq!(listed["suggested"], 1, "{listed}");
+        // the first batch: no counter yet, so the cycle is a guess to confirm
+        let args = json!({ "keys": keys, "camera_profile": "Z6", "lowercase_extension": true });
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        assert_eq!(preview["numbering"]["doubt"]["reason"], "no_counter", "{preview}");
+        assert_eq!(preview["counts"]["renamed"], 4, "three JPEGs and the raw file: {preview}");
+        let to = |p: &Value, from: &str| p["files"].as_array().unwrap().iter().find(|f| f["from"] == path(from)).map(|f| crate::files::name_of(f["to"].as_str().unwrap()));
+        assert_eq!(to(&preview, "DSC_9998.JPG").as_deref(), Some("DZZ3009998.jpg"));
+        assert_eq!(to(&preview, "DSC_9999.NEF").as_deref(), Some("DZZ3009999.nef"));
+        assert_eq!(to(&preview, "DSC_0001.JPG").as_deref(), Some("DZZ3010001.jpg"), "the counter went round");
+        let mut go = args.clone();
+        go["plan"] = preview["plan"].clone();
+        let refused = call(&mut h, "rename_pictures", go.clone()).unwrap_err();
+        assert!(refused.contains("start_cycle"), "{refused}");
+        assert!(pics.join("DSC_9998.JPG").is_file(), "nothing renamed");
+        // the user says the batch is in the camera's second cycle
+        let mut second = args.clone();
+        second["start_cycle"] = json!(1);
+        let preview = call(&mut h, "preview_rename", second.clone()).unwrap();
+        assert!(preview["numbering"]["doubt"].is_null(), "{preview}");
+        second["plan"] = preview["plan"].clone();
+        let done = call(&mut h, "rename_pictures", second).unwrap();
+        assert!(pics.join("DZZ3019998.jpg").is_file() && pics.join("DZZ3019999.nef").is_file() && pics.join("DZZ3020001.jpg").is_file());
+        assert_eq!(h.store.meta.get(&path("DZZ3019998.jpg")).map(|m| m.rating), Some(5), "the notes follow");
+        assert_eq!(done["counter"]["after"]["cycle"], 2, "{done}");
+        assert_eq!(h.store.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((2, 1)));
+        // Undo: the files and the counter go back
+        let undone = call(&mut h, "undo_rename", json!({ "renamed": done["renamed"], "counter": done["counter"] })).unwrap();
+        assert_eq!(undone["counter_restored"], true, "{undone}");
+        assert!(pics.join("DSC_9998.JPG").is_file());
+        assert_eq!(h.store.camera_profiles[0].counter, None);
+        // confirmed as proposed (cycle 0) this time
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        go["plan"] = preview["plan"].clone();
+        go["confirm_cycle"] = json!(true);
+        call(&mut h, "rename_pictures", go).unwrap();
+        assert_eq!(h.store.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((1, 1)));
+        // the counter learned from the renamed names, after clearing it
+        call(&mut h, "camera_profiles", json!({ "action": "set_counter", "camera_profile": "Z6", "clear": true })).unwrap();
+        let renamed = json!([path("DZZ3009998.jpg"), path("DZZ3009999.jpg"), path("DZZ3010001.jpg")]);
+        let learned = call(&mut h, "learn_camera_counter", json!({ "keys": renamed, "camera_profile": "Z6" })).unwrap();
+        assert_eq!(learned["learned"]["counter"]["frame"], 1, "{learned}");
+        assert_eq!(h.store.camera_profiles[0].counter, None, "nothing set without confirm");
+        call(&mut h, "learn_camera_counter", json!({ "keys": renamed, "camera_profile": "Z6", "confirm": true })).unwrap();
+        assert_eq!(h.store.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((1, 1)));
+        // the next card: numbered on from the counter, nothing to confirm
+        shot("DSC_0002.JPG", 5);
+        h.rescan();
+        let next = json!({ "keys": [path("DSC_0002.JPG")], "camera_profile": "Z6" });
+        let preview = call(&mut h, "preview_rename", next.clone()).unwrap();
+        assert!(preview["numbering"]["doubt"].is_null(), "{preview}");
+        assert_eq!(to(&preview, "DSC_0002.JPG").as_deref(), Some("DZZ3010002.JPG"));
+        // a case-only change after it, by find and replace
+        let mut go = next.clone();
+        go["plan"] = preview["plan"].clone();
+        call(&mut h, "rename_pictures", go).unwrap();
+        let case = json!({ "keys": [path("DZZ3010002.JPG")], "find": "DZZ", "replace": "dzZ", "lowercase_extension": true });
+        let mut go = case.clone();
+        go["plan"] = call(&mut h, "preview_rename", case).unwrap()["plan"].clone();
+        call(&mut h, "rename_pictures", go).unwrap();
+        assert!(std::fs::read_dir(&pics).unwrap().flatten().any(|e| e.file_name() == "dzZ3010002.jpg"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

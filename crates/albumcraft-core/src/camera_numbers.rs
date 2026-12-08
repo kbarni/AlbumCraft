@@ -303,6 +303,8 @@ impl Doubt {
 pub struct Numbered {
     /// Each group's cycle.
     pub cycles: HashMap<(String, String), u32>,
+    /// Each group's place (cycle, frame, date taken).
+    pub places: HashMap<(String, String), Counter>,
     /// The cycle the batch starts in.
     pub start_cycle: u32,
     /// Why the cycle must be confirmed, if it must.
@@ -361,6 +363,7 @@ pub fn number(profile: &Profile, captures: &[Capture], start: Option<u32>) -> Nu
         }
         first_cycle.get_or_insert(cycle);
         out.cycles.insert(c.group.clone(), cycle);
+        out.places.insert(c.group.clone(), Counter { cycle, frame: c.frame, taken: c.taken });
         last = Some(c.frame);
         last_place = Some(Counter { cycle, frame: c.frame, taken: c.taken });
     }
@@ -371,6 +374,28 @@ pub fn number(profile: &Profile, captures: &[Capture], start: Option<u32>) -> Nu
     // further on, both by number and by date: never back
     out.after = last_place.filter(|l| profile.counter.is_none_or(|c| l.place() > c.place() && (c.taken.is_none() || l.taken >= c.taken)));
     out
+}
+
+impl Numbered {
+    /// The batch as far as `groups` were really renamed (the others stayed: a name taken…): the
+    /// counter after it and its span come from those only.
+    pub fn only(&self, groups: &std::collections::HashSet<(String, String)>) -> Numbered {
+        let mut kept: Vec<Counter> = self.places.iter().filter(|(g, _)| groups.contains(*g)).map(|(_, c)| *c).collect();
+        kept.sort_by_key(|c| (c.taken, c.cycle, c.frame));
+        let last = kept.iter().max_by_key(|c| c.place()).copied();
+        let mut out = Numbered {
+            cycles: self.cycles.iter().filter(|(g, _)| groups.contains(*g)).map(|(g, c)| (g.clone(), *c)).collect(),
+            places: self.places.iter().filter(|(g, _)| groups.contains(*g)).map(|(g, c)| (g.clone(), *c)).collect(),
+            start_cycle: self.start_cycle,
+            doubt: self.doubt.clone(),
+            before: self.before,
+            after: None,
+            no_date: self.no_date.clone(),
+            span: kept.first().zip(last).map(|(f, l)| (f.place(), l.place())),
+        };
+        out.after = last.filter(|l| self.before.is_none_or(|c| l.place() > c.place() && (c.taken.is_none() || l.taken >= c.taken)));
+        out
+    }
 }
 
 /// The captures of a batch: each group's frame number and the first date taken among its
@@ -583,6 +608,22 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
     out
 }
 
+/// A small JPEG with a camera's EXIF (make, model, serial number, date taken), for tests.
+#[cfg(test)]
+pub(crate) fn write_test_jpeg(path: &std::path::Path, model: &str, serial: &str, date: &str) {
+    use craft_tiff::{IfdBuilder, Value, tags};
+    let mut jpeg = Vec::new();
+    image::RgbImage::new(16, 16).write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg)).unwrap();
+    let ascii = |s: &str| Value::Ascii(s.into());
+    let mut ifd0 = IfdBuilder::new();
+    ifd0.set(tags::MAKE, ascii("NIKON CORPORATION")).set(tags::MODEL, ascii(model));
+    let mut ex = IfdBuilder::new();
+    ex.set(tags::DATE_TIME_ORIGINAL, ascii(date)).set(BODY_SERIAL, ascii(serial));
+    ifd0.set_child(tags::EXIF_IFD, ex);
+    let block = crate::filemeta::write_exif_block(&ifd0, None).unwrap();
+    std::fs::write(path, crate::filemeta::jpeg_with_exif(&jpeg, &block).unwrap()).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,20 +664,10 @@ mod tests {
     /// out; make, model and date taken from the model.
     #[test]
     fn facts_are_read_from_the_exif() {
-        use craft_tiff::{IfdBuilder, Value, tags};
         let dir = std::env::temp_dir().join(format!("albumcraft-facts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut jpeg = Vec::new();
-        image::RgbImage::new(16, 16).write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg)).unwrap();
-        let ascii = |s: &str| Value::Ascii(s.into());
-        let mut ifd0 = IfdBuilder::new();
-        ifd0.set(tags::MAKE, ascii("NIKON CORPORATION")).set(tags::MODEL, ascii("NIKON Z 6"));
-        let mut ex = IfdBuilder::new();
-        ex.set(tags::DATE_TIME_ORIGINAL, ascii("2024:05:01 10:00:00")).set(BODY_SERIAL, ascii("3012345 "));
-        ifd0.set_child(tags::EXIF_IFD, ex);
-        let block = crate::filemeta::write_exif_block(&ifd0, None).unwrap();
         let path = dir.join("DSC_8333.JPG");
-        std::fs::write(&path, crate::filemeta::jpeg_with_exif(&jpeg, &block).unwrap()).unwrap();
+        write_test_jpeg(&path, "NIKON Z 6", "3012345 ", "2024:05:01 10:00:00");
         let f = facts(&path.to_string_lossy());
         assert_eq!(f.make.as_deref(), Some("NIKON CORPORATION"));
         assert_eq!(f.model.as_deref(), Some("NIKON Z 6"));
@@ -753,6 +784,12 @@ mod tests {
         let old = number(&ps[0], &[cap("DSC_0050", 50, 5)], Some(1));
         advance(&mut ps, 1, &old, 1, "rename");
         assert_eq!(ps[0].counter.map(|c| c.frame), Some(200));
+        // only the groups really renamed count
+        let both = number(&ps[0], &[cap("DSC_0300", 300, 30), cap("DSC_0400", 400, 40)], None);
+        let first: std::collections::HashSet<_> = [("/p".to_string(), "DSC_0300".to_string())].into_iter().collect();
+        assert_eq!(both.after.map(|c| c.frame), Some(400));
+        assert_eq!(both.only(&first).after.map(|c| c.frame), Some(300));
+        assert_eq!(both.only(&Default::default()).after, None);
         // undo the first: back to 100
         assert!(put_back(&mut ps, &change));
         assert_eq!(ps[0].counter.map(|c| c.frame), Some(100));
