@@ -2347,3 +2347,66 @@ rename-problem-no-stem = Le nom serait vide.
 rename-failed = Impossible de renommer { $path } : { $error }
 rename-changed = { $name } a changé depuis l'aperçu : regardez à nouveau.
 rename-stranded = Certains fichiers n'ont pas pu être remis et portent un nom temporaire : { $list }. La liste est dans { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Rechercher et remplacer
+batch-rename-mode-camera = Numérotation de l'appareil
+batch-camera-label = Appareil :
+batch-camera-none = Choisir un appareil
+batch-camera-edit = Modifier…
+batch-camera-new = Nouvel appareil…
+batch-camera-no-profiles = Créez d'abord un appareil : les noms qu'il donne (comme DSC_####), le début des nouveaux noms et le cycle.
+batch-camera-counter = Compteur : cycle { $cycle }, vue { $frame }
+batch-camera-counter-date = Compteur : cycle { $cycle }, vue { $frame } ({ $date })
+batch-camera-counter-none = Le compteur n'est pas encore réglé.
+batch-camera-learn = Lire le compteur dans ces images
+batch-camera-learned = Trouvé : cycle { $cycle }, vue { $frame }. Noms renommés : { $renamed } · noms de l'appareil : { $camera } · laissés de côté : { $other }.
+batch-camera-learned-nothing = Ces images ne donnent aucun compteur : aucune n'a de nom renommé ni de date.
+batch-camera-learned-order = { $n ->
+    [one] Une image ne suit pas l'ordre des dates.
+   *[other] { $n } images ne suivent pas l'ordre des dates.
+}
+batch-camera-use-counter = Utiliser ce compteur
+batch-camera-counter-set = Compteur réglé : cycle { $cycle }, vue { $frame }.
+batch-camera-start = Cycle de la première image :
+batch-camera-start-auto = Automatique
+batch-camera-start-auto-hint = Reprendre le cycle du compteur de l'appareil
+batch-camera-from-counter = (d'après le compteur)
+batch-camera-span = Les images vont du cycle { $first } au { $last }.
+batch-camera-checked = J'ai vérifié le cycle
+batch-camera-check-first = Vérifiez d'abord le cycle.
+batch-camera-name = Nom
+batch-camera-make = Marque
+batch-camera-model = Modèle
+batch-camera-serial = Numéro de série
+batch-camera-from-pictures = D'après les images
+batch-camera-patterns = Noms de l'appareil
+batch-camera-patterns-hint = Les noms que donne l'appareil, # pour chaque chiffre, séparés par des virgules : DSC_####, _DSC####
+batch-camera-prefix = Les nouveaux noms commencent par
+batch-camera-cycle-digits = Chiffres du cycle
+batch-camera-first-cycle = Premier cycle
+batch-camera-example = Exemple : { $from } → { $to }
+batch-camera-set-counter = Régler le compteur :
+batch-camera-cycle = cycle
+batch-camera-frame = vue
+batch-camera-set = Régler
+batch-camera-clear-counter = Effacer
+batch-camera-save = Enregistrer l'appareil
+batch-camera-delete = Supprimer l'appareil
+batch-camera-confirm-counter = Le compteur de l'appareil sera alors au cycle { $cycle }, vue { $frame }.
+camera-check-pattern = Donnez les noms de l'appareil avec un # pour chaque chiffre, comme DSC_####.
+camera-check-digits = Chaque modèle doit avoir le même nombre de #.
+camera-check-cycle = Le numéro de cycle a de 1 à 4 chiffres.
+camera-check-name = Donnez un nom à l'appareil.
+camera-check-same-name = Un autre appareil porte ce nom.
+camera-cycle-too-big = Le cycle { $cycle } demande plus de chiffres que le profil n'en donne.
+camera-doubt-no-counter = Le compteur de cet appareil n'est pas encore réglé : vérifiez le cycle de départ.
+camera-doubt-older = Certaines images sont plus anciennes que le compteur de l'appareil : vérifiez le cycle de départ.
+camera-doubt-reset = Le numéro passe de { $after } à { $then } : la numérotation de l'appareil a peut-être été remise à zéro. Vérifiez les cycles.
+rename-problem-no-number = Le nom ne suit pas le modèle de l'appareil.
+rename-problem-other-camera = Prise avec un autre appareil.
+rename-problem-no-date = Pas de date de prise de vue : sa place dans le compte de l'appareil est inconnue.
+batch-rename-intro-camera = { $n ->
+    [one] Nommer une image d'après la numérotation de son appareil : un préfixe, le cycle (combien de fois le compteur de l'appareil a fait le tour) et le numéro de l'appareil. Un fichier raw et son JPEG reçoivent le même nom.
+   *[other] Nommer { $count } images d'après la numérotation de leur appareil : un préfixe, le cycle (combien de fois le compteur de l'appareil a fait le tour) et le numéro de l'appareil. Un fichier raw et son JPEG reçoivent le même nom.
+}

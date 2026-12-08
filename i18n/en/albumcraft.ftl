@@ -2355,3 +2355,66 @@ rename-problem-no-stem = The name would be empty.
 rename-failed = Could not rename { $path }: { $error }
 rename-changed = { $name } changed since the preview: look again.
 rename-stranded = Some files could not be put back and have a temporary name: { $list }. The list is in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Find and replace
+batch-rename-mode-camera = Camera numbering
+batch-camera-label = Camera:
+batch-camera-none = Choose a camera
+batch-camera-edit = Edit…
+batch-camera-new = New camera…
+batch-camera-no-profiles = Make a camera first: the names it gives (like DSC_####), how the new names start, and the cycle.
+batch-camera-counter = Counter: cycle { $cycle }, frame { $frame }
+batch-camera-counter-date = Counter: cycle { $cycle }, frame { $frame } ({ $date })
+batch-camera-counter-none = The counter is not set yet.
+batch-camera-learn = Read the counter from these pictures
+batch-camera-learned = Found: cycle { $cycle }, frame { $frame }. Renamed names: { $renamed } · camera names: { $camera } · left out: { $other }.
+batch-camera-learned-nothing = These pictures give no counter: none has a renamed name or a date.
+batch-camera-learned-order = { $n ->
+    [one] One picture is out of order by date.
+   *[other] { $n } pictures are out of order by date.
+}
+batch-camera-use-counter = Use this counter
+batch-camera-counter-set = Counter set: cycle { $cycle }, frame { $frame }.
+batch-camera-start = Cycle of the first picture:
+batch-camera-start-auto = Automatic
+batch-camera-start-auto-hint = Take the cycle from the camera's counter again
+batch-camera-from-counter = (from the counter)
+batch-camera-span = The pictures go from cycle { $first } to { $last }.
+batch-camera-checked = I checked the cycle
+batch-camera-check-first = Check the cycle first.
+batch-camera-name = Name
+batch-camera-make = Make
+batch-camera-model = Model
+batch-camera-serial = Serial number
+batch-camera-from-pictures = From the pictures
+batch-camera-patterns = Camera's names
+batch-camera-patterns-hint = The names the camera gives, # for each digit, separated by commas: DSC_####, _DSC####
+batch-camera-prefix = New names start with
+batch-camera-cycle-digits = Cycle digits
+batch-camera-first-cycle = First cycle
+batch-camera-example = Example: { $from } → { $to }
+batch-camera-set-counter = Set the counter:
+batch-camera-cycle = cycle
+batch-camera-frame = frame
+batch-camera-set = Set
+batch-camera-clear-counter = Clear
+batch-camera-save = Save camera
+batch-camera-delete = Delete camera
+batch-camera-confirm-counter = The camera's counter will then be at cycle { $cycle }, frame { $frame }.
+camera-check-pattern = Give the camera's names with a # for each digit, like DSC_####.
+camera-check-digits = Every pattern needs the same number of #.
+camera-check-cycle = The cycle number has 1 to 4 digits.
+camera-check-name = Give the camera a name.
+camera-check-same-name = Another camera has that name.
+camera-cycle-too-big = Cycle { $cycle } needs more digits than the profile gives.
+camera-doubt-no-counter = This camera's counter is not set yet: check the starting cycle.
+camera-doubt-older = Some pictures are older than the camera's counter: check the starting cycle.
+camera-doubt-reset = The number falls from { $after } to { $then }: the camera's numbering may have been reset. Check the cycles.
+rename-problem-no-number = The name doesn't follow the camera's pattern.
+rename-problem-other-camera = Taken with another camera.
+rename-problem-no-date = No date taken: its place in the camera's count is not known.
+batch-rename-intro-camera = { $n ->
+    [one] Name one picture by its camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+   *[other] Name { $count } pictures by their camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+}

@@ -2347,3 +2347,66 @@ rename-problem-no-stem = Il nome sarebbe vuoto.
 rename-failed = Impossibile rinominare { $path }: { $error }
 rename-changed = { $name } è cambiato dopo l'anteprima: guarda di nuovo.
 rename-stranded = Alcuni file non sono stati rimessi a posto e hanno un nome temporaneo: { $list }. L'elenco è in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Trova e sostituisci
+batch-rename-mode-camera = Numerazione della fotocamera
+batch-camera-label = Fotocamera:
+batch-camera-none = Scegli una fotocamera
+batch-camera-edit = Modifica…
+batch-camera-new = Nuova fotocamera…
+batch-camera-no-profiles = Crea prima una fotocamera: i nomi che assegna (come DSC_####), l'inizio dei nuovi nomi e il ciclo.
+batch-camera-counter = Contatore: ciclo { $cycle }, scatto { $frame }
+batch-camera-counter-date = Contatore: ciclo { $cycle }, scatto { $frame } ({ $date })
+batch-camera-counter-none = Il contatore non è ancora impostato.
+batch-camera-learn = Leggi il contatore da queste immagini
+batch-camera-learned = Trovato: ciclo { $cycle }, scatto { $frame }. Nomi rinominati: { $renamed } · nomi della fotocamera: { $camera } · esclusi: { $other }.
+batch-camera-learned-nothing = Queste immagini non danno alcun contatore: nessuna ha un nome rinominato o una data.
+batch-camera-learned-order = { $n ->
+    [one] Un'immagine non segue l'ordine delle date.
+   *[other] { $n } immagini non seguono l'ordine delle date.
+}
+batch-camera-use-counter = Usa questo contatore
+batch-camera-counter-set = Contatore impostato: ciclo { $cycle }, scatto { $frame }.
+batch-camera-start = Ciclo della prima immagine:
+batch-camera-start-auto = Automatico
+batch-camera-start-auto-hint = Riprendi il ciclo dal contatore della fotocamera
+batch-camera-from-counter = (dal contatore)
+batch-camera-span = Le immagini vanno dal ciclo { $first } al { $last }.
+batch-camera-checked = Ho controllato il ciclo
+batch-camera-check-first = Controlla prima il ciclo.
+batch-camera-name = Nome
+batch-camera-make = Marca
+batch-camera-model = Modello
+batch-camera-serial = Numero di serie
+batch-camera-from-pictures = Dalle immagini
+batch-camera-patterns = Nomi della fotocamera
+batch-camera-patterns-hint = I nomi che assegna la fotocamera, # per ogni cifra, separati da virgole: DSC_####, _DSC####
+batch-camera-prefix = I nuovi nomi iniziano con
+batch-camera-cycle-digits = Cifre del ciclo
+batch-camera-first-cycle = Primo ciclo
+batch-camera-example = Esempio: { $from } → { $to }
+batch-camera-set-counter = Imposta il contatore:
+batch-camera-cycle = ciclo
+batch-camera-frame = scatto
+batch-camera-set = Imposta
+batch-camera-clear-counter = Cancella
+batch-camera-save = Salva fotocamera
+batch-camera-delete = Elimina fotocamera
+batch-camera-confirm-counter = Il contatore della fotocamera sarà poi al ciclo { $cycle }, scatto { $frame }.
+camera-check-pattern = Indica i nomi della fotocamera con un # per ogni cifra, come DSC_####.
+camera-check-digits = Ogni schema deve avere lo stesso numero di #.
+camera-check-cycle = Il numero del ciclo ha da 1 a 4 cifre.
+camera-check-name = Dai un nome alla fotocamera.
+camera-check-same-name = Un'altra fotocamera ha questo nome.
+camera-cycle-too-big = Il ciclo { $cycle } richiede più cifre di quante ne preveda il profilo.
+camera-doubt-no-counter = Il contatore di questa fotocamera non è ancora impostato: controlla il ciclo iniziale.
+camera-doubt-older = Alcune immagini sono più vecchie del contatore della fotocamera: controlla il ciclo iniziale.
+camera-doubt-reset = Il numero scende da { $after } a { $then }: la numerazione della fotocamera potrebbe essere stata azzerata. Controlla i cicli.
+rename-problem-no-number = Il nome non segue lo schema della fotocamera.
+rename-problem-other-camera = Scattata con un'altra fotocamera.
+rename-problem-no-date = Nessuna data di scatto: la sua posizione nel conteggio della fotocamera non è nota.
+batch-rename-intro-camera = { $n ->
+    [one] Nomina un'immagine secondo la numerazione della sua fotocamera: un prefisso, il ciclo (quante volte il contatore della fotocamera ha fatto il giro) e il numero della fotocamera. Un raw e il suo JPEG ricevono lo stesso nome.
+   *[other] Nomina { $count } immagini secondo la numerazione della loro fotocamera: un prefisso, il ciclo (quante volte il contatore della fotocamera ha fatto il giro) e il numero della fotocamera. Un raw e il suo JPEG ricevono lo stesso nome.
+}

@@ -68,6 +68,7 @@ impl App {
                     self.dialog = Some(Dialog::DeleteForever { paths: vec!["//nas/photos/2019/Trip".into(), "//nas/photos/2019/IMG_0042.jpg".into()] });
                 }
                 "batchrename" => self.demo_batch_rename(),
+                "batchcamera" | "batchcameraedit" | "batchcameradoubt" => self.demo_batch_camera(&shot_view),
                 "movefolder" => {
                     self.dialog = Some(Dialog::MoveTo { what: crate::file_actions::Moving::Folder(path.clone()), filter: String::new(), error: String::new() });
                 }
@@ -641,10 +642,60 @@ impl App {
         let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
         snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
         let keys: Vec<String> = ["DSC_8331.JPG", "DSC_8332.JPG", "DSC_8333.JPG", "DSC_8334.JPEG", "DSC_8335.JPG"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
-        let rule = Rule { find: "DSC_".into(), replace: "DZZ301".into(), ignore_case: false, lowercase_extension: true, jpeg_to_jpg: true };
+        let rule = Rule { find: "DSC_".into(), replace: "DZZ301".into(), ignore_case: false, lowercase_extension: true, jpeg_to_jpg: true, camera: None };
         let _ = crate::rename::save_preset(&mut self.store.rename_presets, "Nikon Z6 (2nd cycle)", &rule);
         let mut st = crate::batch_rename_view::BatchRename::new(keys, snap, rule);
         st.preset_name = "Nikon Z6 (2nd cycle)".into();
+        self.dialog = Some(Dialog::BatchRename(Box::new(st)));
+    }
+
+    /// `ALBUMCRAFT_SHOT_VIEW=batchcamera`: the Batch rename dialog naming a made-up card by a
+    /// camera's numbering: a counter at cycle 1, frame 9990, the camera's count going round
+    /// (DSC_9999 → DSC_0001), a raw / JPEG pair, a picture of another camera and one without a
+    /// date (no disk: the folder's listing and the EXIF facts are given).
+    /// `batchcameraedit`: the camera's editor; `batchcameradoubt`: a counter not set yet, so
+    /// the cycle must be checked.
+    fn demo_batch_camera(&mut self, view: &str) {
+        use crate::camera_numbers::{Counter, Facts, Profile};
+        use crate::rename::{Entry, Rule, Snapshot};
+        let dir = std::path::Path::new("/photos/2024-05 Card");
+        let names = ["DSC_9998.JPG", "DSC_9999.JPG", "DSC_9999.NEF", "DSC_9999.NEF.xmp", "DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG", "IMG_0101.JPG"];
+        let mut snap = Snapshot::default();
+        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
+        snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
+        let picked = ["DSC_9998.JPG", "DSC_9999.JPG", "DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG", "IMG_0101.JPG"];
+        let keys: Vec<String> = picked.iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
+        let z6 = |minute: i64| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_714_550_400 + minute * 60) };
+        let mut facts = std::collections::HashMap::new();
+        for (i, k) in keys.iter().enumerate() {
+            let f = match picked[i] {
+                "IMG_0101.JPG" => Facts { make: Some("Canon".into()), model: Some("Canon EOS R6".into()), serial: None, taken: Some(1_714_550_400) },
+                "DSC_0003.JPG" => Facts { taken: None, ..z6(0) },
+                _ => z6(i as i64),
+            };
+            facts.insert(k.clone(), f);
+        }
+        let profile = Profile {
+            name: "Nikon Z6".into(),
+            make: "NIKON CORPORATION".into(),
+            model: "NIKON Z 6".into(),
+            serial: "3012345".into(),
+            patterns: vec!["DSC_####".into(), "_DSC####".into()],
+            prefix: "DZZ30".into(),
+            ..Default::default()
+        };
+        let Ok(id) = crate::camera_numbers::save(&mut self.store.camera_profiles, profile) else { return };
+        if view != "batchcameradoubt" {
+            crate::camera_numbers::set_counter(&mut self.store.camera_profiles, id, Some(Counter { cycle: 1, frame: 9990, taken: Some(1_714_000_000) }), "set");
+        }
+        let rule = Rule { lowercase_extension: true, camera: Some(id), ..Default::default() };
+        let mut st = crate::batch_rename_view::BatchRename::new(keys, snap, rule);
+        st.facts = Some(facts);
+        if view == "batchcameraedit"
+            && let Some(p) = self.store.camera_profiles.iter().find(|p| p.id == id)
+        {
+            st.edit_camera(p.clone());
+        }
         self.dialog = Some(Dialog::BatchRename(Box::new(st)));
     }
 }

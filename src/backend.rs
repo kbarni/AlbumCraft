@@ -105,6 +105,10 @@ pub trait Library {
     fn rename_snapshot(&self, dirs: &[String]) -> crate::rename::Snapshot {
         crate::rename::snapshot(dirs)
     }
+    /// The camera facts of these pictures (`camera_numbers::facts`), for camera numbering.
+    fn camera_facts(&self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
+        keys.iter().map(|k| (k.clone(), crate::camera_numbers::facts(k))).collect()
+    }
     /// Do a batch rename on disk (`rename::execute`: never over a file, all or nothing).
     fn rename_files(&self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
         crate::rename::execute(moves)

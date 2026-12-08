@@ -218,7 +218,8 @@ pub enum Undo {
     /// Files or folders moved or renamed on disk: (old path, new path).
     Moved(Vec<(String, String)>),
     /// Files renamed together by a batch rename (`rename`), with their size and date.
-    Renamed(Vec<crate::rename::Move>),
+    /// A batch rename, and how it moved a camera's counter (camera numbering).
+    Renamed(Vec<crate::rename::Move>, Option<crate::camera_numbers::CounterChange>),
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
     /// (by key) and the tag hierarchy as they were.
     Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String> },
@@ -2310,7 +2311,7 @@ impl App {
                 self.rescan();
             }
             Undo::Moved(done) => self.move_back(done),
-            Undo::Renamed(done) => self.undo_batch_rename(done),
+            Undo::Renamed(done, counter) => self.undo_batch_rename(done, counter),
             Undo::Dates(before) => self.undo_dates(before),
             Undo::Places(before) => self.undo_places(before),
             Undo::Faces(before) => {
@@ -3149,6 +3150,9 @@ impl crate::commands::Host for App {
     }
     fn rename_files(&mut self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
         self.lib.rename_files(moves)
+    }
+    fn camera_facts(&mut self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
+        self.lib.camera_facts(keys)
     }
     fn show(&mut self, id: usize) -> Result<(), String> {
         if id >= self.photos.len() {

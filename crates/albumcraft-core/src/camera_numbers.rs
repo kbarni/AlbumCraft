@@ -257,7 +257,7 @@ pub fn suggest(profiles: &[Profile], facts: &[Facts]) -> Option<u32> {
         .map(|p| (facts.iter().map(|f| p.score(f)).max().unwrap_or(0), p.id))
         .filter(|(score, _)| *score > 0)
         .collect();
-    best.sort_by(|a, b| b.0.cmp(&a.0));
+    best.sort_by_key(|b| std::cmp::Reverse(b.0));
     match best.as_slice() {
         [(s, id), rest @ ..] if rest.first().is_none_or(|(t, _)| t < s) => Some(*id),
         _ => None,
@@ -834,5 +834,53 @@ mod tests {
         assert_eq!(l.doubt, Some(Doubt::NoCounter));
         let l = learn(&p, &only, &facts, Some(4));
         assert_eq!((l.counter.map(|c| c.place()), l.doubt), (Some((4, 9)), None));
+    }
+
+    /// `cargo test --release -p albumcraft-core camera_numbering_speed -- --ignored --nocapture`:
+    /// numbering and planning a card of 1,000 and 10,000 pictures (half with a raw file and its
+    /// sidecar), the count going round every 9,999, and learning the counter back from them.
+    #[test]
+    #[ignore]
+    fn camera_numbering_speed() {
+        let mut p = nikon();
+        p.cycle_digits = 2;
+        for n in [1_000usize, 10_000] {
+            let name = |i: usize| format!("DSC_{:04}", i % 9999 + 1);
+            let mut list = vec![];
+            for i in 0..n {
+                list.push(format!("{}.JPG", name(i)));
+                if i % 2 == 0 {
+                    list.push(format!("{}.NEF", name(i)));
+                    list.push(format!("{}.NEF.xmp", name(i)));
+                }
+            }
+            // one folder per cycle: a name comes back after 9,999 pictures
+            let mut dirs: HashMap<String, Vec<Entry>> = HashMap::new();
+            let mut keys = vec![];
+            let mut facts = HashMap::new();
+            for i in 0..n {
+                let dir = format!("/p/{}", i / 9999);
+                let e = dirs.entry(dir.clone()).or_default();
+                e.push(Entry { name: format!("{}.JPG", name(i)), is_file: true, len: 1, modified: 1 });
+                if i % 2 == 0 {
+                    e.push(Entry { name: format!("{}.NEF", name(i)), is_file: true, len: 1, modified: 1 });
+                    e.push(Entry { name: format!("{}.NEF.xmp", name(i)), is_file: true, len: 1, modified: 1 });
+                }
+                let key = format!("{dir}/{}.JPG", name(i));
+                facts.insert(key.clone(), Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_000 + i as i64) });
+                keys.push(key);
+            }
+            let s = Snapshot { dirs: dirs.into_iter().collect() };
+            let rule = Rule { lowercase_extension: true, ..Default::default() };
+            let t = std::time::Instant::now();
+            let (plan, numbered) = plan(&p, &keys, &rule, &s, &facts, Some(1));
+            let planned = t.elapsed();
+            let renamed: Vec<String> = plan.rows.iter().filter(|r| r.status.moves() && r.role == crate::rename::Role::Picture).map(|r| r.to.clone()).collect();
+            let renamed_facts: HashMap<String, Facts> = plan.rows.iter().filter(|r| r.role == crate::rename::Role::Picture).filter_map(|r| facts.get(&r.from).map(|f| (r.to.clone(), f.clone()))).collect();
+            let t = std::time::Instant::now();
+            let l = learn(&p, &renamed, &renamed_facts, None);
+            println!("{n} pictures, {} files: plan {planned:?}, {:?}, last {:?}; learn {:?} -> {:?}", list.len(), plan.counts(), numbered.after.map(|c| c.place()), t.elapsed(), l.counter.map(|c| c.place()));
+            assert_eq!(l.counter.map(|c| c.place()), numbered.after.map(|c| c.place()));
+        }
     }
 }

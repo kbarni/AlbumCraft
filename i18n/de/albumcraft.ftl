@@ -2347,3 +2347,66 @@ rename-problem-no-stem = Der Name wäre leer.
 rename-failed = { $path } konnte nicht umbenannt werden: { $error }
 rename-changed = { $name } hat sich seit der Vorschau geändert: bitte erneut ansehen.
 rename-stranded = Einige Dateien konnten nicht zurückgesetzt werden und tragen einen vorläufigen Namen: { $list }. Die Liste steht in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Suchen und ersetzen
+batch-rename-mode-camera = Kameranummerierung
+batch-camera-label = Kamera:
+batch-camera-none = Kamera wählen
+batch-camera-edit = Bearbeiten…
+batch-camera-new = Neue Kamera…
+batch-camera-no-profiles = Legen Sie zuerst eine Kamera an: die Namen, die sie vergibt (wie DSC_####), den Anfang der neuen Namen und den Zyklus.
+batch-camera-counter = Zähler: Zyklus { $cycle }, Bild { $frame }
+batch-camera-counter-date = Zähler: Zyklus { $cycle }, Bild { $frame } ({ $date })
+batch-camera-counter-none = Der Zähler ist noch nicht gesetzt.
+batch-camera-learn = Zähler aus diesen Bildern lesen
+batch-camera-learned = Gefunden: Zyklus { $cycle }, Bild { $frame }. Umbenannte Namen: { $renamed } · Kameranamen: { $camera } · ausgelassen: { $other }.
+batch-camera-learned-nothing = Diese Bilder ergeben keinen Zähler: keines hat einen umbenannten Namen oder ein Datum.
+batch-camera-learned-order = { $n ->
+    [one] Ein Bild passt nicht zur Reihenfolge der Daten.
+   *[other] { $n } Bilder passen nicht zur Reihenfolge der Daten.
+}
+batch-camera-use-counter = Diesen Zähler verwenden
+batch-camera-counter-set = Zähler gesetzt: Zyklus { $cycle }, Bild { $frame }.
+batch-camera-start = Zyklus des ersten Bildes:
+batch-camera-start-auto = Automatisch
+batch-camera-start-auto-hint = Den Zyklus wieder aus dem Zähler der Kamera nehmen
+batch-camera-from-counter = (aus dem Zähler)
+batch-camera-span = Die Bilder reichen von Zyklus { $first } bis { $last }.
+batch-camera-checked = Ich habe den Zyklus geprüft
+batch-camera-check-first = Prüfen Sie zuerst den Zyklus.
+batch-camera-name = Name
+batch-camera-make = Hersteller
+batch-camera-model = Modell
+batch-camera-serial = Seriennummer
+batch-camera-from-pictures = Aus den Bildern
+batch-camera-patterns = Namen der Kamera
+batch-camera-patterns-hint = Die Namen, die die Kamera vergibt, # für jede Ziffer, durch Kommas getrennt: DSC_####, _DSC####
+batch-camera-prefix = Neue Namen beginnen mit
+batch-camera-cycle-digits = Ziffern des Zyklus
+batch-camera-first-cycle = Erster Zyklus
+batch-camera-example = Beispiel: { $from } → { $to }
+batch-camera-set-counter = Zähler setzen:
+batch-camera-cycle = Zyklus
+batch-camera-frame = Bild
+batch-camera-set = Setzen
+batch-camera-clear-counter = Zurücksetzen
+batch-camera-save = Kamera speichern
+batch-camera-delete = Kamera löschen
+batch-camera-confirm-counter = Der Zähler der Kamera steht dann auf Zyklus { $cycle }, Bild { $frame }.
+camera-check-pattern = Geben Sie die Namen der Kamera mit einem # für jede Ziffer an, wie DSC_####.
+camera-check-digits = Jedes Muster braucht gleich viele #.
+camera-check-cycle = Die Zyklusnummer hat 1 bis 4 Ziffern.
+camera-check-name = Geben Sie der Kamera einen Namen.
+camera-check-same-name = Eine andere Kamera hat diesen Namen.
+camera-cycle-too-big = Zyklus { $cycle } braucht mehr Ziffern, als das Profil vorsieht.
+camera-doubt-no-counter = Der Zähler dieser Kamera ist noch nicht gesetzt: prüfen Sie den Startzyklus.
+camera-doubt-older = Einige Bilder sind älter als der Zähler der Kamera: prüfen Sie den Startzyklus.
+camera-doubt-reset = Die Nummer fällt von { $after } auf { $then }: die Nummerierung der Kamera wurde vielleicht zurückgesetzt. Prüfen Sie die Zyklen.
+rename-problem-no-number = Der Name folgt nicht dem Muster der Kamera.
+rename-problem-other-camera = Mit einer anderen Kamera aufgenommen.
+rename-problem-no-date = Kein Aufnahmedatum: sein Platz in der Zählung der Kamera ist unbekannt.
+batch-rename-intro-camera = { $n ->
+    [one] Ein Bild nach der Nummerierung seiner Kamera benennen: ein Präfix, der Zyklus (wie oft der Zähler der Kamera umgelaufen ist) und die Nummer der Kamera. Eine Raw-Datei und ihr JPEG erhalten denselben Namen.
+   *[other] { $count } Bilder nach der Nummerierung ihrer Kamera benennen: ein Präfix, der Zyklus (wie oft der Zähler der Kamera umgelaufen ist) und die Nummer der Kamera. Eine Raw-Datei und ihr JPEG erhalten denselben Namen.
+}
