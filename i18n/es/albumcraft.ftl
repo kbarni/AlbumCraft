@@ -2274,3 +2274,76 @@ settings-faces-excluded = Excluidos de la detección de caras
 settings-faces-excluded-none = No hay nada excluido. Haz clic derecho en fotos o en una carpeta para excluirlas (cuadros, capturas de pantalla de juegos).
 settings-faces-excluded-remove-hint = Volver a buscar caras aquí
 movie-encode-failed = No se pudo hacer la película: { $error }
+
+## Batch rename
+ctx-batch-rename = Renombrar imágenes…
+ctx-batch-rename-hint = Buscar y reemplazar texto en los nombres de las imágenes elegidas, con vista previa
+folder-batch-rename = Renombrar imágenes…
+batch-rename-title = Renombrar imágenes
+batch-rename-intro = { $n ->
+    [one] Buscar texto en el nombre de una imagen y reemplazarlo. Los archivos con el mismo nombre (un raw y su JPEG) y los archivos XMP adjuntos se renombran con ella.
+   *[other] Buscar texto en los nombres de { $count } imágenes y reemplazarlo. Los archivos con el mismo nombre (un raw y su JPEG) y los archivos XMP adjuntos se renombran con ellas.
+}
+batch-rename-no-files = Las imágenes de ejemplo y las del servidor no se pueden renombrar.
+batch-rename-preset = Ajuste guardado:
+batch-rename-preset-none = Ninguno
+batch-rename-preset-empty = Aún no hay ajustes guardados
+batch-rename-preset-name = Nombre del ajuste
+batch-rename-preset-save = Guardar ajuste
+batch-rename-preset-saved = Ajuste { $name } guardado
+batch-rename-preset-delete = Eliminar ajuste
+batch-rename-find = Buscar:
+batch-rename-replace = Reemplazar por:
+batch-rename-match-case = Distinguir mayúsculas
+batch-rename-lower-ext = Extensiones en minúsculas (.JPG → .jpg)
+batch-rename-jpeg = Escribir .jpeg como .jpg
+batch-rename-jpeg-hint = Solo cambia el nombre: el archivo no se convierte.
+batch-rename-will = { $n ->
+    [one] Un archivo para renombrar
+   *[other] { $count } archivos para renombrar
+}
+batch-rename-unchanged = { $n ->
+    [one] uno sin cambios
+   *[other] { $count } sin cambios
+}
+batch-rename-skipped = { $n ->
+    [one] uno no se puede renombrar
+   *[other] { $count } no se pueden renombrar
+}
+batch-rename-unchanged-row = sin cambios
+batch-rename-companion = mismo nombre
+batch-rename-sidecar = archivo adjunto
+batch-rename-case = solo mayúsculas
+batch-rename-nothing = Escriba el texto que buscar o elija una opción de extensión.
+batch-rename-button = Renombrar
+batch-rename-confirm = { $n ->
+    [one] ¿Renombrar un archivo?
+   *[other] ¿Renombrar { $count } archivos?
+}
+batch-rename-confirm-safe = No se reemplaza ningún archivo, y puede deshacerlo.
+batch-rename-confirm-skipped = { $n ->
+    [one] Un archivo no se puede renombrar y conserva su nombre.
+   *[other] { $count } archivos no se pueden renombrar y conservan su nombre.
+}
+batch-rename-back = Atrás
+batch-rename-changed = Los archivos cambiaron desde la vista previa: revise la nueva vista previa.
+batch-rename-done = { $n ->
+    [one] Un archivo renombrado
+   *[other] { $count } archivos renombrados
+}
+batch-rename-undone = { $n ->
+    [one] Un archivo recuperó su nombre anterior
+   *[other] { $count } archivos recuperaron su nombre anterior
+}
+rename-preset-no-name = Escriba un nombre para el ajuste.
+rename-problem-taken = Ese nombre ya existe.
+rename-problem-duplicate = Otro archivo recibiría el mismo nombre.
+rename-problem-missing = El archivo ya no está.
+rename-problem-not-local = No es un archivo de este ordenador.
+rename-problem-group = Se queda con un archivo del mismo nombre que no se puede renombrar.
+rename-problem-shared-sidecar = Se queda: también pertenece a un archivo que no se renombra.
+rename-problem-spaces = Un nombre no puede empezar ni terminar con un espacio.
+rename-problem-no-stem = El nombre quedaría vacío.
+rename-failed = No se pudo renombrar { $path }: { $error }
+rename-changed = { $name } cambió desde la vista previa: vuelva a mirar.
+rename-stranded = Algunos archivos no se pudieron devolver y tienen un nombre temporal: { $list }. La lista está en { $journal }.

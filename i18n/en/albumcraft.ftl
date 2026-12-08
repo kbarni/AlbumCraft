@@ -2282,3 +2282,76 @@ settings-faces-excluded = Left out of face detection
 settings-faces-excluded-none = Nothing is left out. Right-click pictures or a folder to leave them out (paintings, screenshots of games).
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
+
+## Batch rename
+ctx-batch-rename = Rename pictures…
+ctx-batch-rename-hint = Find and replace text in the names of the selected pictures, with a preview
+folder-batch-rename = Rename pictures…
+batch-rename-title = Rename pictures
+batch-rename-intro = { $n ->
+    [one] Find text in the name of one picture and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with it.
+   *[other] Find text in the names of { $count } pictures and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with them.
+}
+batch-rename-no-files = Sample pictures and server pictures can't be renamed.
+batch-rename-preset = Preset:
+batch-rename-preset-none = No preset
+batch-rename-preset-empty = No preset saved yet
+batch-rename-preset-name = Preset name
+batch-rename-preset-save = Save preset
+batch-rename-preset-saved = Preset { $name } saved
+batch-rename-preset-delete = Delete preset
+batch-rename-find = Find:
+batch-rename-replace = Replace with:
+batch-rename-match-case = Match case
+batch-rename-lower-ext = Lower-case extensions (.JPG → .jpg)
+batch-rename-jpeg = Write .jpeg as .jpg
+batch-rename-jpeg-hint = Only the name changes: the file is not converted.
+batch-rename-will = { $n ->
+    [one] One file to rename
+   *[other] { $count } files to rename
+}
+batch-rename-unchanged = { $n ->
+    [one] one unchanged
+   *[other] { $count } unchanged
+}
+batch-rename-skipped = { $n ->
+    [one] one can't be renamed
+   *[other] { $count } can't be renamed
+}
+batch-rename-unchanged-row = unchanged
+batch-rename-companion = same name
+batch-rename-sidecar = sidecar
+batch-rename-case = letter case only
+batch-rename-nothing = Type the text to find, or choose an extension option.
+batch-rename-button = Rename
+batch-rename-confirm = { $n ->
+    [one] Rename one file?
+   *[other] Rename { $count } files?
+}
+batch-rename-confirm-safe = No file is replaced, and you can undo it.
+batch-rename-confirm-skipped = { $n ->
+    [one] One file can't be renamed and keeps its name.
+   *[other] { $count } files can't be renamed and keep their names.
+}
+batch-rename-back = Back
+batch-rename-changed = The files changed since the preview: check the new preview.
+batch-rename-done = { $n ->
+    [one] Renamed one file
+   *[other] Renamed { $count } files
+}
+batch-rename-undone = { $n ->
+    [one] One file has its old name again
+   *[other] { $count } files have their old names again
+}
+rename-preset-no-name = Type a name for the preset.
+rename-problem-taken = That name is already taken.
+rename-problem-duplicate = Another file would get the same name.
+rename-problem-missing = The file is not there any more.
+rename-problem-not-local = Not a file on this computer.
+rename-problem-group = Stays with a file of the same name that can't be renamed.
+rename-problem-shared-sidecar = Stays: it also belongs to a file that is not renamed.
+rename-problem-spaces = A name can't start or end with a space.
+rename-problem-no-stem = The name would be empty.
+rename-failed = Could not rename { $path }: { $error }
+rename-changed = { $name } changed since the preview: look again.
+rename-stranded = Some files could not be put back and have a temporary name: { $list }. The list is in { $journal }.

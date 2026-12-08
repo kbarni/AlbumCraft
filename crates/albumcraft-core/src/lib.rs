@@ -43,6 +43,7 @@ pub mod collage;
 pub mod print;
 pub mod raw;
 pub mod remote;
+pub mod rename;
 pub mod immich;
 pub mod slides;
 pub mod smart_search;

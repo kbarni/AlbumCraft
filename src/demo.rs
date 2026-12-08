@@ -67,6 +67,7 @@ impl App {
                 "deleteforever" => {
                     self.dialog = Some(Dialog::DeleteForever { paths: vec!["//nas/photos/2019/Trip".into(), "//nas/photos/2019/IMG_0042.jpg".into()] });
                 }
+                "batchrename" => self.demo_batch_rename(),
                 "movefolder" => {
                     self.dialog = Some(Dialog::MoveTo { what: crate::file_actions::Moving::Folder(path.clone()), filter: String::new(), error: String::new() });
                 }
@@ -622,5 +623,28 @@ impl App {
         {
             raw.events.push(egui::Event::PointerMoved(pos));
         }
+    }
+}
+
+impl App {
+    /// `ALBUMCRAFT_SHOT_VIEW=batchrename`: the Batch rename dialog over a made-up camera folder
+    /// (no disk: the folder's listing is given), with a saved preset, raw / JPEG pairs, both
+    /// kinds of sidecar and one name already taken.
+    fn demo_batch_rename(&mut self) {
+        use crate::rename::{Entry, Rule, Snapshot};
+        let dir = std::path::Path::new("/photos/2024 Nikon Z6");
+        let names = [
+            "DSC_8331.JPG", "DSC_8332.JPG", "DSC_8332.NEF", "DSC_8332.NEF.xmp", "DSC_8333.JPG", "DSC_8333.NEF", "DSC_8333.xmp", "DSC_8334.JPEG", "DSC_8335.JPG",
+            "DZZ3018335.jpg",
+        ];
+        let mut snap = Snapshot::default();
+        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
+        snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
+        let keys: Vec<String> = ["DSC_8331.JPG", "DSC_8332.JPG", "DSC_8333.JPG", "DSC_8334.JPEG", "DSC_8335.JPG"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
+        let rule = Rule { find: "DSC_".into(), replace: "DZZ301".into(), ignore_case: false, lowercase_extension: true, jpeg_to_jpg: true };
+        let _ = crate::rename::save_preset(&mut self.store.rename_presets, "Nikon Z6 (2nd cycle)", &rule);
+        let mut st = crate::batch_rename_view::BatchRename::new(keys, snap, rule);
+        st.preset_name = "Nikon Z6 (2nd cycle)".into();
+        self.dialog = Some(Dialog::BatchRename(Box::new(st)));
     }
 }

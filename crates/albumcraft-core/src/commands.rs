@@ -36,6 +36,14 @@ pub trait Host {
     /// Files or folders were moved on disk, (old path, new path), and the notes followed them;
     /// a rescan comes next (the window keeps its thumbnails and selection across it).
     fn moved(&mut self, _pairs: &[(String, String)]) {}
+    /// The listings of these folders, for planning a batch rename (`rename::snapshot`).
+    fn rename_snapshot(&mut self, dirs: &[String]) -> crate::rename::Snapshot {
+        crate::rename::snapshot(dirs)
+    }
+    /// Do a batch rename's moves on disk (`rename::execute`); `rename::apply` moves the notes.
+    fn rename_files(&mut self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
+        crate::rename::execute(moves)
+    }
     /// Move or rename a file or folder on disk (see `files::move_path`).
     fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
         crate::files::move_path(from, to)
@@ -554,6 +562,42 @@ Call `rescan` afterwards to see the new pictures in the library.",
                 "key": { "type": "string", "description": "The picture (its file path)" },
                 "name": { "type": "string", "description": "The new file name, e.g. \"Beach at dawn\" or \"beach.jpg\"" }
             }, "required": ["key", "name"] }),
+        },
+        Spec {
+            name: "preview_rename",
+            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar) and a `plan` fingerprint to pass to rename_pictures.",
+            schema: || rename_schema(json!({})),
+        },
+        Spec {
+            name: "rename_pictures",
+            description: "Do a batch rename previewed with preview_rename (same parameters, plus its `plan`). Refused when anything changed since the preview (a file changed, a name was taken), and when some files would be skipped unless skip_conflicts is true. Never replaces a file: swaps, cycles and case-only changes go through temporary names; if anything fails, every file is put back. Notes, edits, albums and sidecars follow the files. Answers the files renamed (pass them to undo_rename to put them back).",
+            schema: || {
+                let mut v = rename_schema(json!({
+                    "plan": { "type": "string", "description": "The `plan` answered by preview_rename" },
+                    "skip_conflicts": { "type": "boolean", "description": "Rename the others when some files can't be renamed (default false: refuse)" }
+                }));
+                if let Some(r) = v.get_mut("required").and_then(|r| r.as_array_mut()) {
+                    r.push(json!("plan"));
+                }
+                v
+            },
+        },
+        Spec {
+            name: "undo_rename",
+            description: "Put back files renamed by rename_pictures (its `renamed` list). Refused, changing nothing, when one of the old names has been taken since or a renamed file is gone.",
+            schema: || json!({ "type": "object", "properties": {
+                "renamed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"] }, "description": "The `renamed` list of rename_pictures" }
+            }, "required": ["renamed"] }),
+        },
+        Spec {
+            name: "rename_presets",
+            description: "The saved batch rename rules: list them, save one (by name, replacing one of the same name) or delete one.",
+            schema: || json!({ "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["list", "save", "delete"] },
+                "name": { "type": "string", "description": "The preset's name (save, delete)" },
+                "find": { "type": "string" }, "replace": { "type": "string" },
+                "case_sensitive": { "type": "boolean" }, "lowercase_extension": { "type": "boolean" }, "jpeg_to_jpg": { "type": "boolean" }
+            }, "required": ["action"] }),
         },
         Spec {
             name: "write_xmp",
@@ -1152,6 +1196,87 @@ fn library_disk_dir(host: &dyn Host, path: &str) -> Result<String, String> {
     Ok(native.to_string_lossy().into_owned())
 }
 
+/// The parameters of preview_rename / rename_pictures.
+fn rename_schema(extra: Value) -> Value {
+    let mut props = json!({
+        "keys": { "type": "array", "items": { "type": "string" }, "description": KEYS },
+        "folder": { "type": "string", "description": "Instead of keys: every picture of this library folder (not the folders inside it)" },
+        "preset": { "type": "string", "description": "A saved rule (rename_presets) to start from; the other parameters change it" },
+        "find": { "type": "string", "description": "Literal text to look for in the names (not the extension)" },
+        "replace": { "type": "string", "description": "What takes its place, exactly as written (may be empty)" },
+        "case_sensitive": { "type": "boolean", "description": "Match find only as written (default true)" },
+        "lowercase_extension": { "type": "boolean", "description": "Write extensions in lower case (.JPG → .jpg)" },
+        "jpeg_to_jpg": { "type": "boolean", "description": "Write .jpeg as .jpg (no conversion)" }
+    });
+    if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            p.insert(k.clone(), v.clone());
+        }
+    }
+    json!({ "type": "object", "properties": props, "required": [] })
+}
+
+/// The rule of preview_rename / rename_pictures: a preset changed by the other parameters.
+fn rename_rule(host: &dyn Host, args: &Value) -> Result<crate::rename::Rule, String> {
+    let mut rule = match opt_str(args, "preset") {
+        Some(n) => crate::rename::find_preset(&host.store().rename_presets, n).ok_or_else(|| format!("no rename preset is named {n:?} (see rename_presets)"))?.rule.clone(),
+        None => crate::rename::Rule::default(),
+    };
+    rule_args(&mut rule, args)?;
+    if rule.is_empty() {
+        return Err("nothing to change: give `find` (and `replace`), `lowercase_extension` or `jpeg_to_jpg`".into());
+    }
+    Ok(rule)
+}
+
+fn rule_args(rule: &mut crate::rename::Rule, args: &Value) -> Result<(), String> {
+    for (name, field) in [("find", &mut rule.find), ("replace", &mut rule.replace)] {
+        match args.get(name) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(t)) => *field = t.clone(),
+            Some(_) => return Err(format!("`{name}` must be text")),
+        }
+    }
+    if let Some(cs) = opt_bool(args, "case_sensitive")? {
+        rule.ignore_case = !cs;
+    }
+    if let Some(b) = opt_bool(args, "lowercase_extension")? {
+        rule.lowercase_extension = b;
+    }
+    if let Some(b) = opt_bool(args, "jpeg_to_jpg")? {
+        rule.jpeg_to_jpg = b;
+    }
+    Ok(())
+}
+
+/// The pictures of preview_rename / rename_pictures: `keys`, or every picture of `folder`.
+fn rename_keys(host: &dyn Host, args: &Value) -> Result<Vec<String>, String> {
+    match opt_str(args, "folder") {
+        Some(f) if args.get("keys").is_none() => {
+            let path = library_dir(host, f)?;
+            let keys: Vec<String> = host.folders().iter().filter(|g| g.path == path).flat_map(|g| g.photos.iter()).filter_map(|&id| host.photos().get(id)).map(|p| p.key.clone()).collect();
+            if keys.is_empty() {
+                return Err(format!("the folder {path:?} has no pictures"));
+            }
+            Ok(keys)
+        }
+        Some(_) => Err("give `keys` or `folder`, not both".into()),
+        None => Ok(ids(host, args)?.into_iter().map(|id| host.photos()[id].key.clone()).collect()),
+    }
+}
+
+/// Plan a batch rename from a command's parameters.
+fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<crate::rename::Plan, String> {
+    let keys = rename_keys(host, args)?;
+    let rule = rename_rule(host, args)?;
+    let snap = host.rename_snapshot(&crate::rename::dirs_of(&keys));
+    Ok(crate::rename::plan(&keys, &rule, &snap))
+}
+
+fn rename_rule_json(r: &crate::rename::Rule) -> Value {
+    json!({ "find": r.find, "replace": r.replace, "case_sensitive": !r.ignore_case, "lowercase_extension": r.lowercase_extension, "jpeg_to_jpg": r.jpeg_to_jpg })
+}
+
 fn moved_reply(m: Moves) -> Result<Outcome, String> {
     if m.done.is_empty()
         && let Some(e) = m.failed.first()
@@ -1160,6 +1285,16 @@ fn moved_reply(m: Moves) -> Result<Outcome, String> {
     }
     let moved: Vec<Value> = m.done.iter().map(|(a, b)| json!({ "from": a, "to": b })).collect();
     Ok(Outcome::Now(Reply::json(json!({ "moved": moved, "not_moved": m.failed }))))
+}
+
+/// The answer of rename_pictures / undo_rename.
+fn renamed_reply(ex: crate::rename::Executed, skipped: usize) -> Result<Outcome, String> {
+    let stranded = crate::rename::stranded_text(&ex);
+    if ex.done.is_empty() {
+        return Err([ex.error, stranded].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    }
+    let renamed: Vec<Value> = ex.done.iter().map(|m| json!({ "from": m.from, "to": m.to })).collect();
+    Ok(Outcome::Now(Reply::json(json!({ "renamed": renamed, "skipped": skipped, "error": ex.error, "stranded": stranded }))))
 }
 
 fn existing_dir(path: &str) -> Result<PathBuf, String> {
@@ -2156,6 +2291,86 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let to = crate::files::renamed_file(&key, str_arg(args, "name")?)?;
             moved_reply(move_on_disk(host, &[(key, to)]))
         }
+        "preview_rename" => {
+            let plan = rename_plan(host, args)?;
+            let rows: Vec<Value> = plan
+                .rows
+                .iter()
+                .map(|r| {
+                    let mut v = json!({ "from": r.from, "to": r.to, "role": r.role });
+                    match &r.status {
+                        crate::rename::Status::Skipped(p) => {
+                            v["status"] = json!("skipped");
+                            v["problem"] = serde_json::to_value(p).unwrap_or(Value::Null);
+                            v["reason"] = json!(p.text());
+                        }
+                        s => v["status"] = serde_json::to_value(s).ok().and_then(|s| s.get("status").cloned()).unwrap_or(Value::Null),
+                    }
+                    v
+                })
+                .collect();
+            now(json!({ "files": rows, "counts": plan.counts(), "plan": plan.fingerprint() }))
+        }
+        "rename_pictures" => {
+            let want = str_arg(args, "plan")?;
+            let plan = rename_plan(host, args)?;
+            if plan.fingerprint() != want {
+                return Err("the files changed since the preview (or the parameters differ): call preview_rename again".into());
+            }
+            let c = plan.counts();
+            if c.skipped > 0 && opt_bool(args, "skip_conflicts")? != Some(true) {
+                return Err(format!("{} file(s) can't be renamed (see preview_rename); pass skip_conflicts: true to rename the others", c.skipped));
+            }
+            let moves = plan.moves();
+            if moves.is_empty() {
+                return Err("nothing to rename".into());
+            }
+            let ex = crate::rename::apply(host, &moves);
+            renamed_reply(ex, c.skipped)
+        }
+        "undo_rename" => {
+            let list = match args.get("renamed") {
+                Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200_000 => a,
+                _ => return Err("`renamed` must be the list answered by rename_pictures".into()),
+            };
+            let mut moves = vec![];
+            for v in list {
+                let (Some(from), Some(to)) = (v.get("from").and_then(Value::as_str), v.get("to").and_then(Value::as_str)) else {
+                    return Err("each entry of `renamed` needs `from` and `to`".into());
+                };
+                let e = crate::rename::entry_of(Path::new(to)).ok_or_else(|| format!("{to:?} is not there any more"))?;
+                moves.push(crate::rename::Move { from: to.to_string(), to: from.to_string(), len: e.len, modified: e.modified });
+            }
+            let ex = crate::rename::apply(host, &moves);
+            renamed_reply(ex, 0)
+        }
+        "rename_presets" => {
+            let action = str_arg(args, "action")?;
+            match action {
+                "list" => {}
+                "save" => {
+                    let name = str_arg(args, "name")?;
+                    let mut rule = crate::rename::find_preset(&host.store().rename_presets, name).map(|p| p.rule.clone()).unwrap_or_default();
+                    rule_args(&mut rule, args)?;
+                    if rule.is_empty() {
+                        return Err("a preset must change something: give `find`, `lowercase_extension` or `jpeg_to_jpg`".into());
+                    }
+                    crate::rename::save_preset(&mut host.store_mut().rename_presets, name, &rule)?;
+                }
+                "delete" => {
+                    let name = str_arg(args, "name")?.trim().to_lowercase();
+                    let presets = &mut host.store_mut().rename_presets;
+                    let before = presets.len();
+                    presets.retain(|p| p.name.to_lowercase() != name);
+                    if presets.len() == before {
+                        return Err(format!("no rename preset is named {name:?}"));
+                    }
+                }
+                _ => return Err("`action` must be list, save or delete".into()),
+            }
+            let list: Vec<Value> = host.store().rename_presets.iter().map(|p| json!({ "name": p.name, "rule": rename_rule_json(&p.rule) })).collect();
+            now(json!({ "presets": list }))
+        }
         "move_pictures" => {
             let chosen = ids(host, args)?;
             let folder = str_arg(args, "folder")?;
@@ -2524,7 +2739,7 @@ impl Host for Headless {
 pub fn read_only(name: &str) -> bool {
     matches!(
         name,
-        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals"
+        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals" | "preview_rename"
     )
 }
 
@@ -2916,6 +3131,110 @@ mod tests {
 
     fn call(h: &mut Headless, name: &str, args: Value) -> Result<Value, String> {
         run(h, name, &args)?.finish().map(|r| r.value)
+    }
+
+    /// Batch rename through the commands: the preview, the plan checked before renaming, the
+    /// notes, albums, edits and sidecars following the files, a case-only rename, and Undo.
+    #[test]
+    fn batch_rename_moves_files_sidecars_and_notes() {
+        let (dir, mut h, keys) = fixture("batchrename");
+        let pics = dir.join("pics");
+        // a raw file beside beach.jpg, and both kinds of sidecar
+        std::fs::write(pics.join("beach.NEF"), b"raw").unwrap();
+        std::fs::write(pics.join("beach.jpg.xmp"), b"<x/>").unwrap();
+        std::fs::write(pics.join("beach.xmp"), b"<y/>").unwrap();
+        h.rescan();
+        let raw = pics.join("beach.NEF").to_string_lossy().to_string();
+        assert!(h.find(&raw).is_some(), "the raw file is a picture of the library");
+        h.store.meta.entry(keys[0].clone()).or_default().rating = 4;
+        h.store.meta.entry(keys[0].clone()).or_default().tags.push("sea".into());
+        h.store.meta.entry(keys[0].clone()).or_default().edits.push(EditOp::Rotate(1));
+        h.store.meta.entry(keys[1].clone()).or_default().rating = 2;
+        h.store.albums.push(Album { name: "Trip".into(), keys: vec![keys[0].clone(), keys[1].clone()], server: false });
+        // nothing to change
+        assert!(call(&mut h, "preview_rename", json!({ "keys": [keys[0]] })).is_err());
+        // the preview changes nothing
+        let args = json!({ "keys": [keys[0]], "find": "beach", "replace": "Plage" });
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        assert_eq!(preview["counts"]["renamed"], 4, "{preview}");
+        assert!(pics.join("beach.jpg").is_file());
+        let roles: Vec<&str> = preview["files"].as_array().unwrap().iter().filter_map(|f| f["role"].as_str()).collect();
+        assert!(roles.contains(&"companion") && roles.contains(&"sidecar"), "{preview}");
+        // without the plan, or with another one: refused
+        assert!(call(&mut h, "rename_pictures", args.clone()).is_err());
+        let mut wrong = args.clone();
+        wrong["plan"] = json!("0000");
+        assert!(call(&mut h, "rename_pictures", wrong).is_err());
+        // a file changed since the preview: refused, nothing renamed
+        let mut go = args.clone();
+        go["plan"] = preview["plan"].clone();
+        std::fs::write(pics.join("beach.xmp"), b"<y>changed</y>").unwrap();
+        assert!(call(&mut h, "rename_pictures", go.clone()).is_err());
+        assert!(pics.join("beach.jpg").is_file());
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        go["plan"] = preview["plan"].clone();
+        let done = call(&mut h, "rename_pictures", go).unwrap();
+        assert_eq!(done["renamed"].as_array().unwrap().len(), 4, "{done}");
+        for n in ["Plage.jpg", "Plage.NEF", "Plage.jpg.xmp", "Plage.xmp"] {
+            assert!(pics.join(n).is_file(), "{n}");
+        }
+        assert!(!pics.join("beach.jpg").exists() && !pics.join("beach.xmp").exists());
+        let plage = pics.join("Plage.jpg").to_string_lossy().to_string();
+        let m = h.store.meta.get(&plage).expect("the notes followed");
+        assert_eq!((m.rating, m.tags.clone(), m.edits.len()), (4, vec!["sea".to_string()], 1));
+        assert!(!h.store.meta.contains_key(&keys[0]));
+        assert_eq!(h.store.albums[0].keys, vec![plage.clone(), keys[1].clone()]);
+        assert!(h.find(&plage).is_some(), "the library was scanned again");
+        // only the letter case, with the extensions in lower case
+        let case = json!({ "keys": [plage], "find": "Plage", "replace": "plage", "lowercase_extension": true });
+        let mut go = case.clone();
+        go["plan"] = call(&mut h, "preview_rename", case).unwrap()["plan"].clone();
+        let done2 = call(&mut h, "rename_pictures", go).unwrap();
+        let mut on_disk: Vec<String> = std::fs::read_dir(&pics).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        on_disk.sort();
+        assert_eq!(on_disk, ["hills.jpg", "plage.jpg", "plage.jpg.xmp", "plage.nef", "plage.xmp", "sunset.png"]);
+        assert_eq!(h.store.meta.get(&pics.join("plage.jpg").to_string_lossy().to_string()).map(|m| m.rating), Some(4));
+        // Undo, twice: the old names and notes again
+        call(&mut h, "undo_rename", json!({ "renamed": done2["renamed"] })).unwrap();
+        call(&mut h, "undo_rename", json!({ "renamed": done["renamed"] })).unwrap();
+        assert_eq!(std::fs::read(pics.join("beach.xmp")).unwrap(), b"<y>changed</y>");
+        assert!(pics.join("beach.NEF").is_file() && pics.join("beach.jpg.xmp").is_file());
+        assert_eq!(h.store.meta.get(&keys[0]).map(|m| m.rating), Some(4));
+        assert_eq!(h.store.albums[0].keys, keys[..2].to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_rename_conflicts_and_presets() {
+        let (dir, mut h, keys) = fixture("renameconflict");
+        h.rescan();
+        let folder = dir.join("pics").to_string_lossy().to_string();
+        // hills → beach: taken, so refused unless the others may go on
+        let args = json!({ "folder": folder, "find": "hills", "replace": "beach" });
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        assert_eq!(preview["counts"]["skipped"], 1, "{preview}");
+        let skipped = preview["files"].as_array().unwrap().iter().find(|f| f["status"] == "skipped").unwrap();
+        assert_eq!(skipped["problem"], "taken");
+        let mut go = args.clone();
+        go["plan"] = preview["plan"].clone();
+        assert!(call(&mut h, "rename_pictures", go.clone()).is_err(), "nothing else to rename");
+        assert!(dir.join("pics/hills.jpg").is_file() && dir.join("pics/beach.jpg").is_file());
+        // presets: saved, used, deleted
+        assert!(call(&mut h, "rename_presets", json!({ "action": "save", "name": "x" })).is_err());
+        call(&mut h, "rename_presets", json!({ "action": "save", "name": "Upper", "find": "sun", "replace": "SUN", "jpeg_to_jpg": true })).unwrap();
+        let list = call(&mut h, "rename_presets", json!({ "action": "list" })).unwrap();
+        assert_eq!(list["presets"][0]["rule"]["find"], "sun");
+        let p = call(&mut h, "preview_rename", json!({ "keys": [keys[2]], "preset": "upper" })).unwrap();
+        assert!(p["files"][0]["to"].as_str().unwrap().ends_with("SUNset.png"), "{p}");
+        assert!(call(&mut h, "preview_rename", json!({ "keys": [keys[2]], "preset": "none such" })).is_err());
+        call(&mut h, "rename_presets", json!({ "action": "delete", "name": "UPPER" })).unwrap();
+        assert!(h.store.rename_presets.is_empty());
+        // bad parameters are errors
+        for bad in [json!({ "keys": [keys[0]], "find": 3 }), json!({ "keys": [keys[0]], "folder": folder, "find": "a" }), json!({ "keys": ["/nowhere.jpg"], "find": "a" })] {
+            assert!(call(&mut h, "preview_rename", bad).is_err());
+        }
+        assert!(call(&mut h, "undo_rename", json!({ "renamed": [] })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

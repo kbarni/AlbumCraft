@@ -217,6 +217,8 @@ pub enum Undo {
     Folders { roots: Vec<String>, excluded: Vec<String> },
     /// Files or folders moved or renamed on disk: (old path, new path).
     Moved(Vec<(String, String)>),
+    /// Files renamed together by a batch rename (`rename`), with their size and date.
+    Renamed(Vec<crate::rename::Move>),
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
     /// (by key) and the tag hierarchy as they were.
     Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String> },
@@ -352,6 +354,8 @@ pub enum Dialog {
     /// Rename a picture file (`folder` false, by key) or a folder (by path) on disk; `error`
     /// says why the last try failed.
     Rename { path: String, folder: bool, name: String, error: String },
+    /// Rename many pictures at once (`batch_rename_view`).
+    BatchRename(Box<crate::batch_rename_view::BatchRename>),
     /// Move pictures or a folder into another folder of the library.
     MoveTo { what: crate::file_actions::Moving, filter: String, error: String },
     /// Make a movie of the tray (`hd` = 1920×1080, else 1280×720).
@@ -2306,6 +2310,7 @@ impl App {
                 self.rescan();
             }
             Undo::Moved(done) => self.move_back(done),
+            Undo::Renamed(done) => self.undo_batch_rename(done),
             Undo::Dates(before) => self.undo_dates(before),
             Undo::Places(before) => self.undo_places(before),
             Undo::Faces(before) => {
@@ -3138,6 +3143,12 @@ impl crate::commands::Host for App {
     }
     fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
         self.lib.move_path(from, to)
+    }
+    fn rename_snapshot(&mut self, dirs: &[String]) -> crate::rename::Snapshot {
+        self.lib.rename_snapshot(dirs)
+    }
+    fn rename_files(&mut self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
+        self.lib.rename_files(moves)
     }
     fn show(&mut self, id: usize) -> Result<(), String> {
         if id >= self.photos.len() {
