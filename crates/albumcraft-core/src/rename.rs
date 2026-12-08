@@ -429,14 +429,29 @@ fn start_status(new: &str) -> Status {
 /// `snap`. Reads and changes nothing.
 pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
     let mut rows: Vec<Row> = vec![];
-    // the groups chosen, by folder: stem → the chosen names in it
+    // each folder's listing indexed once: by name, and by name without its extension (ASCII
+    // letters folded, for sidecars written in another case)
+    struct Index<'a> {
+        by_name: HashMap<&'a str, &'a Entry>,
+        by_stem: HashMap<String, Vec<&'a Entry>>,
+    }
+    let mut index: HashMap<&str, Index> = HashMap::new();
+    for (d, list) in &snap.dirs {
+        let mut ix = Index { by_name: HashMap::with_capacity(list.len()), by_stem: HashMap::with_capacity(list.len()) };
+        for e in list {
+            ix.by_name.insert(e.name.as_str(), e);
+            ix.by_stem.entry(split_name(&e.name).0.to_ascii_lowercase()).or_default().push(e);
+        }
+        index.insert(d.as_str(), ix);
+    }
+    // the groups chosen: (folder, name without extension)
     let mut groups: Vec<(String, String)> = vec![];
     let mut chosen: HashSet<String> = HashSet::new();
     let mut group_of: HashMap<(String, String), usize> = HashMap::new();
     for key in keys {
         let local = !key.starts_with(crate::imaging::SAMPLE_PREFIX) && !crate::remote::is_remote(key);
         let dn = dir_and_name(key);
-        let found = dn.as_ref().and_then(|(d, n)| snap.dirs.get(d).and_then(|l| l.iter().find(|e| &e.name == n)));
+        let found = dn.as_ref().and_then(|(d, n)| index.get(d.as_str()).and_then(|ix| ix.by_name.get(n.as_str()).copied()));
         match (local, dn, found) {
             (true, Some((d, n)), Some(e)) if e.is_file => {
                 let stem = split_name(&n).0.to_string();
@@ -456,9 +471,11 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
     }
     // each group: its pictures, their sidecars
     for (g, (dir, stem)) in groups.iter().enumerate() {
-        let Some(list) = snap.dirs.get(dir) else { continue };
+        let Some(ix) = index.get(dir.as_str()) else { continue };
+        let near = |base: &str| ix.by_stem.get(&base.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
         let new_stem = replace_all(stem, &rule.find, &rule.replace, rule.ignore_case);
-        let mut members: Vec<&Entry> = list.iter().filter(|e| e.is_file && split_name(&e.name).0 == stem && is_picture(split_name(&e.name).1)).collect();
+        let same_stem = near(stem);
+        let mut members: Vec<&Entry> = same_stem.iter().copied().filter(|e| e.is_file && split_name(&e.name).0 == stem && is_picture(split_name(&e.name).1)).collect();
         members.sort_by(|a, b| a.name.cmp(&b.name));
         let mut new_of: HashMap<&str, String> = HashMap::new();
         for e in &members {
@@ -469,8 +486,12 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
             rows.push(Row { status: start_status(&to), to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified });
         }
         // files of the same name that are not pictures: they share `photo.xmp`
-        let others = list.iter().any(|e| split_name(&e.name).0 == stem && !is_picture(split_name(&e.name).1) && !is_xmp(split_name(&e.name).1));
-        for e in list.iter().filter(|e| e.is_file && is_xmp(split_name(&e.name).1)) {
+        let others = same_stem.iter().any(|e| split_name(&e.name).0 == stem && !is_picture(split_name(&e.name).1) && !is_xmp(split_name(&e.name).1));
+        // the sidecars that can be this group's: photo.xmp, and photo.jpg.xmp for each picture
+        let mut candidates: Vec<&Entry> = same_stem.iter().copied().chain(members.iter().flat_map(|m| near(&m.name).iter().copied())).filter(|e| e.is_file && is_xmp(split_name(&e.name).1)).collect();
+        candidates.sort_by(|a, b| a.name.cmp(&b.name));
+        candidates.dedup_by(|a, b| a.name == b.name);
+        for e in candidates {
             let (base, xmp_ext) = split_name(&e.name);
             let xmp_ext = xmp_ext.unwrap_or("xmp");
             let from = join(dir, &e.name);
