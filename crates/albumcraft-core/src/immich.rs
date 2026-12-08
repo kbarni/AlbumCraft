@@ -31,6 +31,7 @@ pub mod copy;
 pub mod edits;
 pub mod people;
 pub mod send;
+mod journal;
 mod write;
 pub use write::{local_text, path_of as tag_path, Op};
 
@@ -368,14 +369,19 @@ struct Sent {
     unsynced: bool,
 }
 
-/// The queue and the notes used to produce it are one checkpoint.
+/// The queue and the notes used to produce it are one checkpoint (`writes.json`); what
+/// happens to the queue between two checkpoints is in the journal (`journal.rs`).
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 struct WriteState {
     sent: Sent,
     queue: write::Queue,
-    /// The request may have reached Immich. A restart cannot safely send it again.
+    /// A request that is not safe to send twice may have reached Immich: it is looked up on
+    /// the server before being sent again (`Engine::recover`).
     in_flight: Vec<u64>,
+    /// When each of those was sent, and what had its name on the server before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    begun: BTreeMap<u64, journal::Begun>,
     notes: Option<LibraryPart>,
     awaiting_readback: bool,
     /// The ID-keyed album checkpoint was already restored before opening the window.
@@ -387,9 +393,8 @@ struct WriteState {
     /// The separate legacy files may describe different saves even at the same generation.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     legacy_queue: bool,
-    /// Legacy creations have no durable request marker. Ask before replaying each one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    legacy_review: Vec<u64>,
+    /// Counts the checkpoints written: the journal names the one it follows.
+    epoch: u64,
 }
 
 impl WriteState {
@@ -432,6 +437,10 @@ pub struct Engine {
     writes: Mutex<WriteState>,
     sending: Mutex<()>,
     write_lock: Mutex<Option<std::fs::File>>,
+    /// The journal of the checkpoint last written (None: the next change writes a checkpoint).
+    journal: Mutex<Option<journal::Journal>>,
+    /// Unix seconds at which the last complete sync started (`Engine::recover`).
+    synced_at: std::sync::atomic::AtomicI64,
     status: Mutex<Status>,
     /// Sync now rather than at the next tick (the window asked for a rescan).
     poke: AtomicBool,
@@ -473,36 +482,61 @@ impl Engine {
         let conn = account.connection();
         let address = Address::parse(&account.address).map_err(|e| e.to_string())?;
         let write_lock = data.as_deref().map(lock_write_state).transpose()?;
+        let mut journal = None;
         let (mut mirror, mut writes) = if let Some(dir) = &data {
             let mirror = read_state(&dir.join("mirror.json"))?.unwrap_or_default();
-            let writes = match read_state(&dir.join("writes.json"))? {
-                Some(writes) => writes,
+            let journal_path = dir.join("writes.journal");
+            let writes = match read_state::<WriteState>(&dir.join("writes.json"))? {
+                Some(mut writes) => {
+                    match journal::read(&journal_path, writes.epoch)? {
+                        Some(replay) if replay.current => {
+                            for record in &replay.records {
+                                writes.apply(record);
+                            }
+                            journal = Some(replay.end);
+                        }
+                        _ => journal = Some(0),
+                    }
+                    writes
+                }
                 None => {
+                    if journal::read(&journal_path, 0)?.is_some_and(|r| !r.records.is_empty()) {
+                        return Err(write_state_error("writes.journal has changes but writes.json is missing"));
+                    }
                     let queue = read_state::<write::Queue>(&dir.join("queue.json"))?.unwrap_or_default();
                     let sent = read_state::<Sent>(&dir.join("sent.json"))?;
                     if sent.is_none() && !queue.ops.is_empty() {
                         return Err(write_state_error("queue.json has changes but sent.json is missing"));
                     }
                     let legacy_queue = !queue.ops.is_empty();
-                    let legacy_review = queue.ops.iter().filter_map(|(seq, op)| op.uncertain().then_some(*seq)).collect();
-                    WriteState { sent: sent.unwrap_or_default(), queue, legacy_queue, legacy_review, ..WriteState::default() }
+                    // an older version made albums and people without a mark before sending:
+                    // each is looked up on the server before it is made (`Engine::recover`)
+                    let in_flight = queue.ops.iter().filter_map(|(seq, op)| op.uncertain().then_some(*seq)).collect();
+                    WriteState { sent: sent.unwrap_or_default(), queue, legacy_queue, in_flight, ..WriteState::default() }
                 }
             };
             if !writes.queue.valid() {
                 return Err(write_state_error("invalid sequence numbers in the Immich queue"));
             }
             let mut active = BTreeSet::new();
-            if writes.in_flight.iter().any(|seq| {
-                !active.insert(*seq) || writes.queue.ops.binary_search_by_key(seq, |(seq, _)| *seq).is_err()
-            }) {
+            if writes.in_flight.iter().any(|seq| !active.insert(*seq) || !writes.queue.contains(*seq)) {
                 return Err(write_state_error("invalid in-flight sequence numbers in the Immich queue"));
             }
             (mirror, writes)
         } else {
             (Mirror::default(), WriteState::default())
         };
+        // the journal to append to: as read (a cut last line removed), or a new one when it
+        // belonged to an older checkpoint; None (before any checkpoint): the first change writes one
+        let journal = match (&data, journal) {
+            (Some(dir), Some(end)) if end > 0 => journal::Journal::open(&dir.join("writes.journal"), end).ok(),
+            (Some(dir), Some(_)) => journal::Journal::create(&dir.join("writes.journal"), writes.epoch).ok(),
+            _ => None,
+        };
         mirror.me = account.user_id.clone();
         writes.in_flight.retain(|seq| writes.queue.ops.iter().any(|(id, op)| id == seq && op.uncertain()));
+        let in_flight = writes.in_flight.clone();
+        writes.begun.retain(|seq, _| in_flight.contains(seq));
         writes.queue.protected.clone_from(&writes.in_flight);
         let status = Status { signed_out: auth.is_none(), pictures: mirror.assets.values().filter(|a| shown(&mirror, a)).count(), waiting: writes.queue.ops.len(), interrupted_write: !writes.in_flight.is_empty(), interrupted_detail: writes.interrupted_detail(), write_error: (!writes.in_flight.is_empty()).then(|| write::uncertain_write().to_string()), ..Status::default() };
         Ok(Arc::new(Engine {
@@ -515,6 +549,8 @@ impl Engine {
             writes: Mutex::new(writes),
             sending: Mutex::new(()),
             write_lock: Mutex::new(write_lock),
+            journal: Mutex::new(journal),
+            synced_at: std::sync::atomic::AtomicI64::new(i64::MIN),
             status: Mutex::new(status),
             poke: AtomicBool::new(true),
             no_ocr: AtomicBool::new(false),
@@ -871,19 +907,82 @@ impl Engine {
         Ok(ch)
     }
 
+    /// Replace the write state with `next`, saved whole as a new checkpoint (with an empty
+    /// journal after it). On failure nothing changes.
     fn commit_writes(&self, current: &mut WriteState, mut next: WriteState) -> Result<(), String> {
         next.queue.protected.clone_from(&next.in_flight);
         if let Some(dir) = &self.data {
+            next.epoch = current.epoch.checked_add(1).ok_or_else(|| write_state_error("checkpoint count exhausted"))?;
             let bytes = serde_json::to_vec(&next).map_err(write_state_error)?;
             self.persist(&dir.join("writes.json"), &bytes)?;
+            // the old journal names the old checkpoint: never read again with this one. Without
+            // a new one, the next change writes a checkpoint again.
+            let fresh = journal::Journal::create(&dir.join("writes.journal"), next.epoch).ok();
+            *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = fresh;
         }
-        self.set_status(|s| {
-            s.waiting = next.queue.ops.len();
-            s.interrupted_write = !next.in_flight.is_empty();
-            s.interrupted_detail = next.interrupted_detail();
-        });
+        self.write_status(&next);
         *current = next;
         Ok(())
+    }
+
+    /// Apply one change to the write state, recorded in the journal first (flushed to the disk
+    /// when it must not be lost: `Record::durable`). Without a journal, a checkpoint is written;
+    /// a journal grown large is folded into one. On failure nothing changes.
+    fn record(&self, writes: &mut WriteState, record: journal::Record) -> Result<(), String> {
+        if self.data.is_none() {
+            writes.apply(&record);
+            self.write_status(writes);
+            return Ok(());
+        }
+        let appended = {
+            let lock = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if lock.is_none() {
+                return Err(write_state_error("this Immich connection has closed"));
+            }
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            match journal.as_mut().map(|j| j.append(&record)) {
+                Some(Ok(true)) => Some(journal.as_ref().map_or(0, journal::Journal::len)),
+                Some(Ok(false)) | None => None,
+                Some(Err((e, broken))) => {
+                    if broken {
+                        *journal = None;
+                    }
+                    return Err(e);
+                }
+            }
+        };
+        match appended {
+            Some(len) => {
+                writes.apply(&record);
+                self.write_status(writes);
+                if len > journal::COMPACT_AFTER {
+                    // the records are safe in the journal: a failure here only delays folding
+                    let _ = self.commit_writes(writes, writes.clone());
+                }
+                Ok(())
+            }
+            None => {
+                let mut next = writes.clone();
+                next.apply(&record);
+                self.commit_writes(writes, next)
+            }
+        }
+    }
+
+    /// Flush the records appended without flushing (`Record::durable`).
+    fn flush_journal(&self) -> Result<(), String> {
+        match self.journal.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            Some(j) => j.flush(),
+            None => Ok(()),
+        }
+    }
+
+    fn write_status(&self, writes: &WriteState) {
+        self.set_status(|s| {
+            s.waiting = writes.queue.ops.len();
+            s.interrupted_write = !writes.in_flight.is_empty();
+            s.interrupted_detail = writes.interrupted_detail();
+        });
     }
 
     fn persist(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -899,7 +998,9 @@ impl Engine {
     pub fn retire_after<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         self.with_sender(|| {
             let result = action()?;
-            self.write_lock.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let mut lock = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.journal.lock().unwrap_or_else(PoisonError::into_inner).take();
+            lock.take();
             Ok(result)
         })
     }
@@ -929,6 +1030,7 @@ impl Engine {
         if self.client.auth().is_none() {
             return Err(api::Error::Unauthorized);
         }
+        let started = now_secs();
         let mut changed = false;
         // pictures new since a complete reading: their tags are asked for below (the stream
         // has no tags)
@@ -1044,10 +1146,13 @@ impl Engine {
         self.client.sync_ack(&acks)?;
         writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         if writes.awaiting_readback {
-            let mut next = writes.clone();
-            next.awaiting_readback = false;
-            self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
+            self.record(&mut writes, journal::Record::ReadBack).map_err(api::Error::Local)?;
             changed = true;
+        }
+        drop(writes);
+        // what the server has now includes everything sent before this sync started
+        if self.mirror.read().unwrap_or_else(PoisonError::into_inner).complete {
+            self.synced_at.store(started, Ordering::Relaxed);
         }
         Ok(changed)
     }
@@ -1809,7 +1914,7 @@ mod tests {
         let reopened = Engine::open_in(sample.account.clone(), Some(dir.path().into()), None).unwrap();
         let writes = reopened.writes.lock().unwrap();
         assert_eq!(writes.queue.ops, queue.ops);
-        assert_eq!(writes.legacy_review, vec![queue.ops[1].0]);
+        assert_eq!(writes.in_flight, vec![queue.ops[1].0], "the creation is looked up before it is sent");
     }
 
     #[test]

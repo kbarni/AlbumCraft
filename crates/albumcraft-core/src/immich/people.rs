@@ -202,20 +202,21 @@ impl Engine {
         };
         {
             let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut next = writes.clone();
+            let mut people = vec![];
             for k in &renamed_person {
-                if let Some(s) = next.sent.notes.get_mut(k) {
+                if let Some(s) = writes.sent.notes.get(k) {
+                    let mut names = s.people.clone();
                     if let Some(r) = &removed {
-                        s.people.retain(|p| p != r);
+                        names.retain(|p| p != r);
                     }
-                    if !s.people.contains(&now) {
-                        s.people.push(now.clone());
-                        s.people.sort();
+                    if !names.contains(&now) {
+                        names.push(now.clone());
+                        names.sort();
                     }
+                    people.push((k.clone(), names));
                 }
             }
-            next.queue.push(op);
-            self.commit_writes(&mut writes, next)?;
+            self.record(&mut writes, super::journal::Record::Queued { ops: vec![op], people })?;
         }
         self.send_soon();
         Ok(FaceNamed { removed, name: now })
@@ -294,17 +295,18 @@ impl Engine {
         };
         {
             let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut next = writes.clone();
+            let mut people = vec![];
             for k in pictures {
-                if let Some(s) = next.sent.notes.get_mut(k)
+                if let Some(s) = writes.sent.notes.get(k)
                     && !s.people.contains(&name)
                 {
-                    s.people.push(name.clone());
-                    s.people.sort();
+                    let mut names = s.people.clone();
+                    names.push(name.clone());
+                    names.sort();
+                    people.push((k.clone(), names));
                 }
             }
-            next.queue.push(op);
-            self.commit_writes(&mut writes, next)?;
+            self.record(&mut writes, super::journal::Record::Queued { ops: vec![op], people })?;
         }
         self.send_soon();
         Ok(named)
@@ -314,9 +316,7 @@ impl Engine {
     pub fn hide_person(&self, person: &str, hidden: bool) -> Result<(), String> {
         api::client::check_id(person).map_err(|e| e.to_string())?;
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = writes.clone();
-        next.queue.push(Op::PersonHide { person: person.to_string(), hidden });
-        self.commit_writes(&mut writes, next)?;
+        self.record(&mut writes, super::journal::Record::Queued { ops: vec![Op::PersonHide { person: person.to_string(), hidden }], people: vec![] })?;
         self.send_soon();
         Ok(())
     }

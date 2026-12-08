@@ -56,15 +56,17 @@ pub enum Op {
 }
 
 impl Op {
+    /// Sending it twice would make two albums or people: before it is sent again after an
+    /// interruption, the server is looked at (`Engine::recover`). Every other change gives the
+    /// same result when sent twice (a merge of a person already merged is skipped).
     pub(super) fn uncertain(&self) -> bool {
-        matches!(self, Self::AlbumCreate { .. } | Self::FaceNewPerson { .. } | Self::PersonMerge { .. })
+        matches!(self, Self::AlbumCreate { .. } | Self::FaceNewPerson { .. })
     }
 
     pub(super) fn recovery_detail(&self) -> Option<String> {
         match self {
             Self::AlbumCreate { name, .. } => Some(crate::msg!("immich-recover-album", "Create album “{name}”", name = name.clone()).into()),
             Self::FaceNewPerson { name, .. } => Some(crate::msg!("immich-recover-person", "Create person “{name}”", name = name.clone()).into()),
-            Self::PersonMerge { into, from } => Some(crate::msg!("immich-recover-merge", "Merge person {from} into {into}", from = from.clone(), into = into.clone()).into()),
             _ => None,
         }
     }
@@ -81,7 +83,7 @@ impl Op {
         }
     }
 
-    fn album(&self) -> Option<&str> {
+    pub(super) fn album(&self) -> Option<&str> {
         match self {
             Op::AlbumCreate { album, .. } | Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } | Op::AlbumRename { album, .. } | Op::AlbumDelete { album } => Some(album),
             _ => None,
@@ -555,56 +557,86 @@ impl Engine {
     /// Send the waiting changes. Returns how many were taken by the server; stops at the first
     /// failure that isn't the server refusing the change (no network, signed out, the server
     /// failing), which is returned. `refused` is called with a message for each change dropped.
+    ///
+    /// Each change the server took is recorded in the journal as it is answered (flushed once
+    /// at the end: a change whose record is lost in a crash is sent again, which gives the same
+    /// result). A change that is not safe to send twice is recorded, flushed, before it is sent.
     pub fn send_queue(&self, refused: &dyn Fn(String)) -> Result<usize, api::Error> {
         let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         let ops = {
-            let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
             if !writes.in_flight.is_empty() {
-                return Err(uncertain_write());
+                self.recover(&mut writes, false).map_err(api::Error::Local)?;
+                if !writes.in_flight.is_empty() {
+                    return Err(uncertain_write());
+                }
+                self.set_status(|s| s.write_error = None);
             }
             writes.queue.ops.iter().take(1_000).cloned().collect::<Vec<_>>()
         };
         if ops.is_empty() {
             return Ok(0);
         }
-        let denied: HashSet<_> = {
+        let denied: Vec<u64> = {
             let mirror = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
             ops.iter().filter(|(_, op)| !may_send(&mirror, op)).map(|(seq, _)| *seq).collect()
         };
-        let mut completed: Vec<_> = denied.iter().copied().collect();
         if !denied.is_empty() {
+            self.ack(&denied, false)?;
             refused(crate::msg!("immich-write-permission-changed", "Some queued changes could not be sent because access changed on Immich.").into());
         }
         let ops = ops.into_iter().filter(|(seq, _)| !denied.contains(seq)).collect();
-        let result = self.send_round(ops, refused, &mut completed);
-        if !completed.is_empty() {
-            if self.data.is_some() {
-                self.save_mirror().map_err(api::Error::Local)?;
-            }
-            self.done(&completed, None, true)?;
+        let mut tagged = vec![];
+        let result = self.send_round(ops, refused, &mut tagged);
+        // tags put on or taken off: the stream doesn't say, so the mirror keeps them, saved
+        // before the changes are marked as sent
+        let saved = if tagged.is_empty() {
+            Ok(())
+        } else {
+            let saved = if self.data.is_some() { self.save_mirror() } else { Ok(()) };
+            saved.map_err(api::Error::Local).and_then(|()| self.ack(&tagged, true))
+        };
+        let flushed = self.flush_journal().map_err(api::Error::Local);
+        let sent = result?;
+        saved?;
+        flushed?;
+        if sent > 0 {
             self.poke();
         }
-        result
+        Ok(sent)
     }
 
-    fn send_round(&self, ops: Vec<(u64, Op)>, refused: &dyn Fn(String), completed: &mut Vec<u64>) -> Result<usize, api::Error> {
+    /// The changes the server took (`readback`: the window waits for a sync) or refused.
+    fn ack(&self, seqs: &[u64], readback: bool) -> Result<(), api::Error> {
+        if seqs.is_empty() {
+            return Ok(());
+        }
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let readback = readback && self.data.is_some();
+        self.record(&mut writes, journal::Record::Done { seqs: seqs.to_vec(), readback }).map_err(api::Error::Local)
+    }
+
+    fn send_round(&self, ops: Vec<(u64, Op)>, refused: &dyn Fn(String), tagged: &mut Vec<u64>) -> Result<usize, api::Error> {
         let mut sent = 0;
-        let mut finish = |seqs: &[u64], r: Result<(), api::Error>, what: &str| -> Result<(), api::Error> {
+        // `later`: taken, but marked so only once the mirror is saved (tags)
+        let mut finish = |seqs: &[u64], r: Result<(), api::Error>, what: &str, later: bool| -> Result<(), api::Error> {
             match r {
                 Ok(()) => {
-                    completed.extend_from_slice(seqs);
                     sent += seqs.len();
-                    Ok(())
+                    if later {
+                        tagged.extend_from_slice(seqs);
+                        Ok(())
+                    } else {
+                        self.ack(seqs, true)
+                    }
                 }
                 Err(e) if keeps(&e) => {
-                    self.allow_retry()?;
+                    self.release(seqs)?;
                     Err(e)
                 }
                 Err(e) => {
                     refused(crate::msg!("immich-refused", "The server refused a change ({what}): {error}", what = what, error = e.to_string()).into());
-                    completed.extend_from_slice(seqs);
-                    Ok(())
-
+                    self.ack(seqs, false)
                 }
             }
         };
@@ -666,7 +698,7 @@ impl Engine {
                     continue;
                 }
                 rest(&ids);
-                finish(&seqs, self.client.update_assets(&ids, body.clone()), &self.names(&ids))?;
+                finish(&seqs, self.client.update_assets(&ids, body.clone()), &self.names(&ids), false)?;
             }
         }
         for (asset, v) in single {
@@ -703,7 +735,7 @@ impl Engine {
                 continue;
             }
             rest(std::slice::from_ref(&asset));
-            finish(&seqs, self.client.update_asset(&asset, serde_json::Value::Object(body)), &self.names(std::slice::from_ref(&asset)))?;
+            finish(&seqs, self.client.update_asset(&asset, serde_json::Value::Object(body)), &self.names(std::slice::from_ref(&asset)), false)?;
         }
         if !tags.is_empty() {
             // the tags put on pictures, made when missing; those taken off must exist already
@@ -714,7 +746,7 @@ impl Engine {
                 Err(e) if keeps(&e) => return Err(e),
                 Err(e) => {
                     let seqs: Vec<u64> = tags.iter().filter(|((_, on), _)| *on).flat_map(|(_, v)| v.iter().map(|x| x.0)).collect();
-                    finish(&seqs, Err(e), &wanted.join(", "))?;
+                    finish(&seqs, Err(e), &wanted.join(", "), false)?;
                     vec![]
                 }
             };
@@ -729,7 +761,7 @@ impl Engine {
                 let (seqs, ids) = split(&v);
                 let Some(tag) = tag else {
                     // taking off a tag the server doesn't have: nothing to do
-                    finish(&seqs, Ok(()), &path)?;
+                    finish(&seqs, Ok(()), &path, false)?;
                     continue;
                 };
                 if !self.begin_request(&seqs)? {
@@ -753,7 +785,7 @@ impl Engine {
                         m.tagged.remove(&tag);
                     }
                 }
-                finish(&seqs, r, &label)?;
+                finish(&seqs, r, &label, ok)?;
             }
         }
         // edit recipes, for pictures not written to in this round
@@ -767,7 +799,7 @@ impl Engine {
             }
             rest(std::slice::from_ref(asset));
             let r = self.send_edits(asset, recipe);
-            finish(&[*seq], r, &self.names(std::slice::from_ref(asset)))?;
+            finish(&[*seq], r, &self.names(std::slice::from_ref(asset)), false)?;
         }
         // albums and people, in the order they were made
         let mut albums_made = 0;
@@ -789,14 +821,14 @@ impl Engine {
             let r = match &op {
                 // an album whose making was refused: what followed can't be sent either
                 _ if op.album().is_some_and(|a| a.starts_with("new-")) && !matches!(op, Op::AlbumCreate { .. }) => Ok(()),
-                Op::AlbumCreate { album, name, assets } => match self.client.create_album(name, assets) {
+                Op::AlbumCreate { name, assets, .. } => match self.client.create_album(name, assets) {
                     Ok(id) => {
-                        self.done(&[seq], Some((album, &id, name, assets)), true)?;
-                        // The id mapping and removal of the create operation were committed together.
+                        // the new id and the end of the request in one record
+                        self.made(seq, &id)?;
+                        self.remember_album(&id, name, assets);
                         albums_made += 1;
                         continue;
                     }
-                    Err(e) if uncertain_create(&e) => return Err(uncertain_write()),
                     Err(e) => Err(e),
                 },
                 Op::AlbumAdd { album, assets } => self.client.add_to_album(album, assets),
@@ -804,42 +836,39 @@ impl Engine {
                 Op::AlbumRename { album, name } => self.client.rename_album(album, name),
                 Op::AlbumDelete { album } => self.client.delete_album(album),
                 Op::PersonName { person, name } => self.client.rename_person(person, name),
-                Op::PersonMerge { into, from } => self.client.merge_people(into, std::slice::from_ref(from)),
+                Op::PersonMerge { into, from } => {
+                    let merged = {
+                        let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+                        m.complete && !m.people.contains_key(from)
+                    };
+                    // merged already (sent before an interruption): nothing to send again
+                    if merged { Ok(()) } else { self.client.merge_people(into, std::slice::from_ref(from)) }
+                }
                 Op::PersonHide { person, hidden } => self.client.hide_person(person, *hidden),
                 Op::FaceMove { face, person } => self.client.reassign_face(person, face),
-                Op::FaceNewPerson { face, name } => match self.client.create_person(name) {
+                Op::FaceNewPerson { name, .. } => match self.client.create_person(name) {
                     // the person exists from here: a refused face stays theirs to give again
                     Ok(id) => {
                         self.person_made(&id, name);
                         if self.data.is_some() {
                             self.save_mirror().map_err(api::Error::Local)?;
                         }
-                        let move_face = Op::FaceMove { face: face.clone(), person: id };
-                        self.record_created_person(seq, move_face)?;
-                        // Leave the idempotent assignment queued for a later round.
+                        // the face's move to them stays queued (safe to send twice)
+                        self.made(seq, &id)?;
                         continue;
                     }
                     Err(e) => Err(e),
                 },
                 _ => Ok(()),
             };
-            if op.uncertain() {
-                if r.as_ref().is_err_and(uncertain_create) {
-                    return Err(uncertain_write());
-                }
-                if r.is_ok() && op.about_people() {
-                    self.person_done(&op);
-                    if self.data.is_some() {
-                        self.save_mirror().map_err(api::Error::Local)?;
-                    }
-                    self.done(&[seq], None, true)?;
-                    albums_made += 1;
-                    continue;
-                }
-            } else if r.is_ok() && op.about_people() {
+            // the server may have made it all the same: looked up before it is sent again
+            if op.uncertain() && r.as_ref().is_err_and(uncertain_create) {
+                return Err(uncertain_write());
+            }
+            if r.is_ok() && op.about_people() {
                 self.person_done(&op);
             }
-            finish(&[seq], r, &label)?;
+            finish(&[seq], r, &label, false)?;
         }
         Ok(sent + albums_made)
     }
@@ -882,98 +911,103 @@ impl Engine {
         Ok(())
     }
 
-    /// Record the sequences before the request. If another save superseded an operation
-    /// since the send round was planned, skip this batch and replan on the next round.
+    /// Before a request: false when another save replaced one of its changes since the round
+    /// was planned (the next round sends the new value). A change that is not safe to send
+    /// twice is recorded first, with what had its name on the server then.
     fn begin_request(&self, seqs: &[u64]) -> Result<bool, api::Error> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut uncertain = false;
+        let mut uncertain = None;
         for seq in seqs {
             let Ok(index) = writes.queue.ops.binary_search_by_key(seq, |(s, _)| *s) else {
                 return Ok(false);
             };
             let Some((_, op)) = writes.queue.ops.get(index) else { return Ok(false) };
-            uncertain |= op.uncertain();
-        }
-        if uncertain {
-            let mut next = writes.clone();
-            next.in_flight = seqs.to_vec();
-            let needs_review = next.legacy_review.iter().any(|seq| seqs.contains(seq));
-            next.legacy_review.retain(|seq| !seqs.contains(seq));
-            self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
-            if needs_review {
-                return Err(uncertain_write());
+            if op.uncertain() {
+                uncertain = Some((*seq, op.clone()));
             }
+        }
+        if let Some((seq, op)) = uncertain {
+            let known = {
+                let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+                same_name(&m, &op).into_iter().map(str::to_string).collect()
+            };
+            self.record(&mut writes, journal::Record::Begin { seq, known, at: now_secs() }).map_err(api::Error::Local)?;
         }
         Ok(true)
     }
 
-    /// The caller can safely retry an idempotent request or one the server did not accept.
-    fn allow_retry(&self) -> Result<(), api::Error> {
+    /// The server said it did not take the request (signed out, too busy): it may be sent
+    /// again as it is.
+    fn release(&self, seqs: &[u64]) -> Result<(), api::Error> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        if writes.in_flight.is_empty() {
+        if !writes.in_flight.iter().any(|seq| seqs.contains(seq)) {
             return Ok(());
         }
-        let mut next = writes.clone();
-        next.in_flight.clear();
-        self.commit_writes(&mut writes, next).map_err(api::Error::Local)
+        self.record(&mut writes, journal::Record::Release { seqs: seqs.to_vec() }).map_err(api::Error::Local)
     }
 
-    /// Commit the acknowledgement, including any new album id, in the same checkpoint.
-    fn done(&self, seqs: &[u64], album_id: Option<(&str, &str, &str, &[String])>, acknowledged: bool) -> Result<(), api::Error> {
+    /// The server made the album or person of `seq` with this id.
+    fn made(&self, seq: u64, id: &str) -> Result<(), api::Error> {
         let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = writes.clone();
-        let seqs: HashSet<_> = seqs.iter().copied().collect();
-        next.queue.ops.retain(|(s, _)| !seqs.contains(s));
-        next.in_flight.retain(|seq| !seqs.contains(seq));
-        next.legacy_review.retain(|seq| !seqs.contains(seq));
-        next.awaiting_readback |= acknowledged && self.data.is_some();
-        if let Some((temp, id, _, _)) = album_id {
-            for (_, op) in &mut next.queue.ops {
-                match op {
-                    Op::AlbumAdd { album, .. } | Op::AlbumRemove { album, .. } | Op::AlbumRename { album, .. } | Op::AlbumDelete { album } if album == temp => *album = id.to_string(),
-                    _ => {}
+        let readback = self.data.is_some();
+        self.record(&mut writes, journal::Record::Made { seq, id: id.to_string(), found: false, readback }).map_err(api::Error::Local)
+    }
+
+    /// Settle the requests that may have reached the server before an interruption (a crash,
+    /// no answer, the answer not saved). Once a complete sync that started `RECOVER_AFTER`
+    /// after the request shows the server as it is: an album or person of that name that was
+    /// not there before is the one made (taken, and an album's pictures added again); none
+    /// means it was never made (sent again). Several new ones are left to the user.
+    /// `asked`: the user chose Retry, so it is settled now with what is known (the first of
+    /// several found is taken; none found: sent again).
+    pub(super) fn recover(&self, writes: &mut WriteState, asked: bool) -> Result<(), String> {
+        let synced = self.synced_at.load(std::sync::atomic::Ordering::Relaxed);
+        for seq in writes.in_flight.clone() {
+            let Ok(index) = writes.queue.ops.binary_search_by_key(&seq, |(s, _)| *s) else { continue };
+            let Some((_, op)) = writes.queue.ops.get(index).cloned() else { continue };
+            let begun = writes.begun.get(&seq).cloned().unwrap_or_default();
+            let found: Vec<String> = {
+                let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+                let settled = m.complete && synced >= begun.at.saturating_add(RECOVER_AFTER);
+                if !settled && !asked {
+                    continue;
                 }
-            }
-            if let Some(entry) = next.sent.albums.remove(temp) {
-                next.sent.albums.insert(id.to_string(), entry);
-            }
-        }
-        self.commit_writes(&mut writes, next).map_err(api::Error::Local)?;
-        if let Some((_, id, name, assets)) = album_id {
-            self.remember_album(id, name, assets);
+                let mut found: Vec<String> = same_name(&m, &op).into_iter()
+                    .filter(|id| !begun.known.iter().any(|k| k == id) && !writes.sent.albums.contains_key(*id))
+                    .filter(|id| !matches!(op, Op::AlbumCreate { .. }) || m.album_role(id) == "owner")
+                    .map(str::to_string).collect();
+                found.sort();
+                if found.len() > 1 && !asked {
+                    continue;
+                }
+                found
+            };
+            let readback = self.data.is_some();
+            let record = match found.into_iter().next() {
+                Some(id) => journal::Record::Made { seq, id, found: true, readback },
+                None => journal::Record::Release { seqs: vec![seq] },
+            };
+            self.record(writes, record)?;
         }
         Ok(())
     }
 
-    fn record_created_person(&self, seq: u64, assignment: Op) -> Result<(), api::Error> {
-        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = writes.clone();
-        let index = next.queue.ops.binary_search_by_key(&seq, |(seq, _)| *seq)
-            .map_err(|_| uncertain_write())?;
-        let Some((_, op)) = next.queue.ops.get_mut(index) else { return Err(uncertain_write()) };
-        *op = assignment;
-        next.in_flight.retain(|id| *id != seq);
-        self.commit_writes(&mut writes, next).map_err(api::Error::Local)
-    }
-
+    /// The user's decision on an interrupted change: Retry (looked up on the server first,
+    /// `recover`) or Discard (dropped with what depends on it; nothing is undone on the server).
     pub fn resolve_interrupted(&self, retry: bool) -> Result<(), String> {
         self.with_sender(|| {
             let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut next = writes.clone();
-            if next.in_flight.is_empty() {
+            if writes.in_flight.is_empty() {
                 return Ok(());
             }
-            if !retry {
-                let albums: HashSet<_> = next.queue.ops.iter()
-                    .filter(|(seq, _)| next.in_flight.contains(seq))
-                    .filter_map(|(_, op)| op.album().map(str::to_string)).collect();
-                next.queue.ops.retain(|(seq, op)| {
-                    !next.in_flight.contains(seq) && !op.album().is_some_and(|id| albums.contains(id))
-                });
-                next.legacy_review.retain(|seq| next.queue.ops.binary_search_by_key(seq, |(seq, _)| *seq).is_ok());
+            if retry {
+                self.recover(&mut writes, true)?;
+            } else {
+                for seq in writes.in_flight.clone() {
+                    self.record(&mut writes, journal::Record::Discard { seq })?;
+                }
             }
-            next.in_flight.clear();
-            self.commit_writes(&mut writes, next)?;
+            drop(writes);
             self.set_status(|status| status.write_error = None);
             self.poke();
             self.send_soon();
@@ -1066,6 +1100,23 @@ impl Engine {
 /// How long a picture just written to is left alone (see `send_queue`).
 const REST: Duration = Duration::from_secs(5);
 
+/// Seconds after an interrupted request before a sync is trusted to show whether the server
+/// made what it asked for (a request cut off on this side may still be running there).
+pub(super) const RECOVER_AFTER: i64 = 60;
+
+/// The albums (any owner) or people that have the name an album or person made by `op` will
+/// have.
+fn same_name<'m>(m: &'m Mirror, op: &Op) -> Vec<&'m str> {
+    match op {
+        Op::AlbumCreate { name, .. } => m.albums.values().filter(|a| a.name == *name).map(|a| a.id.as_str()).collect(),
+        Op::FaceNewPerson { name, .. } => {
+            let name = crate::tags::key(name.trim());
+            m.people.values().filter(|p| crate::tags::key(p.name.trim()) == name).map(|p| p.id.as_str()).collect()
+        }
+        _ => vec![],
+    }
+}
+
 /// A malformed response can also follow a successful POST.
 fn uncertain_create(e: &api::Error) -> bool {
     match e {
@@ -1076,7 +1127,7 @@ fn uncertain_create(e: &api::Error) -> bool {
 }
 
 pub(super) fn uncertain_write() -> api::Error {
-    api::Error::Local(crate::msg!("immich-write-uncertain", "Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.").into())
+    api::Error::Local(crate::msg!("immich-write-uncertain", "Immich may have made an album or person before the connection was cut. AlbumCraft looks for it on the server before making it again; other changes wait until then.").into())
 }
 
 fn may_send(mirror: &Mirror, op: &Op) -> bool {
@@ -1176,6 +1227,44 @@ mod tests {
         seq
     }
 
+    fn queue(engine: &Engine, ops: Vec<Op>) {
+        let mut writes = engine.writes.lock().unwrap();
+        let mut next = writes.clone();
+        for op in ops {
+            next.queue.push(op);
+        }
+        engine.commit_writes(&mut writes, next).unwrap();
+    }
+
+    fn uuid(n: usize) -> String {
+        format!("{n:08x}-0000-4000-8000-000000000001")
+    }
+
+    /// An address where nothing answers: any request fails at once.
+    fn nobody() -> Account {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Account { address: format!("http://{}", listener.local_addr().unwrap()), ..Account::default() }
+    }
+
+    /// The server shows what it has now (a complete sync after the interruption).
+    fn server_has(engine: &Engine, albums: &[(&str, &str)], people: &[(&str, &str)]) {
+        let mut m = engine.mirror.write().unwrap();
+        m.complete = true;
+        for (id, name) in albums {
+            m.albums.insert(id.to_string(), api::sync::Album { id: id.to_string(), name: name.to_string(), ..Default::default() });
+        }
+        for (id, name) in people {
+            m.people.insert(id.to_string(), api::sync::Person { id: id.to_string(), name: name.to_string(), ..Default::default() });
+        }
+        drop(m);
+        engine.synced_at.store(now_secs() + RECOVER_AFTER, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn state(engine: &Engine) -> (Vec<(u64, Op)>, Vec<u64>, Vec<String>) {
+        let w = engine.writes.lock().unwrap();
+        (w.queue.ops.clone(), w.in_flight.clone(), w.sent.albums.keys().cloned().collect())
+    }
+
     #[test]
     fn legacy_checkpoint_replays_uncertain_field_update() {
         let dir = tempfile::tempdir().unwrap();
@@ -1194,8 +1283,10 @@ mod tests {
         assert_eq!(engine.waiting(), 1);
         assert!(!engine.status().interrupted_write);
         let before = std::fs::read(path.join("writes.json")).unwrap();
+        let journal = std::fs::read(path.join("writes.journal")).unwrap();
         assert!(engine.begin_request(&[1]).unwrap());
         assert_eq!(std::fs::read(path.join("writes.json")).unwrap(), before);
+        assert_eq!(std::fs::read(path.join("writes.journal")).unwrap(), journal, "an idempotent request leaves no mark");
     }
 
     #[test]
@@ -1211,25 +1302,49 @@ mod tests {
         assert_eq!(engine.given(), 7);
         assert_eq!(engine.load_notes().unwrap().server_generation, 7);
         assert_eq!(engine.waiting(), 1);
+        assert!(!engine.status().interrupted_write);
     }
 
     #[test]
-    fn legacy_creation_requires_a_decision_before_transmission() {
+    fn legacy_creation_is_looked_up_on_the_server_before_it_is_sent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         let mut queue = Queue::default();
         queue.push(Op::AlbumCreate { album: "new-1".into(), name: "Archive".into(), assets: vec![] });
         std::fs::write(path.join("queue.json"), serde_json::to_vec(&queue).unwrap()).unwrap();
         std::fs::write(path.join("sent.json"), b"{}").unwrap();
-        let engine = Engine::open_in(account(), Some(path.into()), None).unwrap();
-        assert_eq!(engine.begin_request(&[1]), Err(uncertain_write()));
+        let engine = Engine::open_in(nobody(), Some(path.into()), None).unwrap();
+        // an older version may have made it without saying so: not sent before the server is read
         assert!(engine.status().interrupted_write);
-        drop(engine);
+        assert_eq!(engine.send_queue(&|m| panic!("{m}")), Err(uncertain_write()));
+        server_has(&engine, &[("archive-id", "Archive")], &[]);
+        assert_eq!(engine.send_queue(&|m| panic!("{m}")), Ok(0), "found on the server: nothing is sent");
+        assert_eq!(engine.waiting(), 0);
+        assert!(!engine.status().interrupted_write);
+    }
 
-        let reopened = Engine::open_in(account(), Some(path.into()), None).unwrap();
-        assert!(reopened.status().interrupted_write);
-        reopened.resolve_interrupted(true).unwrap();
-        assert!(reopened.begin_request(&[1]).unwrap());
+    #[test]
+    fn interrupted_idempotent_requests_are_sent_again_without_asking() {
+        // the window was closed while 500 favourites were being sent
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "immich::write::tests::interruption_child", "--ignored"])
+            .env("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR", &data)
+            .env("ALBUMCRAFT_TEST_INTERRUPT_KIND", "favourites")
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(23), "{child:?}");
+        let (server, answered) = mock_requests(vec![("PUT /api/assets ", serde_json::json!({
+            "ids": (0..500).map(uuid).collect::<Vec<_>>(), "isFavorite": true
+        }), "")]);
+        let e = Engine::open_in(server, Some(data), None).unwrap();
+        assert_eq!(e.waiting(), 500);
+        assert!(!e.status().interrupted_write && e.status().write_error.is_none(), "nothing to decide");
+        assert!(e.take_changes(None).is_ok());
+        assert_eq!(e.send_queue(&|m| panic!("{m}")), Ok(500));
+        answered.join().unwrap();
+        assert_eq!(e.waiting(), 0);
     }
 
     #[test]
@@ -1243,12 +1358,7 @@ mod tests {
             ("PUT /api/faces/aaaaaaaa-0000-4000-8000-000000000001 ", serde_json::json!({"id":FACE}), "{}"),
         ]);
         let engine = Engine::open_in(account.clone(), Some(data.clone()), None).unwrap();
-        {
-            let mut writes = engine.writes.lock().unwrap();
-            let mut next = writes.clone();
-            next.queue.push(Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() });
-            engine.commit_writes(&mut writes, next).unwrap();
-        }
+        queue(&engine, vec![Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() }]);
         assert_eq!(engine.send_queue(&|message| panic!("{message}")).unwrap(), 0);
         let assignment = Op::FaceMove { face: FACE.into(), person: PERSON.into() };
         drop(engine);
@@ -1266,12 +1376,7 @@ mod tests {
         let data = dir.path().to_path_buf();
         let engine = Engine::open_in(account(), Some(data.clone()), None).unwrap();
         let seq = queue_album(&engine);
-        {
-            let mut writes = engine.writes.lock().unwrap();
-            let mut next = writes.clone();
-            next.queue.push(Op::AlbumRename { album: "different-id".into(), name: "Test".into() });
-            engine.commit_writes(&mut writes, next).unwrap();
-        }
+        queue(&engine, vec![Op::AlbumRename { album: "different-id".into(), name: "Test".into() }]);
         assert!(engine.begin_request(&[seq]).unwrap());
         engine.resolve_interrupted(false).unwrap();
         drop(engine);
@@ -1306,7 +1411,9 @@ mod tests {
         let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
         let seq = queue_album(&e);
         assert!(e.begin_request(&[seq]).unwrap());
-        e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true).unwrap();
+        let checkpoint = std::fs::read(data.join("writes.json")).unwrap();
+        e.made(seq, "server-id").unwrap();
+        assert_eq!(std::fs::read(data.join("writes.json")).unwrap(), checkpoint, "one record in the journal, not a checkpoint");
         drop(e);
 
         let reopened = Engine::open_in(account(), Some(data), None).unwrap();
@@ -1318,26 +1425,227 @@ mod tests {
     }
 
     #[test]
-    fn unable_to_save_acknowledgement_keeps_request_paused() {
+    fn an_album_made_whose_answer_was_not_saved_is_found_not_made_again() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("account");
+        let data = dir.path().to_path_buf();
         let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
         let seq = queue_album(&e);
         assert!(e.begin_request(&[seq]).unwrap());
-        let checkpoint = std::fs::read(data.join("writes.json")).unwrap();
-        let blocked = data.join("writes.json");
-        let backup = dir.path().join("saved");
-        std::fs::rename(&blocked, &backup).unwrap();
-        std::fs::create_dir(&blocked).unwrap();
-        assert!(matches!(e.done(&[seq], Some(("new-1", "server-id", "Test", &[])), true), Err(api::Error::Local(_))));
+        // the server made it, then the disk was full when its id was to be saved
+        e.journal.lock().unwrap().as_mut().unwrap().fault = Some(journal::Fault::DiskFull);
+        assert!(matches!(e.made(seq, &uuid(7)), Err(api::Error::Local(_))));
         assert_eq!(e.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
-
-        std::fs::remove_dir(&blocked).unwrap();
-        std::fs::rename(backup, &blocked).unwrap();
         drop(e);
-        assert_eq!(std::fs::read(data.join("writes.json")).unwrap(), checkpoint);
-        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+
+        let (server, answered) = mock_requests(vec![("PATCH /api/albums/00000007-0000-4000-8000-000000000001 ", serde_json::json!({"albumName":"New name"}), "{}")]);
+        let reopened = Engine::open_in(server, Some(data.clone()), None).unwrap();
+        assert!(reopened.status().interrupted_write);
+        // before a sync shows the server: still waiting, and nothing is made again
         assert_eq!(reopened.send_queue(&|_| panic!("the request must stay pending")), Err(uncertain_write()));
+        server_has(&reopened, &[(&uuid(7), "Test")], &[]);
+        assert_eq!(reopened.send_queue(&|m| panic!("{m}")), Ok(1), "only the rename is sent, to the album found");
+        answered.join().unwrap();
+        assert_eq!(state(&reopened), (vec![], vec![], vec![uuid(7)]));
+    }
+
+    #[test]
+    fn an_album_never_made_is_sent_again_once_the_server_shows_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        let seq = queue_album(&e);
+        // an album of that name that was there before is not taken for it
+        server_has(&e, &[("older", "Test")], &[]);
+        assert!(e.begin_request(&[seq]).unwrap());
+        drop(e);
+        let (server, answered) = mock_requests(vec![
+            ("POST /api/albums ", serde_json::json!({"albumName":"Test","assetIds":[]}), r#"{"id":"00000009-0000-4000-8000-000000000001"}"#),
+            ("PATCH /api/albums/00000009-0000-4000-8000-000000000001 ", serde_json::json!({"albumName":"New name"}), "{}"),
+        ]);
+        let reopened = Engine::open_in(server, Some(data), None).unwrap();
+        server_has(&reopened, &[("older", "Test")], &[]);
+        assert_eq!(reopened.send_queue(&|m| panic!("{m}")), Ok(2));
+        answered.join().unwrap();
+        assert_eq!(state(&reopened).0, vec![]);
+    }
+
+    #[test]
+    fn several_new_albums_of_that_name_wait_for_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        server_has(&e, &[("b-id", "Test"), ("a-id", "Test")], &[]);
+        assert_eq!(e.send_queue(&|_| panic!("ambiguous")), Err(uncertain_write()));
+        assert!(e.status().interrupted_write);
+        // Retry takes one of them rather than making a third
+        e.resolve_interrupted(true).unwrap();
+        assert_eq!(state(&e), (vec![(seq + 1, Op::AlbumRename { album: "a-id".into(), name: "New name".into() })], vec![], vec!["a-id".to_string()]));
+    }
+
+    #[test]
+    fn a_person_made_before_a_crash_is_found_and_given_the_face() {
+        const FACE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        server_has(&e, &[], &[("someone-else", "Sam")]);
+        queue(&e, vec![Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() }]);
+        assert!(e.begin_request(&[1]).unwrap());
+        drop(e);
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        server_has(&reopened, &[], &[(&uuid(3), " alex ")]);
+        let mut writes = reopened.writes.lock().unwrap();
+        reopened.recover(&mut writes, false).unwrap();
+        assert_eq!(writes.queue.ops, vec![(1, Op::FaceMove { face: FACE.into(), person: uuid(3) })]);
+        assert!(writes.in_flight.is_empty());
+    }
+
+    #[test]
+    fn a_merge_already_made_is_not_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(nobody(), Some(dir.path().into()), None).unwrap();
+        queue(&e, vec![Op::PersonMerge { into: uuid(1), from: uuid(2) }]);
+        server_has(&e, &[], &[(&uuid(1), "Alex")]);
+        assert_eq!(e.send_queue(&|m| panic!("{m}")), Ok(1));
+        assert_eq!(e.waiting(), 0);
+    }
+
+    #[test]
+    fn changes_from_the_server_arrive_while_a_creation_is_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        {
+            let mut m = e.mirror.write().unwrap();
+            m.assets.insert(uuid(1), Asset { id: uuid(1), kind: "IMAGE".into(), visibility: "timeline".into(), original_file_name: "a.jpg".into(), is_favorite: true, ..Asset::default() });
+        }
+        let changes = e.take_changes(None).unwrap();
+        assert!(changes.notes.iter().any(|(_, c)| c.flag == Some(Flag::Pick)), "{:?}", changes.notes);
+        assert!(e.status().interrupted_write);
+    }
+
+    #[test]
+    fn a_full_disk_or_a_failed_flush_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        e.hide_person(&uuid(1), true).unwrap();
+        let files = || (std::fs::read(data.join("writes.json")).unwrap(), std::fs::read(data.join("writes.journal")).unwrap());
+        let before = files();
+        for fault in [journal::Fault::DiskFull, journal::Fault::Flush] {
+            e.journal.lock().unwrap().as_mut().unwrap().fault = Some(fault);
+            assert!(e.hide_person(&uuid(2), true).is_err());
+            assert_eq!(e.waiting(), 1, "{fault:?}");
+            assert_eq!(files(), before, "{fault:?}");
+        }
+        e.hide_person(&uuid(2), true).unwrap();
+        drop(e);
+        assert_eq!(Engine::open_in(account(), Some(data), None).unwrap().waiting(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_refuses_changes_and_keeps_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("account");
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        queue(&e, vec![Op::Rating { asset: uuid(1), rating: Some(3) }]);
+        e.hide_person(&uuid(1), true).unwrap();
+        drop(e);
+        let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(&data.join("writes.journal"), 0o444);
+        mode(&data, 0o555);
+        let e = Engine::open_in(account(), Some(data.clone()), None);
+        // the lock file can't be made in a read-only folder when it is not there: it is
+        let e = e.unwrap();
+        assert_eq!(e.waiting(), 2, "read with its journal");
+        let error = e.hide_person(&uuid(2), true).unwrap_err();
+        assert!(error.contains("ermission"), "{error}");
+        assert_eq!(e.waiting(), 2);
+        mode(&data, 0o755);
+        e.hide_person(&uuid(2), true).unwrap();
+        drop(e);
+        assert_eq!(Engine::open_in(account(), Some(data), None).unwrap().waiting(), 3);
+    }
+
+    #[test]
+    fn records_fold_into_a_new_checkpoint_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        queue(&e, (0..20).map(|n| Op::Caption { asset: uuid(n), text: "x".into() }).collect());
+        let epoch = e.writes.lock().unwrap().epoch;
+        for seq in 1..=5 {
+            e.ack(&[seq], true).unwrap();
+        }
+        assert_eq!(e.writes.lock().unwrap().epoch, epoch, "acknowledgements go to the journal");
+        // past `COMPACT_AFTER`, the journal is folded into a checkpoint
+        let big = |n| Op::Edits { asset: uuid(n), ops: vec![crate::imaging::EditOp::Rotate(1); 200_000] };
+        let mut writes = e.writes.lock().unwrap();
+        e.record(&mut writes, journal::Record::Queued { ops: vec![big(98)], people: vec![] }).unwrap();
+        assert_eq!(writes.epoch, epoch);
+        e.record(&mut writes, journal::Record::Queued { ops: vec![big(99)], people: vec![] }).unwrap();
+        assert_eq!(writes.epoch, epoch + 1);
+        // too long for a journal line: a checkpoint holds it
+        let huge = Op::Edits { asset: uuid(97), ops: vec![crate::imaging::EditOp::Rotate(1); 400_000] };
+        e.record(&mut writes, journal::Record::Queued { ops: vec![huge], people: vec![] }).unwrap();
+        assert_eq!(writes.epoch, epoch + 2);
+        let in_memory = writes.queue.ops.clone();
+        drop(writes);
+        assert!(std::fs::metadata(data.join("writes.journal")).unwrap().len() < 100);
+        e.ack(&[6], true).unwrap();
+        let expected: Vec<_> = in_memory.into_iter().filter(|(s, _)| *s != 6).collect();
+        drop(e);
+        let reopened = Engine::open_in(account(), Some(data), None).unwrap();
+        assert_eq!(reopened.writes.lock().unwrap().queue.ops, expected);
+        assert!(reopened.writes.lock().unwrap().awaiting_readback);
+    }
+
+    #[test]
+    fn a_damaged_journal_or_checkpoint_is_kept_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        queue(&e, (0..3).map(|n| Op::Caption { asset: uuid(n), text: "x".into() }).collect());
+        e.ack(&[1], true).unwrap();
+        e.ack(&[2], true).unwrap();
+        drop(e);
+        let path = data.join("writes.journal");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let second = bytes.iter().position(|b| *b == b'\n').unwrap() + 5;
+        bytes[second] ^= 0x20;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let checkpoint = data.join("writes.json");
+        std::fs::write(&checkpoint, b"{\"queue\":{\"ops\":[[1,").unwrap();
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), b"{\"queue\":{\"ops\":[[1,");
+    }
+
+    #[test]
+    fn changes_recorded_from_two_threads_are_all_kept_and_a_second_client_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let e = Engine::open_in(account(), Some(data.clone()), None).unwrap();
+        assert!(Engine::open_in(account(), Some(data.clone()), None).is_err(), "one writer per account folder");
+        queue(&e, (0..100).map(|n| Op::Caption { asset: uuid(n), text: "x".into() }).collect());
+        let acks = {
+            let e = e.clone();
+            std::thread::spawn(move || (1..=100).for_each(|seq| e.ack(&[seq], true).unwrap()))
+        };
+        for n in 0..100 {
+            e.hide_person(&uuid(1000 + n), n % 2 == 0).unwrap();
+        }
+        acks.join().unwrap();
+        let in_memory = e.writes.lock().unwrap().queue.ops.clone();
+        assert_eq!(in_memory.len(), 100);
+        drop(e);
+        assert_eq!(Engine::open_in(account(), Some(data), None).unwrap().writes.lock().unwrap().queue.ops, in_memory);
     }
 
     #[test]
@@ -1355,6 +1663,7 @@ mod tests {
         e.retire_after(|| Ok(())).unwrap();
         let reopened = Engine::open_in(account(), Some(data), None).unwrap();
         assert!(e.save_mirror().is_err(), "retired engine cannot write with a replacement open");
+        assert!(e.hide_person(&uuid(1), true).is_err(), "nor append to the journal");
         assert!(reopened.save_mirror().is_ok());
     }
 
@@ -1382,8 +1691,13 @@ mod tests {
     fn interruption_child() {
         let dir = PathBuf::from(std::env::var_os("ALBUMCRAFT_TEST_INTERRUPT_WRITE_DIR").unwrap());
         let e = Engine::open_in(account(), Some(dir), None).unwrap();
-        let seq = queue_album(&e);
-        assert!(e.begin_request(&[seq]).unwrap());
+        if std::env::var("ALBUMCRAFT_TEST_INTERRUPT_KIND").as_deref() == Ok("favourites") {
+            queue(&e, (0..500).map(|n| Op::Favorite { asset: uuid(n), on: true }).collect());
+            assert!(e.begin_request(&(1..=500).collect::<Vec<_>>()).unwrap());
+        } else {
+            let seq = queue_album(&e);
+            assert!(e.begin_request(&[seq]).unwrap());
+        }
         std::process::exit(23);
     }
 
@@ -1396,48 +1710,83 @@ mod tests {
         assert_eq!(path_of("A", &parents), "B/A", "a loop stops");
     }
 
+    /// Times sending 1,000 edit recipes (one request each) to a local stand-in server, with
+    /// 10,000, 50,000 and 100,000 pictures in the write state (`ALBUMCRAFT_BENCH_ASSETS` picks
+    /// one). Run under `strace -f -y -e trace=write,pwrite64,fsync,fdatasync` to count the
+    /// bytes written to the account folder and the flushes between the BENCH markers.
     #[test]
-    #[ignore = "synthetic filesystem benchmark"]
-    fn benchmark_checkpoint_batch() {
-        let dir = tempfile::tempdir().unwrap();
-        for count in [10_000, 50_000, 100_000, 200_000] {
-            let data = dir.path().join(count.to_string());
-            let engine = Engine::open_in(account(), Some(data.clone()), None).unwrap();
-            let mut snapshot = WriteState::default();
+    #[ignore = "benchmark"]
+    fn benchmark_edit_requests() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let counts: Vec<usize> = match std::env::var("ALBUMCRAFT_BENCH_ASSETS") {
+            Ok(v) => vec![v.parse().unwrap()],
+            Err(_) => vec![10_000, 50_000, 100_000],
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { continue };
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+            }
+        });
+        let peak = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse::<u64>().unwrap();
+        for count in counts {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("account");
+            let account = Account { address: address.clone(), ..Account::default() };
+            let engine = Engine::open_in(account, Some(data.clone()), None).unwrap();
+            let id = |n: usize| format!("{n:08x}-0000-4000-8000-000000000001");
+            {
+                let mut m = engine.mirror.write().unwrap();
+                for n in 0..count {
+                    m.assets.insert(id(n), Asset { id: id(n), kind: "IMAGE".into(), visibility: "timeline".into(), original_file_name: format!("IMG_{n}.jpg"), ..Asset::default() });
+                }
+                m.complete = true;
+            }
+            let mut writes = engine.writes.lock().unwrap();
+            let mut next = writes.clone();
             let mut notes = LibraryPart::default();
-            for index in 0..count {
-                let id = format!("{index:08x}-0000-4000-8000-000000000001");
-                let key = format!("immich://photos.example.com/{id}/IMG_{index}.jpg");
-                let caption = format!("Test caption for picture {index}");
-                snapshot.sent.notes.insert(key.clone(), ServerNote {
-                    rating: 3, caption: caption.clone(), tags: vec!["Studio".into()],
-                    ..ServerNote::default()
-                });
+            for n in 0..count {
+                let key = format!("immich://{}/{}/IMG_{n}.jpg", engine.connection(), id(n));
+                let caption = format!("Test caption for picture {n}");
+                next.sent.notes.insert(key.clone(), ServerNote { rating: 3, caption: caption.clone(), tags: vec!["Studio".into()], ..ServerNote::default() });
                 notes.meta.insert(key, Meta { rating: 3, caption, tags: vec!["Studio".into()], ..Meta::default() });
-                if index < 1_000 {
-                    snapshot.queue.push(Op::Edits {
-                        asset: id,
-                        ops: vec![crate::imaging::EditOp::Rotate(1)],
-                    });
+                if n < 1_000 {
+                    next.queue.push(Op::Edits { asset: id(n), ops: vec![crate::imaging::EditOp::Rotate(1)] });
                 }
             }
-            snapshot.notes = Some(notes);
-            let seqs: Vec<_> = snapshot.queue.ops.iter().map(|(seq, _)| *seq).collect();
+            next.notes = Some(notes);
+            engine.commit_writes(&mut writes, next).unwrap();
+            drop(writes);
+            engine.save_mirror().unwrap();
+            let checkpoint = std::fs::metadata(data.join("writes.json")).unwrap().len();
+            let mirror = std::fs::metadata(data.join("mirror.json")).unwrap().len();
+            // the peak from here on
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let base = peak();
+            eprintln!("BENCH-BEGIN {count}");
             let time = Instant::now();
-            let bytes_initial = serde_json::to_vec(&snapshot).unwrap().len();
-            let serialize = time.elapsed();
-            let time = Instant::now();
-            {
-                let mut writes = engine.writes.lock().unwrap();
-                engine.commit_writes(&mut writes, snapshot).unwrap();
-            }
-            for seq in &seqs {
-                assert!(engine.begin_request(&[*seq]).unwrap());
-            }
-            engine.done(&seqs, None, true).unwrap();
-            let bytes_final = std::fs::metadata(data.join("writes.json")).unwrap().len();
-            println!("{count} assets, 1000 edits: initial checkpoint {bytes_initial} B; initial serialization {serialize:?}; initial and batch commit {} B in {:?}",
-                bytes_initial as u64 + bytes_final, time.elapsed());
+            let sent = engine.send_queue(&|m| panic!("{m}")).unwrap();
+            let elapsed = time.elapsed();
+            eprintln!("BENCH-END {count}");
+            assert_eq!(sent, 1_000);
+            assert_eq!(engine.waiting(), 0);
+            println!("{count} assets: writes.json {checkpoint} B, mirror.json {mirror} B; 1000 requests in {elapsed:?}; peak RSS {} KiB (+{} KiB over the state)", peak(), peak().saturating_sub(base));
         }
     }
 
