@@ -2275,16 +2275,16 @@ settings-faces-excluded-none = Nichts ist ausgenommen. Klicken Sie mit der recht
 settings-faces-excluded-remove-hint = Hier wieder nach Gesichtern suchen
 movie-encode-failed = Der Film konnte nicht erstellt werden: { $error }
 
-immich-write-state-error = Could not read or save Immich sync state: { $error }
-immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
-immich-writes-paused = Immich changes paused
-immich-write-busy = Immich is still syncing. Try again when it finishes.
+immich-write-state-error = Der Immich-Synchronisierungsstand konnte nicht gelesen oder gespeichert werden: { $error }
+immich-write-uncertain = Immich hat vielleicht ein Album oder eine Person angelegt, bevor die Verbindung abbrach. AlbumCraft sucht es auf dem Server, bevor es erneut angelegt wird; andere Änderungen warten bis dahin.
+immich-writes-paused = Immich-Änderungen angehalten
+immich-write-busy = Immich synchronisiert noch. Versuchen Sie es erneut, wenn es fertig ist.
 
-immich-write-recover = Recover interrupted change
-immich-write-recover-help = Prüfen Sie zuerst in Immich. Ein erneuter Versuch kann ein Duplikat erzeugen. Beim Verwerfen werden die ausstehende Änderung und alle davon abhängigen Änderungen entfernt. Bereits an Immich übermittelte Änderungen werden dadurch nicht rückgängig gemacht.
+immich-write-recover = Unterbrochene Änderung fortsetzen
+immich-write-recover-help = AlbumCraft klärt das selbst, sobald eine Synchronisierung den Server zeigt. Jetzt wiederholen: ein seither angelegtes Album oder eine Person dieses Namens wird verwendet, sonst wird es erneut angelegt. Verwerfen: die Änderung und die davon abhängigen werden entfernt; in Immich wird nichts rückgängig gemacht.
 immich-recover-album = Album „{ $name }“ erstellen
 immich-recover-person = Person „{ $name }“ erstellen
-immich-recover-merge = Person { $from } mit { $into } zusammenführen
-immich-write-retry = Retry interrupted change
-immich-write-discard = Discard pending change
-immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
+immich-write-retry = Unterbrochene Änderung wiederholen
+immich-leave-failed = Der Immich-Server bleibt angezeigt: Seine Notizen und ausstehenden Änderungen konnten nicht gespeichert werden, daher wurde nichts geschlossen und nichts ging verloren. { $error }
+immich-write-discard = Ausstehende Änderung verwerfen
+immich-write-permission-changed = Einige ausstehende Änderungen konnten nicht gesendet werden, weil sich die Zugriffsrechte in Immich geändert haben.

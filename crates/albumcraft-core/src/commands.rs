@@ -525,7 +525,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "recover_immich_write",
-            description: "Resolve an interrupted Immich operation after the user checks the server. Retry may duplicate a creation. Discard drops the pending operation without undoing server changes. Ask the user first.",
+            description: "Settle an Immich album or person creation that was interrupted (the status says so; AlbumCraft also settles it by itself once a sync shows the server). `retry`: an album or person of that name made since the request is used, otherwise it is made again. `discard`: the pending creation and the changes that depend on it are dropped; nothing on the server is undone. Ask the user first.",
             schema: || json!({ "type": "object", "properties": {
                 "action": { "enum": ["retry", "discard"] }, "confirm": { "type": "boolean" }
             }, "required": ["action", "confirm"] }),

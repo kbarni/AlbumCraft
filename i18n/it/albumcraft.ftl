@@ -2275,16 +2275,16 @@ settings-faces-excluded-none = Niente è escluso. Fai clic destro su foto o su u
 settings-faces-excluded-remove-hint = Cerca di nuovo i volti qui
 movie-encode-failed = Non è stato possibile creare il filmato: { $error }
 
-immich-write-state-error = Could not read or save Immich sync state: { $error }
-immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
-immich-writes-paused = Immich changes paused
-immich-write-busy = Immich is still syncing. Try again when it finishes.
+immich-write-state-error = Impossibile leggere o salvare lo stato di sincronizzazione di Immich: { $error }
+immich-write-uncertain = Immich potrebbe aver creato un album o una persona prima che la connessione si interrompesse. AlbumCraft lo cerca sul server prima di crearlo di nuovo; le altre modifiche attendono fino ad allora.
+immich-writes-paused = Modifiche Immich in pausa
+immich-write-busy = Immich sta ancora sincronizzando. Riprova quando ha finito.
 
-immich-write-recover = Recover interrupted change
-immich-write-recover-help = Controlla prima in Immich. Riprovare può creare un duplicato. Scartare elimina la modifica in sospeso e le modifiche che ne dipendono. Le modifiche già ricevute da Immich non vengono annullate.
+immich-write-recover = Riprendi la modifica interrotta
+immich-write-recover-help = AlbumCraft lo risolve da sé non appena una sincronizzazione mostra il server. Riprova ora: si usa un album o una persona con quel nome creati nel frattempo, altrimenti viene creato di nuovo. Scarta: la modifica e quelle che ne dipendono vengono eliminate; in Immich non viene annullato nulla.
 immich-recover-album = Crea l’album «{ $name }»
 immich-recover-person = Crea la persona «{ $name }»
-immich-recover-merge = Unisci la persona { $from } a { $into }
-immich-write-retry = Retry interrupted change
-immich-write-discard = Discard pending change
-immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
+immich-write-retry = Riprova la modifica interrotta
+immich-leave-failed = Il server Immich resta visibile: le sue note e le modifiche in attesa non sono state salvate, quindi nulla è stato chiuso o perso. { $error }
+immich-write-discard = Scarta la modifica in sospeso
+immich-write-permission-changed = Alcune modifiche in attesa non sono state inviate perché l’accesso è cambiato in Immich.

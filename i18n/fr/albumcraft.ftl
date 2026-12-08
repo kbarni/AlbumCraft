@@ -2275,16 +2275,16 @@ settings-faces-excluded-none = Rien n'est exclu. Faites un clic droit sur des ph
 settings-faces-excluded-remove-hint = Rechercher à nouveau les visages ici
 movie-encode-failed = Le film n'a pas pu être fait : { $error }
 
-immich-write-state-error = Could not read or save Immich sync state: { $error }
-immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
-immich-writes-paused = Immich changes paused
-immich-write-busy = Immich is still syncing. Try again when it finishes.
+immich-write-state-error = Impossible de lire ou d’enregistrer l’état de synchronisation Immich : { $error }
+immich-write-uncertain = Immich a peut-être créé un album ou une personne avant que la connexion soit coupée. AlbumCraft le cherche sur le serveur avant de le créer de nouveau ; les autres modifications attendent jusque-là.
+immich-writes-paused = Modifications Immich en pause
+immich-write-busy = Immich est encore en cours de synchronisation. Réessayez quand elle sera terminée.
 
-immich-write-recover = Recover interrupted change
-immich-write-recover-help = Vérifiez d’abord dans Immich. Réessayer peut créer un doublon. Abandonner supprime la modification en attente et les modifications qui en dépendent. Les modifications déjà reçues par Immich ne peuvent pas être annulées ici.
+immich-write-recover = Reprendre la modification interrompue
+immich-write-recover-help = AlbumCraft règle cela de lui-même dès qu’une synchronisation montre le serveur. Réessayer maintenant : un album ou une personne de ce nom créé depuis est utilisé, sinon il est créé de nouveau. Abandonner : la modification et celles qui en dépendent sont supprimées ; rien n’est annulé dans Immich.
 immich-recover-album = Créer l’album « { $name } »
 immich-recover-person = Créer la personne « { $name } »
-immich-recover-merge = Fusionner la personne { $from } avec { $into }
-immich-write-retry = Retry interrupted change
-immich-write-discard = Discard pending change
-immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
+immich-write-retry = Réessayer la modification interrompue
+immich-leave-failed = Le serveur Immich reste affiché : ses notes et ses modifications en attente n’ont pas pu être enregistrées, donc rien n’a été fermé ni perdu. { $error }
+immich-write-discard = Abandonner la modification en attente
+immich-write-permission-changed = Certaines modifications en attente n’ont pas pu être envoyées car les droits ont changé dans Immich.

@@ -2275,16 +2275,16 @@ settings-faces-excluded-none = No hay nada excluido. Haz clic derecho en fotos o
 settings-faces-excluded-remove-hint = Volver a buscar caras aquí
 movie-encode-failed = No se pudo hacer la película: { $error }
 
-immich-write-state-error = Could not read or save Immich sync state: { $error }
-immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
-immich-writes-paused = Immich changes paused
-immich-write-busy = Immich is still syncing. Try again when it finishes.
+immich-write-state-error = No se pudo leer ni guardar el estado de sincronización de Immich: { $error }
+immich-write-uncertain = Puede que Immich creara un álbum o una persona antes de que se cortara la conexión. AlbumCraft lo busca en el servidor antes de crearlo de nuevo; los demás cambios esperan hasta entonces.
+immich-writes-paused = Cambios de Immich en pausa
+immich-write-busy = Immich todavía se está sincronizando. Inténtalo de nuevo cuando termine.
 
-immich-write-recover = Recover interrupted change
-immich-write-recover-help = Comprueba primero en Immich. Reintentar puede crear un duplicado. Descartar elimina el cambio pendiente y los cambios que dependen de él. No deshace los cambios que Immich ya recibió.
+immich-write-recover = Recuperar el cambio interrumpido
+immich-write-recover-help = AlbumCraft lo resuelve por sí mismo en cuanto una sincronización muestra el servidor. Reintentar ahora: se usa un álbum o persona con ese nombre creado desde entonces; si no, se crea de nuevo. Descartar: se eliminan el cambio y los que dependen de él; no se deshace nada en Immich.
 immich-recover-album = Crear el álbum «{ $name }»
 immich-recover-person = Crear la persona «{ $name }»
-immich-recover-merge = Fusionar la persona { $from } con { $into }
-immich-write-retry = Retry interrupted change
-immich-write-discard = Discard pending change
-immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
+immich-write-retry = Reintentar el cambio interrumpido
+immich-leave-failed = El servidor Immich sigue mostrándose: sus notas y cambios pendientes no se pudieron guardar, así que no se cerró ni se perdió nada. { $error }
+immich-write-discard = Descartar el cambio pendiente
+immich-write-permission-changed = Algunos cambios pendientes no se pudieron enviar porque el acceso cambió en Immich.

@@ -280,7 +280,7 @@ impl App {
         } else if s.online && s.waiting == 0 {
             ui.label(RichText::new(tr!("immich-up-to-date")).size(12.0).weak());
         }
-        if s.interrupted_write && (s.write_error.is_some() || !s.online) {
+        if s.interrupted_write {
             ui.menu_button(tr!("immich-write-recover"), |ui| {
                 if let Some(detail) = &s.interrupted_detail {
                     ui.label(detail);

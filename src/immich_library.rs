@@ -93,10 +93,12 @@ impl ImmichLibrary {
     /// Stop showing the server: its notes are saved and taken out of `store`.
     fn leave(&mut self, store: &mut Store) -> Result<(), String> {
         if self.server.is_some() {
+            // the server stays shown, with its notes and waiting changes, until they are saved
+            let kept = |e: String| tr!("immich-leave-failed", error = e);
             self.save(store, true);
-            self.take_saved(true).transpose()?;
+            self.take_saved(true).transpose().map_err(kept)?;
             if let Some(server) = &self.server {
-                server.engine.retire_after(|| Ok(()))?;
+                server.engine.retire_after(|| Ok(())).map_err(kept)?;
             }
             self.close_server();
             drop(store.take_server());

@@ -2284,15 +2284,15 @@ settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
 
 immich-write-state-error = Could not read or save Immich sync state: { $error }
-immich-write-uncertain = Immich may have received a queued change. Check the server before retrying. The local queue was kept for recovery.
+immich-write-uncertain = Immich may have made an album or person before the connection was cut. AlbumCraft looks for it on the server before making it again; other changes wait until then.
 immich-writes-paused = Immich changes paused
 immich-write-busy = Immich is still syncing. Try again when it finishes.
 
 immich-write-recover = Recover interrupted change
-immich-write-recover-help = Check Immich first. Retrying may create a duplicate. Discarding drops the pending change and any changes that depend on it. It cannot undo anything Immich already received.
+immich-write-recover-help = AlbumCraft settles this by itself once a sync shows the server. Retry now: an album or person of that name made since is used, else it is made again. Discard: the change and those that depend on it are dropped; nothing on Immich is undone.
 immich-recover-album = Create album “{ $name }”
 immich-recover-person = Create person “{ $name }”
-immich-recover-merge = Merge person { $from } into { $into }
 immich-write-retry = Retry interrupted change
+immich-leave-failed = The Immich server stays shown: its notes and waiting changes could not be saved, so nothing was closed or lost. { $error }
 immich-write-discard = Discard pending change
 immich-write-permission-changed = Some queued changes could not be sent because access changed on Immich.
