@@ -747,6 +747,11 @@ mod tests {
         assert!(n.cycles.is_empty());
     }
 
+    /// A key in the made-up folder `/p`, joined as the system joins paths (`\\` on Windows).
+    fn pk(name: &str) -> String {
+        std::path::Path::new("/p").join(name).to_string_lossy().into_owned()
+    }
+
     fn snap(names: &[&str]) -> Snapshot {
         let list = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
         Snapshot { dirs: [("/p".to_string(), list)].into_iter().collect() }
@@ -757,13 +762,13 @@ mod tests {
         let mut p = nikon();
         p.counter = Some(Counter { cycle: 1, frame: 8000, taken: Some(100) });
         let s = snap(&["DSC_8333.JPG", "DSC_8333.NEF", "DSC_8333.NEF.xmp", "IMG_0001.JPG", "DSC_8334.JPG"]);
-        let keys: Vec<String> = ["DSC_8333.JPG", "DSC_8333.NEF", "IMG_0001.JPG", "DSC_8334.JPG"].iter().map(|n| format!("/p/{n}")).collect();
+        let keys: Vec<String> = ["DSC_8333.JPG", "DSC_8333.NEF", "IMG_0001.JPG", "DSC_8334.JPG"].iter().map(|n| pk(n)).collect();
         let shot = |t| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t) };
         let mut facts: HashMap<String, Facts> = keys.iter().map(|k| (k.clone(), shot(200))).collect();
-        facts.insert("/p/DSC_8334.JPG".into(), Facts { serial: Some("3099999".into()), ..shot(300) });
+        facts.insert(pk("DSC_8334.JPG"), Facts { serial: Some("3099999".into()), ..shot(300) });
         let rule = Rule { lowercase_extension: true, ..Default::default() };
         let (plan, numbered) = plan(&p, &keys, &rule, &s, &facts, None);
-        let to = |from: &str| plan.rows.iter().find(|r| r.from == format!("/p/{from}")).map(|r| (r.to_name(), r.status.clone()));
+        let to = |from: &str| plan.rows.iter().find(|r| r.from == pk(from)).map(|r| (r.to_name(), r.status.clone()));
         assert_eq!(to("DSC_8333.JPG"), Some(("DZZ3018333.jpg".into(), Status::Rename)));
         assert_eq!(to("DSC_8333.NEF"), Some(("DZZ3018333.nef".into(), Status::Rename)));
         assert_eq!(to("DSC_8333.NEF.xmp"), Some(("DZZ3018333.nef.xmp".into(), Status::Rename)));
@@ -866,7 +871,7 @@ mod tests {
                     e.push(Entry { name: format!("{}.NEF", name(i)), is_file: true, len: 1, modified: 1 });
                     e.push(Entry { name: format!("{}.NEF.xmp", name(i)), is_file: true, len: 1, modified: 1 });
                 }
-                let key = format!("{dir}/{}.JPG", name(i));
+                let key = std::path::Path::new(&dir).join(format!("{}.JPG", name(i))).to_string_lossy().into_owned();
                 facts.insert(key.clone(), Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_000 + i as i64) });
                 keys.push(key);
             }
