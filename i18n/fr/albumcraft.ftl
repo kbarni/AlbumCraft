@@ -2347,3 +2347,21 @@ rename-problem-no-stem = Le nom serait vide.
 rename-failed = Impossible de renommer { $path } : { $error }
 rename-changed = { $name } a changé depuis l'aperçu : regardez à nouveau.
 rename-stranded = Certains fichiers n'ont pas pu être remis et portent un nom temporaire : { $list }. La liste est dans { $journal }.
+rename-journal-failed = Impossible de garder la liste des renommages ({ $error }) : rien n'a été renommé.
+rename-recover-unreadable = La liste de renommages { $path } est illisible : examinez-la avant de la supprimer.
+rename-recover-kept = Des renommages interrompus n'ont pas pu être terminés sans deviner : { $list }. La liste est dans { $path }.
+rename-recover-missing = { $name } n'est plus là où il avait été laissé
+rename-recover-taken = { $name } est pris par un autre fichier
+rename-recover-twice = { $name } porte plusieurs noms
+rename-undo-unknown = Ce renommage n'est pas connu de la bibliothèque (il ne peut plus être annulé).
+rename-undo-twice = Ce renommage a déjà été annulé.
+rename-undo-undo = Une annulation ne peut pas être annulée : renommez de nouveau les fichiers.
+rename-undo-changed = { $name } a changé depuis le renommage : il est laissé tel quel.
+rename-undo-gone = { $name } n'est plus dans la bibliothèque.
+rename-unsafe-disk = ce disque ne peut pas renommer un fichier sans risquer d'en remplacer un autre ({ $error })
+rename-twice = { $name } figure deux fois dans la liste.
+rename-not-saved = Les fichiers ont été renommés mais la bibliothèque n'a pas pu être enregistrée ({ $error }) : AlbumCraft termine au prochain démarrage.
+batch-rename-undo-sidecars = { $n ->
+    [one] Un fichier XMP a été réécrit depuis le renommage ({ $names }). Annuler le remet tel qu'il est maintenant.
+   *[other] { $n } fichiers XMP ont été réécrits depuis le renommage ({ $names }). Annuler les remet tels qu'ils sont maintenant.
+}

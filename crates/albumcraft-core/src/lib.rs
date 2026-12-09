@@ -44,6 +44,7 @@ pub mod print;
 pub mod raw;
 pub mod remote;
 pub mod rename;
+pub mod rename_tx;
 pub mod immich;
 pub mod slides;
 pub mod smart_search;

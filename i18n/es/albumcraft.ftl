@@ -2347,3 +2347,21 @@ rename-problem-no-stem = El nombre quedaría vacío.
 rename-failed = No se pudo renombrar { $path }: { $error }
 rename-changed = { $name } cambió desde la vista previa: vuelva a mirar.
 rename-stranded = Algunos archivos no se pudieron devolver y tienen un nombre temporal: { $list }. La lista está en { $journal }.
+rename-journal-failed = No se pudo guardar la lista de cambios de nombre ({ $error }): no se renombró nada.
+rename-recover-unreadable = La lista de cambios de nombre { $path } no se puede leer: revísela antes de borrarla.
+rename-recover-kept = Algunos cambios de nombre interrumpidos no se pudieron terminar sin adivinar: { $list }. La lista está en { $path }.
+rename-recover-missing = { $name } no está donde se dejó
+rename-recover-taken = { $name } lo ocupa otro archivo
+rename-recover-twice = { $name } tiene varios nombres
+rename-undo-unknown = La biblioteca no conoce este cambio de nombre (ya no se puede deshacer).
+rename-undo-twice = Este cambio de nombre ya se deshizo.
+rename-undo-undo = Un Deshacer no se puede deshacer: vuelva a renombrar los archivos.
+rename-undo-changed = { $name } cambió desde que se renombró: se deja como está.
+rename-undo-gone = { $name } ya no está en la biblioteca.
+rename-unsafe-disk = este disco no puede renombrar un archivo sin riesgo de reemplazar otro ({ $error })
+rename-twice = { $name } aparece dos veces en la lista.
+rename-not-saved = Los archivos se renombraron pero la biblioteca no se pudo guardar ({ $error }): AlbumCraft lo termina al volver a iniciarse.
+batch-rename-undo-sidecars = { $n ->
+    [one] Un archivo XMP se reescribió después del cambio de nombre ({ $names }). Deshacer lo devuelve tal como está ahora.
+   *[other] { $n } archivos XMP se reescribieron después del cambio de nombre ({ $names }). Deshacer los devuelve tal como están ahora.
+}

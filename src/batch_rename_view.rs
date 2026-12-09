@@ -258,7 +258,7 @@ impl App {
             st.plan = fresh;
             return Err(tr!("batch-rename-changed"));
         }
-        let ex = rename::apply(self, &st.plan.moves());
+        let ex = rename::apply(self, &st.plan.moves(), None, &mut |_, _| {});
         if let Some(text) = rename::stranded_text(&ex) {
             self.error(text);
         }
@@ -269,14 +269,27 @@ impl App {
             self.error(e);
         }
         let n = ex.done.len();
-        self.undoable(tr!("batch-rename-done", n = n, count = crate::app::fmt_count(n)), Undo::Renamed(ex.done));
+        if let Some(transaction) = ex.transaction {
+            self.undoable(tr!("batch-rename-done", n = n, count = crate::app::fmt_count(n)), Undo::Renamed { transaction, accept_sidecars: false });
+        }
         Ok(())
     }
 
-    /// Put back the files of a batch rename (Undo): refused, changing nothing, when an old
-    /// name was taken meanwhile or a file changed.
-    pub fn undo_batch_rename(&mut self, done: Vec<rename::Move>) {
-        let ex = rename::apply(self, &rename::undo_moves(&done));
+    /// Put back the files of a batch rename (Undo), by its transaction: refused, changing
+    /// nothing, when a file changed or was replaced, or an old name was taken meanwhile. XMP
+    /// sidecars written since are put back only when the user says so (a second Undo).
+    pub fn undo_batch_rename(&mut self, transaction: String, accept_sidecars: bool) {
+        let ex = match rename::undo(self, &transaction, accept_sidecars, &mut |_, _| {}) {
+            Ok(ex) => ex,
+            Err(crate::rename_tx::Refused::No(e)) => return self.error(e),
+            Err(crate::rename_tx::Refused::ModifiedSidecars(list)) => {
+                let names: Vec<String> = list.iter().take(5).map(|p| crate::files::name_of(p)).collect();
+                let n = list.len();
+                let names = names.join(", ");
+                self.undoable(tr!("batch-rename-undo-sidecars", n = n, names = names), Undo::Renamed { transaction, accept_sidecars: true });
+                return;
+            }
+        };
         if let Some(text) = rename::stranded_text(&ex) {
             self.error(text);
         }

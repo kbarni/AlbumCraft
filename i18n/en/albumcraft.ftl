@@ -2355,3 +2355,21 @@ rename-problem-no-stem = The name would be empty.
 rename-failed = Could not rename { $path }: { $error }
 rename-changed = { $name } changed since the preview: look again.
 rename-stranded = Some files could not be put back and have a temporary name: { $list }. The list is in { $journal }.
+rename-journal-failed = Could not keep the list of renames ({ $error }): nothing was renamed.
+rename-recover-unreadable = The list of renames { $path } can't be read: look at it before removing it.
+rename-recover-kept = Some renames stopped half way could not be finished without guessing: { $list }. The list is in { $path }.
+rename-recover-missing = { $name } is not where it was left
+rename-recover-taken = { $name } is taken by another file
+rename-recover-twice = { $name } is under several names
+rename-undo-unknown = This rename is not known to the library (it can't be undone any more).
+rename-undo-twice = This rename was undone already.
+rename-undo-undo = An Undo can't be undone: rename the files again instead.
+rename-undo-changed = { $name } changed since it was renamed: it is left as it is.
+rename-undo-gone = { $name } is not in the library any more.
+rename-unsafe-disk = this disk can't rename a file without the risk of replacing another one ({ $error })
+rename-twice = { $name } is listed twice.
+rename-not-saved = The files were renamed but the library could not be saved ({ $error }): AlbumCraft finishes it when it starts again.
+batch-rename-undo-sidecars = { $n ->
+    [one] An XMP sidecar was written since the rename ({ $names }). Undo puts it back as it is now.
+   *[other] { $n } XMP sidecars were written since the rename ({ $names }). Undo puts them back as they are now.
+}

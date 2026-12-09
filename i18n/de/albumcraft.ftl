@@ -2347,3 +2347,21 @@ rename-problem-no-stem = Der Name wäre leer.
 rename-failed = { $path } konnte nicht umbenannt werden: { $error }
 rename-changed = { $name } hat sich seit der Vorschau geändert: bitte erneut ansehen.
 rename-stranded = Einige Dateien konnten nicht zurückgesetzt werden und tragen einen vorläufigen Namen: { $list }. Die Liste steht in { $journal }.
+rename-journal-failed = Die Liste der Umbenennungen konnte nicht gespeichert werden ({ $error }): nichts wurde umbenannt.
+rename-recover-unreadable = Die Liste der Umbenennungen { $path } ist nicht lesbar: bitte ansehen, bevor sie gelöscht wird.
+rename-recover-kept = Einige unterbrochene Umbenennungen konnten nicht ohne Raten abgeschlossen werden: { $list }. Die Liste ist in { $path }.
+rename-recover-missing = { $name } ist nicht mehr dort, wo es zurückgelassen wurde
+rename-recover-taken = { $name } ist von einer anderen Datei belegt
+rename-recover-twice = { $name } hat mehrere Namen
+rename-undo-unknown = Diese Umbenennung ist der Bibliothek nicht bekannt (sie kann nicht mehr rückgängig gemacht werden).
+rename-undo-twice = Diese Umbenennung wurde bereits rückgängig gemacht.
+rename-undo-undo = Ein Rückgängig kann nicht rückgängig gemacht werden: bitte die Dateien erneut umbenennen.
+rename-undo-changed = { $name } hat sich seit der Umbenennung geändert: es bleibt, wie es ist.
+rename-undo-gone = { $name } ist nicht mehr in der Bibliothek.
+rename-unsafe-disk = dieses Laufwerk kann eine Datei nicht umbenennen, ohne eine andere zu ersetzen ({ $error })
+rename-twice = { $name } steht zweimal in der Liste.
+rename-not-saved = Die Dateien wurden umbenannt, aber die Bibliothek konnte nicht gespeichert werden ({ $error }): AlbumCraft schließt es beim nächsten Start ab.
+batch-rename-undo-sidecars = { $n ->
+    [one] Eine XMP-Datei wurde seit der Umbenennung neu geschrieben ({ $names }). Rückgängig benennt sie im jetzigen Zustand zurück.
+   *[other] { $n } XMP-Dateien wurden seit der Umbenennung neu geschrieben ({ $names }). Rückgängig benennt sie im jetzigen Zustand zurück.
+}

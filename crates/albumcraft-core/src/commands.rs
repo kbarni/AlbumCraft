@@ -40,9 +40,19 @@ pub trait Host {
     fn rename_snapshot(&mut self, dirs: &[String]) -> crate::rename::Snapshot {
         crate::rename::snapshot(dirs)
     }
-    /// Do a batch rename's moves on disk (`rename::execute`); `rename::apply` moves the notes.
-    fn rename_files(&mut self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
-        crate::rename::execute(moves)
+    /// Do a batch rename's moves on disk (`rename::execute`) as the transaction `tx`;
+    /// `rename::apply` moves the notes.
+    fn rename_files(&mut self, moves: &[crate::rename::Move], tx: &crate::rename_tx::Tx) -> crate::rename::Executed {
+        crate::rename::execute(moves, tx)
+    }
+    /// The library file this host saves to. None: nothing is saved in this run, so nothing that
+    /// must be recorded with the library (a batch rename) can be done.
+    fn library_file(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Save the library now, and wait until it is on the disk (a batch rename's commit).
+    fn commit(&mut self) -> Result<(), String> {
+        Err("this library is not saved".into())
     }
     /// Move or rename a file or folder on disk (see `files::move_path`).
     fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
@@ -570,7 +580,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "rename_pictures",
-            description: "Do a batch rename previewed with preview_rename (same parameters, plus its `plan`). Refused when anything changed since the preview (a file changed, a name was taken), and when some files would be skipped unless skip_conflicts is true. Never replaces a file: swaps, cycles and case-only changes go through temporary names; if anything fails, every file is put back. Notes, edits, albums and sidecars follow the files. Answers the files renamed (pass them to undo_rename to put them back).",
+            description: "Do a batch rename previewed with preview_rename (same parameters, plus its `plan`). Refused when anything changed since the preview (a file changed, a name was taken), and when some files would be skipped unless skip_conflicts is true. Never replaces a file: swaps, cycles and case-only changes go through temporary names; if anything fails, every file is put back. Notes, edits, albums and sidecars follow the files. Answers the files renamed and the `transaction` (pass it to undo_rename to put them back).",
             schema: || {
                 let mut v = rename_schema(json!({
                     "plan": { "type": "string", "description": "The `plan` answered by preview_rename" },
@@ -584,10 +594,12 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "undo_rename",
-            description: "Put back files renamed by rename_pictures (its `renamed` list). Refused, changing nothing, when one of the old names has been taken since or a renamed file is gone.",
+            description: "Put back a batch rename done by rename_pictures (or the window), named by its `transaction`. Only renames the library recorded can be put back, once. Refused, changing nothing, when a renamed file is gone, changed or replaced since, a picture is no longer in the library, or an old name has been taken since. An XMP sidecar changed since the rename (by Write notes to XMP or another program) is put back as it is now only with accept_modified_sidecars.",
             schema: || json!({ "type": "object", "properties": {
-                "renamed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"] }, "description": "The `renamed` list of rename_pictures" }
-            }, "required": ["renamed"] }),
+                "transaction": { "type": "string", "description": "The `transaction` answered by rename_pictures" },
+                "renamed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"] }, "description": "Instead of `transaction`: the `renamed` list of rename_pictures, exactly as answered" },
+                "accept_modified_sidecars": { "type": "boolean", "description": "Put back XMP sidecars changed since the rename, as they are now (default false: refuse and list them)" }
+            } }),
         },
         Spec {
             name: "rename_presets",
@@ -1294,7 +1306,7 @@ fn renamed_reply(ex: crate::rename::Executed, skipped: usize) -> Result<Outcome,
         return Err([ex.error, stranded].into_iter().flatten().collect::<Vec<_>>().join(" "));
     }
     let renamed: Vec<Value> = ex.done.iter().map(|m| json!({ "from": m.from, "to": m.to })).collect();
-    Ok(Outcome::Now(Reply::json(json!({ "renamed": renamed, "skipped": skipped, "error": ex.error, "stranded": stranded }))))
+    Ok(Outcome::Now(Reply::json(json!({ "renamed": renamed, "skipped": skipped, "transaction": ex.transaction, "error": ex.error, "stranded": stranded }))))
 }
 
 fn existing_dir(path: &str) -> Result<PathBuf, String> {
@@ -2325,24 +2337,37 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             if moves.is_empty() {
                 return Err("nothing to rename".into());
             }
-            let ex = crate::rename::apply(host, &moves);
+            let ex = crate::rename::apply(host, &moves, None, &mut |_, _| {});
             renamed_reply(ex, c.skipped)
         }
         "undo_rename" => {
-            let list = match args.get("renamed") {
-                Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200_000 => a,
-                _ => return Err("`renamed` must be the list answered by rename_pictures".into()),
+            let id = match (args.get("transaction"), args.get("renamed")) {
+                (Some(Value::String(t)), None) => t.clone(),
+                (None, Some(Value::Array(list))) if !list.is_empty() && list.len() <= 200_000 => {
+                    // only a list that is exactly one recorded transaction
+                    let mut given = HashSet::new();
+                    for v in list {
+                        let (Some(from), Some(to)) = (v.get("from").and_then(Value::as_str), v.get("to").and_then(Value::as_str)) else {
+                            return Err("each entry of `renamed` needs `from` and `to`".into());
+                        };
+                        given.insert((from.to_string(), to.to_string()));
+                    }
+                    let found = host.store().rename_log.iter().rev().find(|r| {
+                        r.moves.len() == given.len() && r.moves.iter().all(|d| given.contains(&(d.from.clone(), d.to.clone())))
+                    });
+                    found.map(|r| r.id.clone()).ok_or("`renamed` is not a batch rename the library recorded: pass the `transaction` answered by rename_pictures")?
+                }
+                _ => return Err("give the `transaction` answered by rename_pictures".into()),
             };
-            let mut moves = vec![];
-            for v in list {
-                let (Some(from), Some(to)) = (v.get("from").and_then(Value::as_str), v.get("to").and_then(Value::as_str)) else {
-                    return Err("each entry of `renamed` needs `from` and `to`".into());
-                };
-                let e = crate::rename::entry_of(Path::new(to)).ok_or_else(|| format!("{to:?} is not there any more"))?;
-                moves.push(crate::rename::Move { from: to.to_string(), to: from.to_string(), len: e.len, modified: e.modified });
+            let accept = opt_bool(args, "accept_modified_sidecars")?.unwrap_or(false);
+            match crate::rename::undo(host, &id, accept, &mut |_, _| {}) {
+                Ok(ex) => renamed_reply(ex, 0),
+                Err(crate::rename_tx::Refused::No(e)) => Err(e),
+                Err(crate::rename_tx::Refused::ModifiedSidecars(list)) => Err(format!(
+                    "these XMP sidecars changed since the rename: {}; pass accept_modified_sidecars: true to put them back as they are now",
+                    list.join(", ")
+                )),
             }
-            let ex = crate::rename::apply(host, &moves);
-            renamed_reply(ex, 0)
         }
         "rename_presets" => {
             let action = str_arg(args, "action")?;
@@ -2658,6 +2683,11 @@ impl Headless {
                 ))
             }
         };
+        // batch renames stopped half way (by a crash) are finished or undone before anything else
+        let r = crate::rename_tx::recover_library(&path, &store.rename_log);
+        if !r.kept.is_empty() {
+            eprintln!("{}", r.kept.join("\n"));
+        }
         let mut h = Headless { path, store, photos: vec![], folders: vec![], index: Default::default(), gps: None, gps_cache: geo::gps_cache_path(), faces: Default::default() };
         h.rescan();
         Ok(h)
@@ -2693,6 +2723,12 @@ impl Headless {
 }
 
 impl Host for Headless {
+    fn library_file(&self) -> Option<PathBuf> {
+        Some(self.path.clone())
+    }
+    fn commit(&mut self) -> Result<(), String> {
+        self.save()
+    }
     fn faces(&self) -> Option<std::sync::Arc<crate::faces::FaceIndex>> {
         self.faces
             .get_or_init(|| {
@@ -3195,8 +3231,24 @@ mod tests {
         assert_eq!(on_disk, ["hills.jpg", "plage.jpg", "plage.jpg.xmp", "plage.nef", "plage.xmp", "sunset.png"]);
         assert_eq!(h.store.meta.get(&pics.join("plage.jpg").to_string_lossy().to_string()).map(|m| m.rating), Some(4));
         // Undo, twice: the old names and notes again
-        call(&mut h, "undo_rename", json!({ "renamed": done2["renamed"] })).unwrap();
-        call(&mut h, "undo_rename", json!({ "renamed": done["renamed"] })).unwrap();
+        // Undo, refused for anything the library did not record
+        let fake = json!([{ "from": keys[1], "to": pics.join("elsewhere.jpg").to_string_lossy() }]);
+        assert!(call(&mut h, "undo_rename", json!({ "renamed": fake })).is_err());
+        assert!(call(&mut h, "undo_rename", json!({ "transaction": "0123" })).is_err());
+        assert!(call(&mut h, "undo_rename", json!({})).is_err());
+        call(&mut h, "undo_rename", json!({ "transaction": done2["transaction"] })).unwrap();
+        assert!(call(&mut h, "undo_rename", json!({ "transaction": done2["transaction"] })).is_err(), "undone once only");
+        // the sidecar rewritten since (Write notes to XMP): only when accepted
+        std::fs::write(pics.join("Plage.jpg.xmp"), b"<x>notes written since</x>").unwrap();
+        let e = call(&mut h, "undo_rename", json!({ "renamed": done["renamed"] })).unwrap_err();
+        assert!(e.contains("Plage.jpg.xmp") && e.contains("accept_modified_sidecars"), "{e}");
+        assert!(pics.join("Plage.jpg").is_file(), "nothing moved");
+        call(&mut h, "undo_rename", json!({ "renamed": done["renamed"], "accept_modified_sidecars": true })).unwrap();
+        assert_eq!(std::fs::read(pics.join("beach.jpg.xmp")).unwrap(), b"<x>notes written since</x>");
+        // the library holds the record of both renames and their Undo, saved
+        let saved = Headless::open(dir.join("library.json")).unwrap();
+        assert_eq!(saved.store.rename_log.len(), 4);
+        assert!(saved.store.rename_log.iter().filter(|r| r.undoes.is_none()).all(|r| r.undone_by.is_some()));
         assert_eq!(std::fs::read(pics.join("beach.xmp")).unwrap(), b"<y>changed</y>");
         assert!(pics.join("beach.NEF").is_file() && pics.join("beach.jpg.xmp").is_file());
         assert_eq!(h.store.meta.get(&keys[0]).map(|m| m.rating), Some(4));
