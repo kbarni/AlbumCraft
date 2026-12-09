@@ -613,6 +613,8 @@ mod tests {
             store.meta.entry(s(&f)).or_default().caption = n.into();
         }
         std::fs::write(pics.join("d.jpg.xmp"), b"<x>d</x>").unwrap();
+        // a camera whose counter the rename moves (camera numbering)
+        store.camera_profiles.push(crate::camera_numbers::Profile { id: 1, name: "Cam".into(), counter: Some(crash_counter(1)), ..Default::default() });
         store.save_to(&dir.join("library.json")).unwrap();
         pics
     }
@@ -625,6 +627,11 @@ mod tests {
             "c" => 170,
             _ => 240,
         }
+    }
+
+    /// The camera's counter before the crash test's rename (frame 1) and after it (frame 9).
+    fn crash_counter(frame: u32) -> crate::camera_numbers::Counter {
+        crate::camera_numbers::Counter { cycle: 2, frame, taken: Some(frame as i64 * 100) }
     }
 
     fn crash_moves(pics: &Path) -> Vec<Move> {
@@ -644,8 +651,12 @@ mod tests {
         crate::rename::crash::AT.store(at.parse().unwrap(), std::sync::atomic::Ordering::SeqCst);
         let dir = PathBuf::from(dir);
         let mut h = crate::commands::Headless::open(dir.join("library.json")).unwrap();
-        let ex = crate::rename::apply(&mut h, &crash_moves(&dir.join("pics")), None, &mut |_, _| {});
+        let group = (s(&dir.join("pics")), "e".to_string());
+        let numbered = crate::camera_numbers::Numbered { places: [(group.clone(), crash_counter(9))].into_iter().collect(), before: Some(crash_counter(1)), ..Default::default() };
+        let groups: std::collections::HashSet<(String, String)> = [group].into_iter().collect();
+        let ex = crate::rename::apply_counting(&mut h, &crash_moves(&dir.join("pics")), &groups, Some((1, &numbered)));
         assert!(ex.error.is_none(), "{ex:?}");
+        assert!(ex.counter.is_some(), "{ex:?}");
         std::process::exit(0);
     }
 
@@ -674,6 +685,13 @@ mod tests {
             }
             let h = crate::commands::Headless::open(dir.join("library.json")).unwrap();
             let committed = h.store.rename_log.len() == 1;
+            // the camera's counter is saved with the rename's record, never without it
+            let counter = h.store.camera_profiles[0].counter;
+            assert_eq!(counter, Some(crash_counter(if committed { 9 } else { 1 })), "step {at}: the counter (committed {committed})");
+            if committed {
+                let change = h.store.rename_log[0].counter.clone();
+                assert_eq!(change.map(|c| (c.before, c.after)), Some((Some(crash_counter(1)), Some(crash_counter(9)))), "step {at}: the record keeps the change");
+            }
             let want: &[(&str, &str)] =
                 if committed { &[("b.jpg", "a"), ("c.jpg", "b"), ("a.jpg", "c"), ("e.jpg", "d")] } else { &[("a.jpg", "a"), ("b.jpg", "b"), ("c.jpg", "c"), ("d.jpg", "d")] };
             for (name, first) in want {

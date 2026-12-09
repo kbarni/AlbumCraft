@@ -2362,10 +2362,6 @@ batch-camera-counter-none = O contador ainda não está definido.
 batch-camera-learn = Ler o contador destas imagens
 batch-camera-learned = Encontrado: ciclo { $cycle }, foto { $frame }. Nomes renomeados: { $renamed } · nomes da câmara: { $camera } · deixados de fora: { $other }.
 batch-camera-learned-nothing = Estas imagens não dão nenhum contador: nenhuma tem um nome renomeado ou uma data.
-batch-camera-learned-order = { $n ->
-    [one] Uma imagem não segue a ordem das datas.
-   *[other] { $n } imagens não seguem a ordem das datas.
-}
 batch-camera-use-counter = Usar este contador
 batch-camera-counter-set = Contador definido: ciclo { $cycle }, foto { $frame }.
 batch-camera-start = Ciclo da primeira imagem:
@@ -2374,6 +2370,7 @@ batch-camera-start-auto-hint = Voltar a tirar o ciclo do contador da câmara
 batch-camera-from-counter = (do contador)
 batch-camera-span = As imagens vão do ciclo { $first } ao { $last }.
 batch-camera-checked = Verifiquei o ciclo
+batch-camera-checked-counter = Verifiquei o contador
 batch-camera-check-first = Verifique primeiro o ciclo.
 batch-camera-name = Nome
 batch-camera-make = Marca
@@ -2403,9 +2400,15 @@ camera-cycle-too-big = O ciclo { $cycle } precisa de mais algarismos do que o pe
 camera-doubt-no-counter = O contador desta câmara ainda não está definido: verifique o ciclo inicial.
 camera-doubt-older = Algumas imagens são mais antigas do que o contador da câmara: verifique o ciclo inicial.
 camera-doubt-reset = O número desce de { $after } para { $then }: a numeração da câmara pode ter sido reiniciada. Verifique os ciclos.
+camera-doubt-same-frame = A fotografia { $frame } está lá duas vezes (cópias em duas pastas, ou outra câmara): ambas recebem o mesmo ciclo. Verifique-as.
+camera-doubt-bodies = Estas imagens vêm de vários corpos deste modelo ({ $bodies } números de série), com contagens separadas: dê um número de série à câmara, ou verifique os ciclos.
+camera-doubt-no-serial = Imagens sem o número de série da câmara: { $pictures }. Verifique que vêm desta câmara.
+camera-doubt-out-of-order = Imagens renomeadas fora de ordem por data: { $pictures }. Verifique o contador.
+camera-doubt-no-date = Nomes da câmara sem data de captura, deixados de fora: { $pictures }. O contador pode ficar demasiado baixo.
 rename-problem-no-number = O nome não segue o padrão da câmara.
 rename-problem-other-camera = Tirada com outra câmara.
 rename-problem-no-date = Sem data de captura: o seu lugar na contagem da câmara não é conhecido.
+rename-problem-disagree = O ficheiro raw e o seu JPEG não concordam na data, na câmara ou no número de série.
 batch-rename-intro-camera = { $n ->
     [one] Nomear uma imagem segundo a numeração da sua câmara: um prefixo, o ciclo (quantas vezes o contador da câmara deu a volta) e o número da câmara. Um raw e o seu JPEG recebem o mesmo nome.
    *[other] Nomear { $count } imagens segundo a numeração da sua câmara: um prefixo, o ciclo (quantas vezes o contador da câmara deu a volta) e o número da câmara. Um raw e o seu JPEG recebem o mesmo nome.

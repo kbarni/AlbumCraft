@@ -2362,10 +2362,6 @@ batch-camera-counter-none = Der Zähler ist noch nicht gesetzt.
 batch-camera-learn = Zähler aus diesen Bildern lesen
 batch-camera-learned = Gefunden: Zyklus { $cycle }, Bild { $frame }. Umbenannte Namen: { $renamed } · Kameranamen: { $camera } · ausgelassen: { $other }.
 batch-camera-learned-nothing = Diese Bilder ergeben keinen Zähler: keines hat einen umbenannten Namen oder ein Datum.
-batch-camera-learned-order = { $n ->
-    [one] Ein Bild passt nicht zur Reihenfolge der Daten.
-   *[other] { $n } Bilder passen nicht zur Reihenfolge der Daten.
-}
 batch-camera-use-counter = Diesen Zähler verwenden
 batch-camera-counter-set = Zähler gesetzt: Zyklus { $cycle }, Bild { $frame }.
 batch-camera-start = Zyklus des ersten Bildes:
@@ -2374,6 +2370,7 @@ batch-camera-start-auto-hint = Den Zyklus wieder aus dem Zähler der Kamera nehm
 batch-camera-from-counter = (aus dem Zähler)
 batch-camera-span = Die Bilder reichen von Zyklus { $first } bis { $last }.
 batch-camera-checked = Ich habe den Zyklus geprüft
+batch-camera-checked-counter = Ich habe den Zähler geprüft
 batch-camera-check-first = Prüfen Sie zuerst den Zyklus.
 batch-camera-name = Name
 batch-camera-make = Hersteller
@@ -2403,9 +2400,15 @@ camera-cycle-too-big = Zyklus { $cycle } braucht mehr Ziffern, als das Profil vo
 camera-doubt-no-counter = Der Zähler dieser Kamera ist noch nicht gesetzt: prüfen Sie den Startzyklus.
 camera-doubt-older = Einige Bilder sind älter als der Zähler der Kamera: prüfen Sie den Startzyklus.
 camera-doubt-reset = Die Nummer fällt von { $after } auf { $then }: die Nummerierung der Kamera wurde vielleicht zurückgesetzt. Prüfen Sie die Zyklen.
+camera-doubt-same-frame = Bild { $frame } ist zweimal da (Kopien in zwei Ordnern oder eine andere Kamera): beide bekommen denselben Zyklus. Prüfen Sie sie.
+camera-doubt-bodies = Diese Bilder stammen von mehreren Gehäusen dieses Modells ({ $bodies } Seriennummern), deren Zählungen getrennt sind: geben Sie der Kamera eine Seriennummer oder prüfen Sie die Zyklen.
+camera-doubt-no-serial = Bilder ohne die Seriennummer der Kamera: { $pictures }. Prüfen Sie, ob sie von dieser Kamera stammen.
+camera-doubt-out-of-order = Umbenannte Bilder, die nach Datum nicht in Reihenfolge sind: { $pictures }. Prüfen Sie den Zähler.
+camera-doubt-no-date = Kameranamen ohne Aufnahmedatum, ausgelassen: { $pictures }. Der Zähler ist vielleicht zu niedrig.
 rename-problem-no-number = Der Name folgt nicht dem Muster der Kamera.
 rename-problem-other-camera = Mit einer anderen Kamera aufgenommen.
 rename-problem-no-date = Kein Aufnahmedatum: sein Platz in der Zählung der Kamera ist unbekannt.
+rename-problem-disagree = Die Raw-Datei und ihr JPEG stimmen bei Datum, Kamera oder Seriennummer nicht überein.
 batch-rename-intro-camera = { $n ->
     [one] Ein Bild nach der Nummerierung seiner Kamera benennen: ein Präfix, der Zyklus (wie oft der Zähler der Kamera umgelaufen ist) und die Nummer der Kamera. Eine Raw-Datei und ihr JPEG erhalten denselben Namen.
    *[other] { $count } Bilder nach der Nummerierung ihrer Kamera benennen: ein Präfix, der Zyklus (wie oft der Zähler der Kamera umgelaufen ist) und die Nummer der Kamera. Eine Raw-Datei und ihr JPEG erhalten denselben Namen.

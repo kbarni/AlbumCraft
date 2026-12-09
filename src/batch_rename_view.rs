@@ -37,6 +37,8 @@ pub struct BatchRename {
     pub editing: Option<Editing>,
     /// What learning the counter from these pictures found, shown until used or dismissed.
     pub learned: Option<Learned>,
+    /// The user looked at the doubts of what was learned.
+    pub learned_checked: bool,
     /// Showing the confirmation step.
     pub confirm: bool,
     pub error: String,
@@ -78,6 +80,7 @@ impl BatchRename {
             facts: None,
             start_cycle: None,
             cycle_checked: false,
+            learned_checked: false,
             plan: Plan::default(),
             numbered: None,
             planned: None,
@@ -108,7 +111,7 @@ impl BatchRename {
             Some(p) if self.camera_mode => {
                 let facts = self.facts.clone().unwrap_or_default();
                 let (plan, numbered) = cameras::plan(&p, &self.keys, &self.rule, &self.snapshot, &facts, self.start_cycle);
-                if self.numbered.as_ref().map(|n| (&n.doubt, n.start_cycle)) != Some((&numbered.doubt, numbered.start_cycle)) {
+                if self.numbered.as_ref().map(|n| (&n.doubts, n.start_cycle)) != Some((&numbered.doubts, numbered.start_cycle)) {
                     self.cycle_checked = false;
                 }
                 self.plan = plan;
@@ -135,7 +138,7 @@ impl BatchRename {
 
     /// The numbering needs the user to look at the cycle, and they haven't yet.
     fn cycle_unchecked(&self) -> bool {
-        self.camera_mode && self.numbered.as_ref().is_some_and(|n| n.doubt.is_some()) && !self.cycle_checked
+        self.camera_mode && self.numbered.as_ref().is_some_and(|n| !n.doubts.is_empty()) && !self.cycle_checked
     }
 }
 
@@ -347,6 +350,7 @@ impl App {
             if ui.small_button(tr!("batch-camera-learn")).clicked() {
                 let facts = st.facts.clone().unwrap_or_default();
                 st.learned = Some(cameras::learn(&profile, &st.keys, &facts, st.start_cycle));
+                st.learned_checked = false;
             }
         });
         if let Some(l) = st.learned.clone() {
@@ -373,8 +377,10 @@ impl App {
                 ui.label(RichText::new(tr!("batch-camera-span", first = c0.to_string(), last = c1.to_string())).color(t().text_weak));
             }
         });
-        if let Some(d) = &numbered.doubt {
-            ui.add(egui::Label::new(RichText::new(d.text()).color(t().accent)).wrap());
+        if !numbered.doubts.is_empty() {
+            for d in &numbered.doubts {
+                ui.add(egui::Label::new(RichText::new(d.text()).color(t().accent)).wrap());
+            }
             ui.checkbox(&mut st.cycle_checked, tr!("batch-camera-checked"));
         }
         let _ = width;
@@ -400,15 +406,16 @@ impl App {
                     ui.label(tr!("batch-camera-learned-nothing"));
                 }
             }
-            if l.out_of_order > 0 {
-                ui.colored_label(t().accent, tr!("batch-camera-learned-order", n = l.out_of_order));
-            }
-            if let Some(d) = &l.doubt {
+            for d in &l.doubts {
                 ui.add(egui::Label::new(RichText::new(d.text()).color(t().accent)).wrap());
             }
+            if !l.doubts.is_empty() {
+                ui.checkbox(&mut st.learned_checked, tr!("batch-camera-checked-counter"));
+            }
+            let usable = l.doubts.is_empty() || st.learned_checked;
             ui.horizontal(|ui| {
                 if let Some(c) = l.counter
-                    && ui.button(tr!("batch-camera-use-counter")).clicked()
+                    && ui.add_enabled(usable, egui::Button::new(tr!("batch-camera-use-counter"))).clicked()
                 {
                     cameras::set_counter(&mut self.store.camera_profiles, profile.id, Some(c), "learned");
                     self.dirty = true;

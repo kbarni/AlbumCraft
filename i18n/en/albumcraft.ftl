@@ -2370,10 +2370,6 @@ batch-camera-counter-none = The counter is not set yet.
 batch-camera-learn = Read the counter from these pictures
 batch-camera-learned = Found: cycle { $cycle }, frame { $frame }. Renamed names: { $renamed } · camera names: { $camera } · left out: { $other }.
 batch-camera-learned-nothing = These pictures give no counter: none has a renamed name or a date.
-batch-camera-learned-order = { $n ->
-    [one] One picture is out of order by date.
-   *[other] { $n } pictures are out of order by date.
-}
 batch-camera-use-counter = Use this counter
 batch-camera-counter-set = Counter set: cycle { $cycle }, frame { $frame }.
 batch-camera-start = Cycle of the first picture:
@@ -2382,6 +2378,7 @@ batch-camera-start-auto-hint = Take the cycle from the camera's counter again
 batch-camera-from-counter = (from the counter)
 batch-camera-span = The pictures go from cycle { $first } to { $last }.
 batch-camera-checked = I checked the cycle
+batch-camera-checked-counter = I checked the counter
 batch-camera-check-first = Check the cycle first.
 batch-camera-name = Name
 batch-camera-make = Make
@@ -2411,9 +2408,15 @@ camera-cycle-too-big = Cycle { $cycle } needs more digits than the profile gives
 camera-doubt-no-counter = This camera's counter is not set yet: check the starting cycle.
 camera-doubt-older = Some pictures are older than the camera's counter: check the starting cycle.
 camera-doubt-reset = The number falls from { $after } to { $then }: the camera's numbering may have been reset. Check the cycles.
+camera-doubt-same-frame = Frame { $frame } is there twice (copies in two folders, or another camera): both get the same cycle. Check them.
+camera-doubt-bodies = These pictures come from several camera bodies of this model ({ $bodies } serial numbers), whose counts are apart: give the camera a serial number, or check the cycles.
+camera-doubt-no-serial = Pictures that don't give the camera's serial number: { $pictures }. Check they come from this camera.
+camera-doubt-out-of-order = Renamed pictures out of order by date: { $pictures }. Check the counter.
+camera-doubt-no-date = Camera names without a date taken, left out: { $pictures }. The counter may be too low.
 rename-problem-no-number = The name doesn't follow the camera's pattern.
 rename-problem-other-camera = Taken with another camera.
 rename-problem-no-date = No date taken: its place in the camera's count is not known.
+rename-problem-disagree = The raw file and its JPEG don't agree on the date, the camera or its serial number.
 batch-rename-intro-camera = { $n ->
     [one] Name one picture by its camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
    *[other] Name { $count } pictures by their camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.

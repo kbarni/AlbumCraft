@@ -580,7 +580,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "preview_rename",
-            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar, and with camera_profile no_number, other_camera, no_date) and a `plan` fingerprint to pass to rename_pictures. With camera_profile the names come from the camera's numbering instead, and `numbering` tells the cycles used, the counter before and after, and a `doubt` (no counter yet, pictures older than the counter, a possible reset of the camera's numbering) that rename_pictures needs confirmed.",
+            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar, and with camera_profile no_number, other_camera, no_date, disagree) and a `plan` fingerprint to pass to rename_pictures. With camera_profile the names come from the camera's numbering instead, and `numbering` tells the cycles used, the counter before and after, and `doubts` (no counter yet, pictures older than the counter, a possible reset of the camera's numbering, a frame number twice, several camera bodies, pictures without the profile's serial number) that rename_pictures needs confirmed. A raw file and its JPEG that disagree on the date, model or serial number are skipped (disagree).",
             schema: || rename_schema(json!({})),
         },
         Spec {
@@ -632,13 +632,14 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "learn_camera_counter",
-            description: "Read a camera's counter from pictures already in the library (an archive), changing nothing unless confirm is true: names given by the profile tell their cycle and frame; the camera's own names taken after the newest of those are numbered on from it (or, when there is none, from start_cycle). Answers the counter found, how many names of each kind, those out of order by date, and a doubt to check. With confirm: true the profile's counter is set to it.",
+            description: "Read a camera's counter from pictures already in the library (an archive), changing nothing unless confirm is true: names given by the profile tell their cycle and frame; the camera's own names taken after the newest of those are numbered on from it (or, when there is none, from start_cycle). Answers the counter found, how many names of each kind, those out of order by date, and `doubts` to check (renamed names out of order by date, camera names without a date left out, no counter to number from, several camera bodies). With confirm: true the profile's counter is set to it; when there are doubts, only with confirm_doubts: true as well.",
             schema: || json!({ "type": "object", "properties": {
                 "keys": { "type": "array", "items": { "type": "string" }, "description": KEYS },
                 "folder": { "type": "string", "description": "Instead of keys: every picture of this library folder" },
                 "camera_profile": { "type": "string", "description": "The profile (its name or id)" },
                 "start_cycle": { "type": "integer", "minimum": 0, "description": "The cycle of the oldest camera-named picture, when no picture has a renamed name yet" },
-                "confirm": { "type": "boolean", "description": "Set the profile's counter to what was found" }
+                "confirm": { "type": "boolean", "description": "Set the profile's counter to what was found" },
+                "confirm_doubts": { "type": "boolean", "description": "The `doubts` were checked (needed with confirm when there are any)" }
             }, "required": ["camera_profile"] }),
         },
         Spec {
@@ -1251,7 +1252,7 @@ fn rename_schema(extra: Value) -> Value {
         "jpeg_to_jpg": { "type": "boolean", "description": "Write .jpeg as .jpg (no conversion)" },
         "camera_profile": { "type": "string", "description": "Instead of find / replace: name the pictures by this camera's numbering (camera_profiles; its name or id): prefix, cycle and the camera's own frame number, e.g. DSC_8333 → DZZ3018333" },
         "start_cycle": { "type": "integer", "minimum": 0, "description": "Camera numbering: the cycle the oldest picture of the batch is in (default: from the camera's counter)" },
-        "confirm_cycle": { "type": "boolean", "description": "Camera numbering: the cycle was checked (needed when the preview's numbering has a `doubt`)" }
+        "confirm_cycle": { "type": "boolean", "description": "Camera numbering: the cycle was checked (needed when the preview's numbering has `doubts`)" }
     });
     if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
         for (k, v) in e {
@@ -1368,7 +1369,7 @@ fn numbering_json(store: &crate::library::Store, id: u32, n: &crate::camera_numb
         "camera_profile": name,
         "camera_profile_id": id,
         "start_cycle": n.start_cycle,
-        "doubt": n.doubt.as_ref().map(|d| { let mut v = serde_json::to_value(d).unwrap_or(Value::Null); v["text"] = json!(d.text()); v }),
+        "doubts": n.doubts.iter().map(|d| { let mut v = serde_json::to_value(d).unwrap_or(Value::Null); v["text"] = json!(d.text()); v }).collect::<Vec<_>>(),
         "first": n.span.map(|s| s.0),
         "last": n.span.map(|s| s.1),
         "counter_before": n.before,
@@ -2446,10 +2447,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 return Err(format!("{} file(s) can't be renamed (see preview_rename); pass skip_conflicts: true to rename the others", c.skipped));
             }
             if let Some((_, n)) = &numbering
-                && let Some(d) = &n.doubt
+                && !n.doubts.is_empty()
                 && opt_bool(args, "confirm_cycle")? != Some(true)
             {
-                return Err(format!("{} Give `start_cycle`, or pass confirm_cycle: true to use cycle {}.", d.text(), n.start_cycle));
+                return Err(format!("{} Give `start_cycle`, or pass confirm_cycle: true to use cycle {}.", crate::camera_numbers::doubts_text(&n.doubts), n.start_cycle));
             }
             let moves = plan.moves();
             if moves.is_empty() {
@@ -2583,10 +2584,13 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let mut set = Value::Null;
             if opt_bool(args, "confirm")? == Some(true) {
                 let c = learned.counter.ok_or("these names give no counter: set it with camera_profiles set_counter")?;
+                if !learned.doubts.is_empty() && opt_bool(args, "confirm_doubts")? != Some(true) {
+                    return Err(format!("{} Check, then pass confirm_doubts: true to set the counter anyway.", crate::camera_numbers::doubts_text(&learned.doubts)));
+                }
                 set = json!(crate::camera_numbers::set_counter(&mut host.store_mut().camera_profiles, id, Some(c), "learned"));
             }
-            let doubt = learned.doubt.as_ref().map(|d| d.text());
-            now(json!({ "learned": learned, "doubt_text": doubt, "set": set }))
+            let doubts = crate::camera_numbers::doubts_text(&learned.doubts);
+            now(json!({ "learned": learned, "doubts_text": doubts, "set": set }))
         }
         "move_pictures" => {
             let chosen = ids(host, args)?;
@@ -3506,7 +3510,7 @@ mod tests {
         // the first batch: no counter yet, so the cycle is a guess to confirm
         let args = json!({ "keys": keys, "camera_profile": "Z6", "lowercase_extension": true });
         let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
-        assert_eq!(preview["numbering"]["doubt"]["reason"], "no_counter", "{preview}");
+        assert_eq!(preview["numbering"]["doubts"][0]["reason"], "no_counter", "{preview}");
         assert_eq!(preview["counts"]["renamed"], 4, "three JPEGs and the raw file: {preview}");
         let to = |p: &Value, from: &str| p["files"].as_array().unwrap().iter().find(|f| f["from"] == path(from)).map(|f| crate::files::name_of(f["to"].as_str().unwrap()));
         assert_eq!(to(&preview, "DSC_9998.JPG").as_deref(), Some("DZZ3009998.jpg"));
@@ -3521,7 +3525,7 @@ mod tests {
         let mut second = args.clone();
         second["start_cycle"] = json!(1);
         let preview = call(&mut h, "preview_rename", second.clone()).unwrap();
-        assert!(preview["numbering"]["doubt"].is_null(), "{preview}");
+        assert_eq!(preview["numbering"]["doubts"], json!([]), "{preview}");
         second["plan"] = preview["plan"].clone();
         let done = call(&mut h, "rename_pictures", second).unwrap();
         assert!(pics.join("DZZ3019998.jpg").is_file() && pics.join("DZZ3019999.nef").is_file() && pics.join("DZZ3020001.jpg").is_file());
@@ -3555,12 +3559,26 @@ mod tests {
         assert_eq!(h.store.camera_profiles[0].counter, None, "nothing set without confirm");
         call(&mut h, "learn_camera_counter", json!({ "keys": renamed, "camera_profile": "Z6", "confirm": true })).unwrap();
         assert_eq!(h.store.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((1, 1)));
+        // a camera name without a date: a doubt, so confirm alone sets nothing
+        image::RgbImage::new(8, 8).save(pics.join("DSC_0003.JPG")).unwrap();
+        h.rescan();
+        let mut with = renamed.as_array().cloned().unwrap_or_default();
+        with.push(json!(path("DSC_0003.JPG")));
+        call(&mut h, "camera_profiles", json!({ "action": "set_counter", "camera_profile": "Z6", "clear": true })).unwrap();
+        let e = call(&mut h, "learn_camera_counter", json!({ "keys": with, "camera_profile": "Z6", "confirm": true })).unwrap_err();
+        assert!(e.contains("confirm_doubts"), "{e}");
+        assert_eq!(h.store.camera_profiles[0].counter, None);
+        let learned = call(&mut h, "learn_camera_counter", json!({ "keys": with, "camera_profile": "Z6", "confirm": true, "confirm_doubts": true })).unwrap();
+        assert_eq!(learned["learned"]["doubts"][0]["reason"], "no_date", "{learned}");
+        assert_eq!(h.store.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((1, 1)));
+        std::fs::remove_file(pics.join("DSC_0003.JPG")).unwrap();
+        h.rescan();
         // the next card: numbered on from the counter, nothing to confirm
         shot("DSC_0002.JPG", 5);
         h.rescan();
         let next = json!({ "keys": [path("DSC_0002.JPG")], "camera_profile": "Z6" });
         let preview = call(&mut h, "preview_rename", next.clone()).unwrap();
-        assert!(preview["numbering"]["doubt"].is_null(), "{preview}");
+        assert_eq!(preview["numbering"]["doubts"], json!([]), "{preview}");
         assert_eq!(to(&preview, "DSC_0002.JPG").as_deref(), Some("DZZ3010002.JPG"));
         // a case-only change after it, by find and replace
         let mut go = next.clone();

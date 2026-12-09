@@ -286,6 +286,9 @@ pub enum Problem {
     OtherCamera,
     /// Camera numbering: no date taken, so its place in the camera's count is not known.
     NoDate,
+    /// Camera numbering: the pictures of the group (a raw file and its JPEG) disagree on the
+    /// date taken, the model or the serial number.
+    Disagree,
 }
 
 impl Problem {
@@ -302,6 +305,7 @@ impl Problem {
             Problem::NoNumber => crate::msg!("rename-problem-no-number", "The name doesn't follow the camera's pattern.").into(),
             Problem::OtherCamera => crate::msg!("rename-problem-other-camera", "Taken with another camera.").into(),
             Problem::NoDate => crate::msg!("rename-problem-no-date", "No date taken: its place in the camera's count is not known.").into(),
+            Problem::Disagree => crate::msg!("rename-problem-disagree", "The raw file and its JPEG don't agree on the date, the camera or its serial number.").into(),
         }
     }
 
@@ -1028,16 +1032,19 @@ pub fn renamed_groups(plan: &Plan) -> HashSet<(String, String)> {
 /// was renamed, only by the pictures renamed, in the same save as the renames, and the change
 /// is kept in the transaction's record for its Undo. Shared by the window and the commands.
 pub fn apply_numbered(host: &mut dyn crate::commands::Host, plan: &Plan, numbering: Option<(u32, &crate::camera_numbers::Numbered)>) -> Executed {
-    let moves = plan.moves();
-    let groups = renamed_groups(plan);
+    apply_counting(host, &plan.moves(), &renamed_groups(plan), numbering)
+}
+
+/// `apply_numbered` for moves and the groups (folder, stem) they rename.
+pub(crate) fn apply_counting(host: &mut dyn crate::commands::Host, moves: &[Move], groups: &HashSet<(String, String)>, numbering: Option<(u32, &crate::camera_numbers::Numbered)>) -> Executed {
     let total = moves.len();
     let mut change = None;
-    let mut ex = apply(host, &moves, None, &mut |store, ex| {
+    let mut ex = apply(host, moves, None, &mut |store, ex| {
         if let Some((id, n)) = numbering
             && ex.error.is_none()
             && ex.done.len() == total
         {
-            change = crate::camera_numbers::advance(&mut store.camera_profiles, id, &n.only(&groups), groups.len(), "rename");
+            change = crate::camera_numbers::advance(&mut store.camera_profiles, id, &n.only(groups), groups.len(), "rename");
             if let Some(r) = store.rename_log.last_mut() {
                 r.counter = change.clone();
             }

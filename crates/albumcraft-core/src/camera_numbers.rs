@@ -7,16 +7,24 @@
 //!   serial number (each optional), the names it writes (`DSC_####`, `#` for each digit), the
 //!   prefix and the width of the cycle number, and a **counter**: the highest cycle and frame
 //!   accepted so far, with the time of that picture.
-//! - **Numbering a batch** (`number`) is pure: the batch's pictures in the order they were taken;
+//! - **Numbering a batch** (`number`) is pure: the batch's pictures in the order they were taken
+//!   (`in_order`: by date, then by the EXIF fraction of a second; pictures of one second without
+//!   it, a burst, go on from the frame before, so 9998, 9999, 0001 of one second keep that order);
 //!   a frame number lower than the one before means the counter went round, when that skips less
-//!   than half a cycle. A batch older than the counter, a profile with no counter yet, or a jump
-//!   that looks like a reset of the camera's numbering gives a `Doubt`: the starting cycle is
-//!   proposed, and the user confirms it (or types another) before anything is renamed.
-//! - The counter moves only after the files were renamed (`advance`), and never back; Undo puts
-//!   it back when nothing moved it since (`CounterChange`).
+//!   than half a cycle. Whatever makes the cycle or the camera uncertain gives a `Doubt`: no
+//!   counter yet, pictures older than the counter, a jump that looks like a reset, one frame
+//!   number twice (copies in two folders, or two cameras), several camera bodies where the profile
+//!   names none, pictures without the serial number the profile names. The starting cycle is
+//!   proposed, and the user confirms the doubts (or types another cycle) before anything is
+//!   renamed. A raw file and its JPEG that disagree (date, model or serial number) are not
+//!   renamed (`Problem::Disagree`).
+//! - The counter moves only with the files renamed, in the same save as the rename's record
+//!   (`rename::apply_numbered` → `advance`), and never back; Undo puts it back, from that record,
+//!   when nothing moved it since (`CounterChange`).
 //! - **Learning** a counter from an archive (`learn`) only reads names: renamed ones give their
 //!   cycle and frame, camera ones are numbered from the newest renamed one or a cycle the user
-//!   gives. It is shown first and set only when the user confirms.
+//!   gives. It is shown first and set only when the user confirms, and confirms its doubts too
+//!   (names out of order by date, camera names without a date left out, several bodies).
 //!
 //! Nothing here reads a file but `facts` (the EXIF camera, serial number and date taken).
 
@@ -111,10 +119,25 @@ pub struct Facts {
     pub serial: Option<String>,
     /// Date taken (Unix seconds, this computer's time zone), only when it is a full date and time.
     pub taken: Option<i64>,
+    /// The fraction of that second (EXIF SubSecTimeOriginal), in milliseconds, when written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsec: Option<u32>,
 }
 
 /// EXIF BodySerialNumber (in the EXIF directory).
 const BODY_SERIAL: u16 = 0xA431;
+/// EXIF SubSecTimeOriginal: the digits of the fraction of a second of DateTimeOriginal.
+const SUBSEC_ORIGINAL: u16 = 0x9291;
+
+/// Milliseconds from SubSecTimeOriginal's digits ("5" = 500 ms, "123456" = 123 ms).
+fn subsec_ms(text: &str) -> Option<u32> {
+    let digits: String = text.trim().chars().take_while(|c| c.is_ascii_digit()).take(3).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    Some(n * 10u32.pow(3 - digits.len() as u32))
+}
 
 /// The camera facts of a picture file: make and model, serial number (EXIF, else XMP), date
 /// taken. Reads only the file's metadata blocks; a server's or sample picture has none.
@@ -126,18 +149,15 @@ pub fn facts(path: &str) -> Facts {
     let clean = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let Some(exif) = blocks.exif.as_deref() else {
         let m = craft_metadata::from_embedded(&blocks);
-        return Facts { make: clean(m.make), model: clean(m.model), serial: clean(m.serial_number), taken: None };
+        return Facts { make: clean(m.make), model: clean(m.model), serial: clean(m.serial_number), taken: None, subsec: None };
     };
     let m = craft_metadata::try_read_exif(exif).ok();
     let tiff = craft_tiff::Tiff::parse(crate::filemeta::tiff_of(exif)).ok();
     let serial = tiff.as_ref().and_then(|t| t.find(BODY_SERIAL)).and_then(|e| e.value.as_str());
     let serial = clean(serial).or_else(|| clean(craft_metadata::from_embedded(&blocks).serial_number));
-    Facts {
-        make: clean(m.as_ref().and_then(|m| m.make.clone())),
-        model: clean(m.as_ref().and_then(|m| m.model.clone())),
-        serial,
-        taken: m.as_ref().and_then(crate::import::taken_of),
-    }
+    let taken = m.as_ref().and_then(crate::import::taken_of);
+    let subsec = tiff.as_ref().and_then(|t| t.find(SUBSEC_ORIGINAL)).and_then(|e| e.value.as_str()).and_then(|s| subsec_ms(&s)).filter(|_| taken.is_some());
+    Facts { make: clean(m.as_ref().and_then(|m| m.make.clone())), model: clean(m.as_ref().and_then(|m| m.model.clone())), serial, taken, subsec }
 }
 
 fn same_text(a: &str, b: &str) -> bool {
@@ -271,6 +291,10 @@ pub struct Capture {
     pub group: (String, String),
     pub frame: u32,
     pub taken: Option<i64>,
+    /// The fraction of that second, in milliseconds (EXIF SubSecTimeOriginal).
+    pub subsec: Option<u32>,
+    /// The camera's serial number, when the pictures give it.
+    pub serial: Option<String>,
 }
 
 /// Why the user must look at the starting cycle before renaming.
@@ -284,6 +308,19 @@ pub enum Doubt {
     /// The frame number fell from `after` to `then`, skipping more than half a cycle: the camera's
     /// numbering may have been reset rather than gone round.
     Reset { after: u32, then: u32 },
+    /// A frame number comes twice in a row (copies in two folders, or another camera): both are
+    /// put in the same cycle.
+    SameFrame { frame: u32 },
+    /// The profile names no serial number and the pictures come from `bodies` camera bodies:
+    /// their counts are apart.
+    SeveralBodies { bodies: usize },
+    /// The profile names a serial number and `pictures` of them don't give one.
+    NoSerial { pictures: usize },
+    /// Learning: `pictures` renamed names are not in the order of their dates.
+    OutOfOrder { pictures: usize },
+    /// Learning: `pictures` camera names have no date and were left out: the counter may be
+    /// too low.
+    NoDate { pictures: usize },
 }
 
 impl Doubt {
@@ -294,8 +331,29 @@ impl Doubt {
             Doubt::Reset { after, then } => {
                 crate::msg!("camera-doubt-reset", "The number falls from {after} to {then}: the camera's numbering may have been reset. Check the cycles.", after = after, then = then).into()
             }
+            Doubt::SameFrame { frame } => {
+                crate::msg!("camera-doubt-same-frame", "Frame {frame} is there twice (copies in two folders, or another camera): both get the same cycle. Check them.", frame = frame).into()
+            }
+            Doubt::SeveralBodies { bodies } => crate::msg!(
+                "camera-doubt-bodies",
+                "These pictures come from several camera bodies of this model ({bodies} serial numbers), whose counts are apart: give the camera a serial number, or check the cycles.",
+                bodies = bodies
+            )
+            .into(),
+            Doubt::NoSerial { pictures } => {
+                crate::msg!("camera-doubt-no-serial", "Pictures that don't give the camera's serial number: {pictures}. Check they come from this camera.", pictures = pictures).into()
+            }
+            Doubt::OutOfOrder { pictures } => crate::msg!("camera-doubt-out-of-order", "Renamed pictures out of order by date: {pictures}. Check the counter.", pictures = pictures).into(),
+            Doubt::NoDate { pictures } => {
+                crate::msg!("camera-doubt-no-date", "Camera names without a date taken, left out: {pictures}. The counter may be too low.", pictures = pictures).into()
+            }
         }
     }
+}
+
+/// The texts of a list of doubts, one after the other.
+pub fn doubts_text(doubts: &[Doubt]) -> String {
+    doubts.iter().map(Doubt::text).collect::<Vec<_>>().join(" ")
 }
 
 /// A batch numbered.
@@ -308,7 +366,7 @@ pub struct Numbered {
     /// The cycle the batch starts in.
     pub start_cycle: u32,
     /// Why the cycle must be confirmed, if it must.
-    pub doubt: Option<Doubt>,
+    pub doubts: Vec<Doubt>,
     /// The counter before, and after when the batch takes it further.
     pub before: Option<Counter>,
     pub after: Option<Counter>,
@@ -318,9 +376,48 @@ pub struct Numbered {
     pub span: Option<((u32, u32), (u32, u32))>,
 }
 
-/// Number a batch for `profile`: in the order taken, the cycle going up each time the frame
-/// number falls. `start`: the cycle the batch starts in, as the user set it; else from the
-/// counter. Groups without a date are left out (`no_date`).
+/// The batch's pictures in the order they were taken: by date; pictures of the same second
+/// by the fraction of the second when every one of them gives a different one, else (a burst)
+/// by frame number going on from `prev` (the frame before, or the counter's), so a burst that
+/// crosses the camera's last number (9998, 9999, 0001) keeps its order. A burst with no frame
+/// before starts after the largest gap between its numbers.
+pub fn in_order(mut dated: Vec<&Capture>, max: u32, mut prev: Option<u32>) -> Vec<&Capture> {
+    dated.sort_by_key(|c| (c.taken, c.subsec, c.frame));
+    let span = max as u64 + 1;
+    let ahead = |from: u32, to: u32| (to as u64 + span - (from as u64 % span)) % span;
+    let mut out = Vec::with_capacity(dated.len());
+    for tie in dated.chunk_by(|a, b| a.taken == b.taken) {
+        let mut tie = tie.to_vec();
+        let fractions: std::collections::HashSet<u32> = tie.iter().filter_map(|c| c.subsec).collect();
+        if tie.len() > 1 && fractions.len() != tie.len() {
+            let from = prev.unwrap_or_else(|| {
+                // the burst starts at the frame after the largest gap between its numbers
+                let mut frames: Vec<u32> = tie.iter().map(|c| c.frame).collect();
+                frames.sort_unstable();
+                let mut best = (0, frames[0]);
+                for (i, f) in frames.iter().enumerate() {
+                    let before = if i == 0 { frames[frames.len() - 1] } else { frames[i - 1] };
+                    let gap = match ahead(before, *f) {
+                        0 => span,
+                        g => g,
+                    };
+                    if gap > best.0 {
+                        best = (gap, *f);
+                    }
+                }
+                best.1
+            });
+            tie.sort_by_key(|c| (ahead(from, c.frame), c.group.clone()));
+        }
+        prev = tie.last().map(|c| c.frame);
+        out.extend(tie);
+    }
+    out
+}
+
+/// Number a batch for `profile`: in the order taken (`in_order`), the cycle going up each time
+/// the frame number falls. `start`: the cycle the batch starts in, as the user set it; else from
+/// the counter. Groups without a date are left out (`no_date`).
 pub fn number(profile: &Profile, captures: &[Capture], start: Option<u32>) -> Numbered {
     let mut out = Numbered { before: profile.counter, ..Default::default() };
     let mut dated: Vec<&Capture> = vec![];
@@ -330,36 +427,55 @@ pub fn number(profile: &Profile, captures: &[Capture], start: Option<u32>) -> Nu
             None => out.no_date.push(c.group.clone()),
         }
     }
-    dated.sort_by_key(|c| (c.taken, c.frame));
+    let mut doubts: Vec<Doubt> = vec![];
+    let mut doubt = |d: Doubt| {
+        if !doubts.contains(&d) {
+            doubts.push(d);
+        }
+    };
+    // who took them
+    let serials: std::collections::HashSet<String> = dated.iter().filter_map(|c| c.serial.as_ref()).map(|s| s.trim().to_lowercase()).collect();
+    if profile.serial.trim().is_empty() && serials.len() > 1 {
+        doubt(Doubt::SeveralBodies { bodies: serials.len() });
+    }
+    let unknown = dated.iter().filter(|c| c.serial.is_none()).count();
+    if !profile.serial.trim().is_empty() && unknown > 0 {
+        doubt(Doubt::NoSerial { pictures: unknown });
+    }
     let max = profile.max_frame();
+    let first = dated.iter().min_by_key(|c| (c.taken, c.subsec)).copied();
     let (mut cycle, mut last) = match (start, profile.counter) {
         (Some(s), _) => (s, None),
-        (None, Some(c)) => match dated.first() {
+        (None, Some(c)) => match first {
             // taken before the counter's picture: proposed in the counter's cycle, or the one
             // before when its number is higher (it can't be later in the same cycle)
             Some(f) if c.taken.is_some_and(|t| f.taken < Some(t)) => {
-                out.doubt = Some(Doubt::OlderThanCounter);
+                doubt(Doubt::OlderThanCounter);
                 (if f.frame > c.frame { c.cycle.saturating_sub(1) } else { c.cycle }, None)
             }
             _ => (c.cycle, Some(c.frame)),
         },
         (None, None) => {
-            out.doubt = Some(Doubt::NoCounter);
+            doubt(Doubt::NoCounter);
             (profile.first_cycle, None)
         }
     };
+    let dated = in_order(dated, max, last);
     let mut first_cycle = None;
     let mut last_place = None;
     for c in &dated {
-        if let Some(l) = last
-            && c.frame <= l
-        {
-            // gone round: frames l+1..=max, then 1..=frame
-            let skipped = (max - l.min(max)) + c.frame;
-            if skipped > max / 2 && out.doubt.is_none() {
-                out.doubt = Some(Doubt::Reset { after: l, then: c.frame });
+        if let Some(l) = last {
+            if c.frame == l {
+                // the same number again: a copy, or another camera; never a whole cycle between
+                doubt(Doubt::SameFrame { frame: c.frame });
+            } else if c.frame < l {
+                // gone round: frames l+1..=max, then 1..=frame
+                let skipped = (max - l.min(max)) + c.frame;
+                if skipped > max / 2 {
+                    doubt(Doubt::Reset { after: l, then: c.frame });
+                }
+                cycle = cycle.saturating_add(1);
             }
-            cycle = cycle.saturating_add(1);
         }
         first_cycle.get_or_insert(cycle);
         out.cycles.insert(c.group.clone(), cycle);
@@ -367,6 +483,7 @@ pub fn number(profile: &Profile, captures: &[Capture], start: Option<u32>) -> Nu
         last = Some(c.frame);
         last_place = Some(Counter { cycle, frame: c.frame, taken: c.taken });
     }
+    out.doubts = doubts;
     out.start_cycle = first_cycle.unwrap_or(cycle);
     if let (Some(f), Some(l)) = (dated.first(), last_place) {
         out.span = Some(((out.start_cycle, f.frame), l.place()));
@@ -387,7 +504,7 @@ impl Numbered {
             cycles: self.cycles.iter().filter(|(g, _)| groups.contains(*g)).map(|(g, c)| (g.clone(), *c)).collect(),
             places: self.places.iter().filter(|(g, _)| groups.contains(*g)).map(|(g, c)| (g.clone(), *c)).collect(),
             start_cycle: self.start_cycle,
-            doubt: self.doubt.clone(),
+            doubts: self.doubts.clone(),
             before: self.before,
             after: None,
             no_date: self.no_date.clone(),
@@ -398,13 +515,14 @@ impl Numbered {
     }
 }
 
-/// The captures of a batch: each group's frame number and the first date taken among its
-/// pictures. Groups whose name doesn't follow the camera's pattern, or whose pictures name
-/// another camera, are given back apart with the reason.
+/// The captures of a batch: each group's frame number, date taken and serial number. Groups
+/// whose name doesn't follow the camera's pattern, whose pictures name another camera, or whose
+/// pictures (a raw file and its JPEG) disagree on the date (more than 2 s), the model or the
+/// serial number, are given back apart with the reason.
 pub fn captures(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>) -> (Vec<Capture>, HashMap<(String, String), crate::rename::Problem>) {
     use crate::rename::{Problem, dir_and_name, split_name};
     let mut order: Vec<(String, String)> = vec![];
-    let mut taken: HashMap<(String, String), Option<i64>> = HashMap::new();
+    let mut seen: HashMap<(String, String), Vec<Facts>> = HashMap::new();
     let mut refused: HashMap<(String, String), Problem> = HashMap::new();
     for key in keys {
         let Some((dir, name)) = dir_and_name(key) else { continue };
@@ -413,21 +531,34 @@ pub fn captures(profile: &Profile, keys: &[String], facts: &HashMap<String, Fact
         if !profile.accepts(&f) {
             refused.insert(group.clone(), Problem::OtherCamera);
         }
-        let t = taken.entry(group.clone()).or_insert_with(|| {
-            order.push(group.clone());
-            None
-        });
-        if t.is_none() {
-            *t = f.taken;
-        }
+        seen.entry(group.clone())
+            .or_insert_with(|| {
+                order.push(group.clone());
+                vec![]
+            })
+            .push(f);
     }
     let mut out = vec![];
     for group in order {
         if refused.contains_key(&group) {
             continue;
         }
+        let all = seen.remove(&group).unwrap_or_default();
+        let differ = |get: &dyn Fn(&Facts) -> Option<String>| {
+            let known: std::collections::HashSet<String> = all.iter().filter_map(get).map(|s| s.trim().to_lowercase()).collect();
+            known.len() > 1
+        };
+        let dates: Vec<i64> = all.iter().filter_map(|f| f.taken).collect();
+        let far = dates.iter().max().zip(dates.iter().min()).is_some_and(|(a, b)| a - b > 2);
+        if far || differ(&|f| f.model.clone()) || differ(&|f| f.serial.clone()) {
+            refused.insert(group, Problem::Disagree);
+            continue;
+        }
+        let taken = all.iter().find_map(|f| f.taken);
+        let subsec = all.iter().find(|f| f.taken == taken && f.subsec.is_some()).and_then(|f| f.subsec);
+        let serial = all.iter().find_map(|f| f.serial.clone());
         match profile.frame_of(&group.1) {
-            Some(frame) => out.push(Capture { taken: taken.get(&group).copied().flatten(), group, frame }),
+            Some(frame) => out.push(Capture { taken, subsec, serial, group, frame }),
             None => {
                 refused.insert(group, Problem::NoNumber);
             }
@@ -551,9 +682,9 @@ pub struct Learned {
     pub no_date: usize,
     /// Renamed pictures whose order by number is not their order by date.
     pub out_of_order: usize,
-    /// Why the result should be looked at before it is used.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub doubt: Option<Doubt>,
+    /// Why the result should be looked at before it is used: setting the counter then needs the
+    /// user's confirmation.
+    pub doubts: Vec<Doubt>,
 }
 
 /// Read a counter from pictures already named (an archive): the highest cycle and frame of the
@@ -595,11 +726,16 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
     out.camera_named = caps.len();
     let numbered = number(&from, &caps, if high.is_some() { None } else { Some(start.unwrap_or(profile.first_cycle)) });
     out.no_date = numbered.no_date.len();
-    out.doubt = match (&numbered.doubt, high, start) {
-        (Some(d), _, _) => Some(d.clone()),
-        (None, None, None) if !caps.is_empty() => Some(Doubt::NoCounter),
-        _ => None,
-    };
+    out.doubts = numbered.doubts.clone();
+    if numbered.doubts.is_empty() && high.is_none() && start.is_none() && !caps.is_empty() {
+        out.doubts.push(Doubt::NoCounter);
+    }
+    if out.out_of_order > 0 {
+        out.doubts.push(Doubt::OutOfOrder { pictures: out.out_of_order });
+    }
+    if out.no_date > 0 {
+        out.doubts.push(Doubt::NoDate { pictures: out.no_date });
+    }
     out.counter = match (high, numbered.after) {
         (Some(h), Some(a)) if a.place() > h.place() => Some(a),
         (Some(h), _) => Some(h),
@@ -611,6 +747,12 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
 /// A small JPEG with a camera's EXIF (make, model, serial number, date taken), for tests.
 #[cfg(test)]
 pub(crate) fn write_test_jpeg(path: &std::path::Path, model: &str, serial: &str, date: &str) {
+    write_test_jpeg_subsec(path, model, serial, date, None)
+}
+
+/// `write_test_jpeg` with EXIF SubSecTimeOriginal.
+#[cfg(test)]
+pub(crate) fn write_test_jpeg_subsec(path: &std::path::Path, model: &str, serial: &str, date: &str, subsec: Option<&str>) {
     use craft_tiff::{IfdBuilder, Value, tags};
     let mut jpeg = Vec::new();
     image::RgbImage::new(16, 16).write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg)).unwrap();
@@ -619,6 +761,9 @@ pub(crate) fn write_test_jpeg(path: &std::path::Path, model: &str, serial: &str,
     ifd0.set(tags::MAKE, ascii("NIKON CORPORATION")).set(tags::MODEL, ascii(model));
     let mut ex = IfdBuilder::new();
     ex.set(tags::DATE_TIME_ORIGINAL, ascii(date)).set(BODY_SERIAL, ascii(serial));
+    if let Some(sub) = subsec {
+        ex.set(SUBSEC_ORIGINAL, ascii(sub));
+    }
     ifd0.set_child(tags::EXIF_IFD, ex);
     let block = crate::filemeta::write_exif_block(&ifd0, None).unwrap();
     std::fs::write(path, crate::filemeta::jpeg_with_exif(&jpeg, &block).unwrap()).unwrap();
@@ -634,7 +779,7 @@ mod tests {
     }
 
     fn cap(stem: &str, frame: u32, taken: i64) -> Capture {
-        Capture { group: ("/p".into(), stem.into()), frame, taken: Some(taken) }
+        Capture { group: ("/p".into(), stem.into()), frame, taken: Some(taken), subsec: None, serial: Some("3012345".into()) }
     }
 
     #[test]
@@ -674,6 +819,10 @@ mod tests {
         assert_eq!(f.serial.as_deref(), Some("3012345"));
         let d = craft_metadata::DateTime { year: 2024, month: 5, day: 1, hour: 10, minute: 0, second: 0, ..Default::default() };
         assert_eq!(f.taken, crate::filemeta::local_seconds(&d));
+        assert_eq!(f.subsec, None);
+        write_test_jpeg_subsec(&path, "NIKON Z 6", "3012345", "2024:05:01 10:00:00", Some("37"));
+        assert_eq!(facts(&path.to_string_lossy()).subsec, Some(370));
+        assert_eq!((subsec_ms("5"), subsec_ms("123456"), subsec_ms(" 07 "), subsec_ms("x")), (Some(500), Some(123), Some(70), None));
         assert_eq!(suggest(&[nikon()], &[f]), Some(1));
         assert_eq!(facts("/no/such/file.jpg"), Facts::default());
         let _ = std::fs::remove_dir_all(&dir);
@@ -684,7 +833,7 @@ mod tests {
         let a = nikon();
         let b = Profile { id: 2, name: "Second Z6".into(), serial: "3099999".into(), ..nikon() };
         let canon = Profile { id: 3, name: "Canon".into(), make: "Canon".into(), model: "Canon EOS R6".into(), serial: String::new(), ..nikon() };
-        let f = |serial: Option<&str>| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: serial.map(Into::into), taken: None };
+        let f = |serial: Option<&str>| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: serial.map(Into::into), taken: None, subsec: None };
         assert!(a.accepts(&f(Some("3012345"))));
         assert!(!a.accepts(&f(Some("3099999"))));
         assert!(a.accepts(&f(None)), "no serial in the file: chosen by hand, not refused");
@@ -704,7 +853,7 @@ mod tests {
         // in the order taken, whatever the order given: 9995, 9999, then 0001 and 0002
         let caps = [cap("DSC_0002", 2, 1_400), cap("DSC_9995", 9995, 1_100), cap("DSC_0001", 1, 1_300), cap("DSC_9999", 9999, 1_200)];
         let n = number(&p, &caps, None);
-        assert_eq!(n.doubt, None);
+        assert_eq!(n.doubts, vec![]);
         assert_eq!(n.cycles[&("/p".into(), "DSC_9995".into())], 1);
         assert_eq!(n.cycles[&("/p".into(), "DSC_9999".into())], 1);
         assert_eq!(n.cycles[&("/p".into(), "DSC_0001".into())], 2);
@@ -714,7 +863,7 @@ mod tests {
         assert_eq!(n.span, Some(((1, 9995), (2, 2))));
         // a batch starting below the counter's frame: the next cycle
         let n = number(&p, &[cap("DSC_0010", 10, 2_000)], None);
-        assert_eq!((n.start_cycle, n.doubt.clone()), (2, None));
+        assert_eq!((n.start_cycle, n.doubts.clone()), (2, vec![]));
     }
 
     #[test]
@@ -722,14 +871,14 @@ mod tests {
         let mut p = nikon();
         // no counter yet: the first cycle, to confirm
         let n = number(&p, &[cap("DSC_8333", 8333, 10)], None);
-        assert_eq!((n.start_cycle, n.doubt.clone()), (0, Some(Doubt::NoCounter)));
+        assert_eq!((n.start_cycle, n.doubts.clone()), (0, vec![Doubt::NoCounter]));
         // the user says which cycle: no doubt, numbered from there
         let n = number(&p, &[cap("DSC_8333", 8333, 10)], Some(1));
-        assert_eq!((n.cycles[&("/p".into(), "DSC_8333".into())], n.doubt.clone()), (1, None));
+        assert_eq!((n.cycles[&("/p".into(), "DSC_8333".into())], n.doubts.clone()), (1, vec![]));
         // older than the counter
         p.counter = Some(Counter { cycle: 2, frame: 100, taken: Some(5_000) });
         let n = number(&p, &[cap("DSC_4000", 4000, 4_000)], None);
-        assert_eq!(n.doubt, Some(Doubt::OlderThanCounter));
+        assert_eq!(n.doubts, vec![Doubt::OlderThanCounter]);
         assert_eq!(n.start_cycle, 1, "taken before 2-0100 with a higher number: the cycle before");
         assert_eq!(n.after, None, "an older batch never moves the counter back");
         let n = number(&p, &[cap("DSC_0050", 50, 4_000)], None);
@@ -740,9 +889,9 @@ mod tests {
         // the frame falls by more than half a cycle: a reset, maybe
         p.counter = Some(Counter { cycle: 2, frame: 3_000, taken: Some(5_000) });
         let n = number(&p, &[cap("DSC_0005", 5, 6_000)], None);
-        assert_eq!(n.doubt, Some(Doubt::Reset { after: 3_000, then: 5 }));
+        assert_eq!(n.doubts, vec![Doubt::Reset { after: 3_000, then: 5 }]);
         // missing date: left out
-        let n = number(&p, &[Capture { group: ("/p".into(), "DSC_3001".into()), frame: 3001, taken: None }], None);
+        let n = number(&p, &[Capture { group: ("/p".into(), "DSC_3001".into()), frame: 3001, taken: None, subsec: None, serial: None }], None);
         assert_eq!(n.no_date.len(), 1);
         assert!(n.cycles.is_empty());
     }
@@ -763,7 +912,7 @@ mod tests {
         p.counter = Some(Counter { cycle: 1, frame: 8000, taken: Some(100) });
         let s = snap(&["DSC_8333.JPG", "DSC_8333.NEF", "DSC_8333.NEF.xmp", "IMG_0001.JPG", "DSC_8334.JPG"]);
         let keys: Vec<String> = ["DSC_8333.JPG", "DSC_8333.NEF", "IMG_0001.JPG", "DSC_8334.JPG"].iter().map(|n| pk(n)).collect();
-        let shot = |t| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t) };
+        let shot = |t| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t), subsec: None };
         let mut facts: HashMap<String, Facts> = keys.iter().map(|k| (k.clone(), shot(200))).collect();
         facts.insert(pk("DSC_8334.JPG"), Facts { serial: Some("3099999".into()), ..shot(300) });
         let rule = Rule { lowercase_extension: true, ..Default::default() };
@@ -823,7 +972,7 @@ mod tests {
     #[test]
     fn an_archive_gives_the_counter() {
         let p = nikon();
-        let shot = |t| Facts { model: Some("NIKON Z 6".into()), taken: Some(t), ..Default::default() };
+        let shot = |t| Facts { model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t), ..Default::default() };
         let names = [("DZZ3009990.jpg", 10), ("DZZ3009990.nef", 10), ("DZZ3010004.jpg", 20), ("DZZ3010002.jpg", 30), ("DSC_0007.JPG", 40), ("DSC_0009.JPG", 50), ("DSC_0003.JPG", 5), ("Holiday.jpg", 60)];
         let keys: Vec<String> = names.iter().map(|(n, _)| format!("/a/{n}")).collect();
         let facts: HashMap<String, Facts> = names.iter().map(|(n, t)| (format!("/a/{n}"), shot(*t))).collect();
@@ -832,13 +981,139 @@ mod tests {
         assert_eq!(l.out_of_order, 1, "1-0002 taken after 1-0004");
         // DSC_0007 and 0009 come after 1-0004: the same cycle; DSC_0003 is older and ignored
         assert_eq!(l.counter, Some(Counter { cycle: 1, frame: 9, taken: Some(50) }));
-        assert_eq!(l.doubt, None);
+        assert_eq!(l.doubts, vec![Doubt::OutOfOrder { pictures: 1 }], "setting it needs a confirmation");
         // camera names only: from the cycle the user gives
         let only: Vec<String> = keys.iter().filter(|k| k.contains("DSC_")).cloned().collect();
         let l = learn(&p, &only, &facts, None);
-        assert_eq!(l.doubt, Some(Doubt::NoCounter));
+        assert_eq!(l.doubts, vec![Doubt::NoCounter]);
         let l = learn(&p, &only, &facts, Some(4));
-        assert_eq!((l.counter.map(|c| c.place()), l.doubt), (Some((4, 9)), None));
+        assert_eq!((l.counter.map(|c| c.place()), l.doubts), (Some((4, 9)), vec![]));
+        // a camera name without a date is left out: the counter may be too low
+        let mut facts = facts;
+        facts.insert("/a/DSC_0011.JPG".into(), Facts { model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), ..Default::default() });
+        let mut with = only.clone();
+        with.push("/a/DSC_0011.JPG".into());
+        let l = learn(&p, &with, &facts, Some(4));
+        assert_eq!((l.counter.map(|c| c.place()), l.doubts), (Some((4, 9)), vec![Doubt::NoDate { pictures: 1 }]));
+    }
+
+    fn burst(stem: &str, frame: u32, taken: i64, subsec: Option<u32>) -> Capture {
+        Capture { subsec, ..cap(stem, frame, taken) }
+    }
+
+    fn cycle_of(n: &Numbered, stem: &str) -> u32 {
+        n.cycles[&("/p".to_string(), stem.to_string())]
+    }
+
+    /// A burst shot in one second: without fractions of a second the frames go on from the one
+    /// before, so a burst crossing 9999 → 0001 puts 0001 and 0002 in the next cycle; with them,
+    /// the fractions give the order.
+    #[test]
+    fn bursts_of_one_second_keep_their_order() {
+        let mut p = nikon();
+        p.counter = Some(Counter { cycle: 1, frame: 9990, taken: Some(1_000) });
+        let caps = [burst("DSC_0002", 2, 2_000, None), burst("DSC_9998", 9998, 2_000, None), burst("DSC_0001", 1, 2_000, None), burst("DSC_9999", 9999, 2_000, None)];
+        let n = number(&p, &caps, None);
+        assert_eq!(n.doubts, vec![], "a burst over the rollover is not a reset");
+        assert_eq!([cycle_of(&n, "DSC_9998"), cycle_of(&n, "DSC_9999"), cycle_of(&n, "DSC_0001"), cycle_of(&n, "DSC_0002")], [1, 1, 2, 2]);
+        assert_eq!(n.after.map(|c| c.place()), Some((2, 2)));
+        // the same burst as a first batch, with no frame before: it starts after the largest gap
+        let n = number(&nikon(), &caps, Some(1));
+        assert_eq!([cycle_of(&n, "DSC_9998"), cycle_of(&n, "DSC_9999"), cycle_of(&n, "DSC_0001"), cycle_of(&n, "DSC_0002")], [1, 1, 2, 2]);
+        assert_eq!(n.span, Some(((1, 9998), (2, 2))));
+        // fractions of the second give the order when every picture has its own
+        let caps = [burst("DSC_0101", 101, 2_000, Some(900)), burst("DSC_0100", 100, 2_000, Some(100)), burst("DSC_0102", 102, 2_001, Some(0))];
+        let n = number(&p, &caps, Some(3));
+        let order: Vec<u32> = in_order(caps.iter().collect(), 9999, None).iter().map(|c| c.frame).collect();
+        assert_eq!(order, [100, 101, 102]);
+        assert_eq!(n.doubts, vec![]);
+        // a burst inside a cycle, in one second, given in any order
+        let caps = [burst("DSC_0503", 503, 2_000, None), burst("DSC_0501", 501, 2_000, None), burst("DSC_0502", 502, 2_000, None)];
+        let order: Vec<u32> = in_order(caps.iter().collect(), 9999, Some(400)).iter().map(|c| c.frame).collect();
+        assert_eq!(order, [501, 502, 503]);
+    }
+
+    /// The same frame number twice (a copy in another folder, or another camera) is put in the
+    /// same cycle, never a whole cycle later, and must be checked.
+    #[test]
+    fn a_frame_number_twice_is_a_doubt_not_a_new_cycle() {
+        let mut p = nikon();
+        p.counter = Some(Counter { cycle: 1, frame: 100, taken: Some(1_000) });
+        let a = cap("DSC_0200", 200, 2_000);
+        let b = Capture { group: ("/copy".into(), "DSC_0200".into()), ..cap("DSC_0200", 200, 2_000) };
+        let n = number(&p, &[a.clone(), b.clone()], None);
+        assert_eq!(n.doubts, vec![Doubt::SameFrame { frame: 200 }]);
+        assert_eq!((n.cycles[&a.group], n.cycles[&b.group]), (1, 1));
+        // the counter's own frame again: the same cycle, to check
+        let n = number(&p, &[cap("DSC_0100", 100, 2_000)], None);
+        assert_eq!((cycle_of(&n, "DSC_0100"), n.doubts.clone()), (1, vec![Doubt::SameFrame { frame: 100 }]));
+        assert_eq!(n.after, None, "not further than the counter");
+    }
+
+    /// Several bodies of one model: a profile without a serial number doubts a batch from two
+    /// bodies; one with a serial number refuses the other body and doubts pictures without one.
+    #[test]
+    fn several_bodies_of_one_model_are_doubted() {
+        let mut p = Profile { serial: String::new(), ..nikon() };
+        p.counter = Some(Counter { cycle: 1, frame: 100, taken: Some(1_000) });
+        let a = cap("DSC_0200", 200, 2_000);
+        let b = Capture { serial: Some("3099999".into()), ..cap("DSC_0300", 300, 3_000) };
+        assert_eq!(number(&p, &[a.clone(), b.clone()], None).doubts, vec![Doubt::SeveralBodies { bodies: 2 }]);
+        assert_eq!(number(&p, std::slice::from_ref(&a), None).doubts, vec![]);
+        let mut q = nikon();
+        q.counter = p.counter;
+        let none = Capture { serial: None, ..cap("DSC_0400", 400, 4_000) };
+        assert_eq!(number(&q, &[a.clone(), none], None).doubts, vec![Doubt::NoSerial { pictures: 1 }]);
+        assert_eq!(number(&q, &[a], None).doubts, vec![]);
+        // the batch's facts: the other body is refused before numbering
+        let keys = vec![pk("DSC_0200.JPG"), pk("DSC_0300.JPG")];
+        let f = |serial: &str, t| Facts { model: Some("NIKON Z 6".into()), serial: Some(serial.into()), taken: Some(t), ..Default::default() };
+        let facts: HashMap<String, Facts> = [(pk("DSC_0200.JPG"), f("3012345", 2_000)), (pk("DSC_0300.JPG"), f("3099999", 3_000))].into_iter().collect();
+        let (caps, refused) = captures(&q, &keys, &facts);
+        assert_eq!(caps.len(), 1);
+        assert_eq!(refused.get(&("/p".to_string(), "DSC_0300".to_string())), Some(&crate::rename::Problem::OtherCamera));
+    }
+
+    /// A raw file and its JPEG that disagree on the date, the model or the serial number are
+    /// not numbered at all: which one tells the truth is not known.
+    #[test]
+    fn a_raw_and_jpeg_that_disagree_are_left_out() {
+        let p = Profile { serial: String::new(), ..nikon() };
+        let f = |serial: &str, t| Facts { model: Some("NIKON Z 6".into()), serial: Some(serial.into()), taken: Some(t), ..Default::default() };
+        let keys: Vec<String> = ["DSC_0001.JPG", "DSC_0001.NEF", "DSC_0002.JPG", "DSC_0002.NEF", "DSC_0003.JPG", "DSC_0003.NEF"].iter().map(|n| pk(n)).collect();
+        let facts: HashMap<String, Facts> = [
+            (keys[0].clone(), f("1", 1_000)),
+            (keys[1].clone(), f("1", 1_001)),
+            (keys[2].clone(), f("1", 2_000)),
+            (keys[3].clone(), f("1", 2_100)),
+            (keys[4].clone(), f("1", 3_000)),
+            (keys[5].clone(), f("2", 3_000)),
+        ]
+        .into_iter()
+        .collect();
+        let (caps, refused) = captures(&p, &keys, &facts);
+        assert_eq!(caps.iter().map(|c| c.frame).collect::<Vec<_>>(), [1], "a second apart is the same shot");
+        for stem in ["DSC_0002", "DSC_0003"] {
+            assert_eq!(refused.get(&("/p".to_string(), stem.to_string())), Some(&crate::rename::Problem::Disagree), "{stem}");
+        }
+    }
+
+    /// A camera reset (the numbering started again at 0001 by the user, not by going round), and
+    /// pictures older than the counter (historical ones found later).
+    #[test]
+    fn resets_and_older_pictures_never_move_the_counter_back() {
+        let mut p = nikon();
+        p.counter = Some(Counter { cycle: 3, frame: 4_000, taken: Some(10_000) });
+        // historical pictures found later: older than the counter, proposed in its cycle or the
+        // one before, never moving it
+        let n = number(&p, &[cap("DSC_5000", 5_000, 5_000), cap("DSC_5001", 5_001, 5_001)], None);
+        assert_eq!((n.start_cycle, n.after, n.doubts.clone()), (2, None, vec![Doubt::OlderThanCounter]));
+        // a reset after the counter: the cycle goes up, but it must be confirmed
+        let n = number(&p, &[cap("DSC_0001", 1, 20_000), cap("DSC_0002", 2, 20_001)], None);
+        assert_eq!((n.start_cycle, n.doubts.clone()), (4, vec![Doubt::Reset { after: 4_000, then: 1 }]));
+        // confirmed by giving the cycle: no doubt left, the counter goes on from there
+        let n = number(&p, &[cap("DSC_0001", 1, 20_000), cap("DSC_0002", 2, 20_001)], Some(4));
+        assert_eq!((n.doubts.clone(), n.after.map(|c| c.place())), (vec![], Some((4, 2))));
     }
 
     /// `cargo test --release -p albumcraft-core camera_numbering_speed -- --ignored --nocapture`:
@@ -872,7 +1147,7 @@ mod tests {
                     e.push(Entry { name: format!("{}.NEF.xmp", name(i)), is_file: true, len: 1, modified: 1 });
                 }
                 let key = std::path::Path::new(&dir).join(format!("{}.JPG", name(i))).to_string_lossy().into_owned();
-                facts.insert(key.clone(), Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_000 + i as i64) });
+                facts.insert(key.clone(), Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_000 + i as i64), subsec: None });
                 keys.push(key);
             }
             let s = Snapshot { dirs: dirs.into_iter().collect() };

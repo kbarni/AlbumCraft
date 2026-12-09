@@ -665,11 +665,11 @@ impl App {
         snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
         let picked = ["DSC_9998.JPG", "DSC_9999.JPG", "DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG", "IMG_0101.JPG"];
         let keys: Vec<String> = picked.iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
-        let z6 = |minute: i64| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_714_550_400 + minute * 60) };
+        let z6 = |minute: i64| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), subsec: None, serial: Some("3012345".into()), taken: Some(1_714_550_400 + minute * 60) };
         let mut facts = std::collections::HashMap::new();
         for (i, k) in keys.iter().enumerate() {
             let f = match picked[i] {
-                "IMG_0101.JPG" => Facts { make: Some("Canon".into()), model: Some("Canon EOS R6".into()), serial: None, taken: Some(1_714_550_400) },
+                "IMG_0101.JPG" => Facts { make: Some("Canon".into()), model: Some("Canon EOS R6".into()), serial: None, subsec: None, taken: Some(1_714_550_400) },
                 "DSC_0003.JPG" => Facts { taken: None, ..z6(0) },
                 _ => z6(i as i64),
             };
