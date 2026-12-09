@@ -14,15 +14,20 @@
 //!   can't be renamed keeps the files of its group where they are, so a raw file and its JPEG
 //!   never end up with different names.
 //! - **Doing it** (`execute`): files whose new name is free move there with a rename that never
-//!   replaces a file (`rename_no_replace`). Case-only changes, swaps (a → b, b → a) and cycles
-//!   first move each file to a hidden temporary name in its folder, then to its new name. A
-//!   journal next to the files lists every step until the end. Anything that goes wrong puts
-//!   every file back; what can't be put back is reported (`Executed::stranded`) and the journal
-//!   is kept.
+//!   replaces a file (`rename_no_replace`: the system's no-replace rename, else a hard link,
+//!   else refused). Case-only changes, swaps (a → b, b → a) and cycles first move each file to
+//!   a hidden temporary name in its folder, then to its new name. The transaction's journal
+//!   (`rename_tx`) lists every step and each file's identity before the first rename. Anything
+//!   that goes wrong puts every file back; what can't be put back is reported
+//!   (`Executed::stranded`), the journal is kept and the next start puts it back.
 //!
-//! `apply` (shared by the window and the commands) then moves the notes with
-//! `Store::renamed`, all at once so a swap never gives one picture's notes to another.
+//! `apply` (shared by the window and the commands) is one transaction: the renames, then the
+//! notes moved with `Store::renamed` (all at once, so a swap never gives one picture's notes to
+//! another) and a `rename_tx::Record` added to `Store.rename_log`, the library saved, and only
+//! then the journal removed. `undo` puts a recorded transaction back after checking each file
+//! (`rename_tx::undo_check`).
 
+use crate::rename_tx::{Done, Ident, Record, Refused, Step, Tx};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -192,7 +197,7 @@ pub struct Snapshot {
     pub dirs: HashMap<String, Vec<Entry>>,
 }
 
-fn nanos(t: std::io::Result<std::time::SystemTime>) -> i128 {
+pub(crate) fn nanos(t: std::io::Result<std::time::SystemTime>) -> i128 {
     match t {
         Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
             Ok(d) => d.as_nanos() as i128,
@@ -381,7 +386,7 @@ impl Plan {
 
     /// The renames to do.
     pub fn moves(&self) -> Vec<Move> {
-        self.rows.iter().filter(|r| r.status.moves()).map(|r| Move { from: r.from.clone(), to: r.to.clone(), len: r.len, modified: r.modified }).collect()
+        self.rows.iter().filter(|r| r.status.moves()).map(|r| Move { from: r.from.clone(), to: r.to.clone(), len: r.len, modified: r.modified, sidecar: r.role == Role::Sidecar }).collect()
     }
 
     /// A short text that changes when anything the plan would do changes: which files, their
@@ -635,153 +640,226 @@ pub struct Move {
     pub to: String,
     pub len: u64,
     pub modified: i128,
+    /// An XMP sidecar: other programs may change it, so Undo puts one changed since back only
+    /// when asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidecar: bool,
 }
 
 impl Move {
     /// The rename that puts it back.
     pub fn back(&self) -> Move {
-        Move { from: self.to.clone(), to: self.from.clone(), len: self.len, modified: self.modified }
+        Move { from: self.to.clone(), to: self.from.clone(), len: self.len, modified: self.modified, sidecar: self.sidecar }
     }
 }
 
-/// What `execute` did.
+/// What `execute` (and `apply`) did.
 #[derive(Clone, Debug, Default)]
 pub struct Executed {
-    /// The files renamed (with their size and date, for Undo).
+    /// The files renamed.
     pub done: Vec<Move>,
+    /// Each renamed file's identity as it was renamed (same order as `done`).
+    pub idents: Vec<Ident>,
     /// Why it stopped (everything else was put back), when it did.
     pub error: Option<String>,
-    /// Files left under a temporary name, (where it is now, its name before): put them back by
-    /// hand. The journal that lists them is kept.
+    /// Files left under a temporary name, (where it is now, its name before). The journal that
+    /// lists them is kept, and the next start puts them back.
     pub stranded: Vec<(String, String)>,
-    /// The journal kept next to the files, when something is stranded.
+    /// The journal kept, when something is stranded or the library could not be saved.
     pub journal: Option<String>,
+    /// The transaction, saved with the library: Undo names it (`apply` only).
+    pub transaction: Option<String>,
+    /// How the rename moved a camera's counter (`apply_numbered`).
+    pub counter: Option<crate::camera_numbers::CounterChange>,
+    /// Undo: whether the camera's counter went back (None: the rename moved none).
+    pub counter_restored: Option<bool>,
 }
 
-/// Rename `from` to `to`, never over a file already there. A hard link to the new name (which
-/// fails if the name is taken, at that very moment) then the old name removed; on disks without
-/// hard links (FAT, exFAT, some network shares) a check just before an ordinary rename.
+/// Rename `from` to `to`, never over a file already there: the system's own rename that refuses
+/// a name taken (Linux `RENAME_NOREPLACE`, macOS `RENAME_EXCL`), else a hard link to the new name
+/// (which fails if the name is taken, at that very moment) then the old name removed. A disk
+/// with neither (FAT and exFAT on Windows, some network shares) is refused: a check before an
+/// ordinary rename could still replace a file made in between.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    no_replace_with(from, to, &|a, b| std::fs::hard_link(a, b))
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    if let Some(r) = native_no_replace(from, to) {
+        return r;
+    }
+    link_then_unlink(from, to, &|a, b| std::fs::hard_link(a, b))
 }
 
-/// `rename_no_replace` with the hard link to use (tests stand in for a disk without them).
-fn no_replace_with(from: &Path, to: &Path, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+/// The system's rename that never replaces; None when this system or disk has none.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn native_no_replace(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Some(Ok(())),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => None,
+        #[cfg(target_vendor = "apple")]
+        Err(Errno::OPNOTSUPP) => None,
+        Err(e) => Some(Err(e.into())),
+    }
+}
+
+/// A hard link to the new name, then the old name removed. Without hard links: refused.
+fn link_then_unlink(from: &Path, to: &Path, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::ErrorKind;
     match link(from, to) {
         Ok(()) => match std::fs::remove_file(from) {
             Ok(()) => Ok(()),
             Err(e) => {
-                let _ = std::fs::remove_file(to);
+                // take the new name away again, only when it is still this file
+                let same = Ident::of(to).zip(Ident::of(from)).is_some_and(|(t, f)| t.unchanged(&f));
+                if same {
+                    let _ = std::fs::remove_file(to);
+                }
                 Err(e)
             }
         },
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e),
-        Err(e) if e.kind() == ErrorKind::NotFound => Err(e),
-        Err(_) => {
-            if std::fs::symlink_metadata(to).is_ok() {
-                return Err(std::io::Error::from(ErrorKind::AlreadyExists));
-            }
-            std::fs::rename(from, to)
-        }
+        Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => Err(e),
+        Err(e) => Err(std::io::Error::new(
+            ErrorKind::Unsupported,
+            crate::msg!("rename-unsafe-disk", "this disk can't rename a file without the risk of replacing another one ({error})", error = e.to_string()).to_string(),
+        )),
     }
-}
-
-/// The journal of a batch rename in progress: every step, so a crash leaves a list of what is
-/// where.
-#[derive(Serialize)]
-struct Journal<'a> {
-    about: &'static str,
-    steps: Vec<JournalStep<'a>>,
-}
-
-#[derive(Serialize)]
-struct JournalStep<'a> {
-    from: &'a str,
-    temporary: Option<&'a str>,
-    to: &'a str,
-}
-
-fn temp_names(moves: &[Move]) -> Vec<Option<String>> {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let pid = std::process::id();
-    // a file needs a temporary name when its new name is one of the names leaving (a case-only
-    // change, a swap, a cycle)
-    let leaving: HashSet<(String, String)> = moves.iter().filter_map(|m| dir_and_name(&m.from)).map(|(d, n)| (d, fold(&n))).collect();
-    moves
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let (d, n) = dir_and_name(&m.to)?;
-            leaving.contains(&(d.clone(), fold(&n))).then(|| join(&d, &format!(".albumcraft-rename-{pid}-{stamp:x}-{i}.part")))
-        })
-        .collect()
 }
 
 fn fail(e: impl std::fmt::Display, path: &str) -> String {
     crate::msg!("rename-failed", "Could not rename {path}: {error}", path = crate::files::name_of(path), error = e.to_string()).into()
 }
 
-/// Check that the moves can be done now: each file there as planned, each new name free or one
-/// of the names leaving, no name given twice.
-pub fn check(moves: &[Move]) -> Result<(), String> {
-    let leaving: HashSet<(String, String)> = moves.iter().filter_map(|m| dir_and_name(&m.from)).map(|(d, n)| (d, fold(&n))).collect();
-    let mut given = HashSet::new();
+/// What `check` found: each file's identity, and which ones need a temporary name.
+pub struct Checked {
+    pub idents: Vec<Ident>,
+    pub needs_temporary: Vec<bool>,
+}
+
+/// Check that the moves can be done now: full paths, each file a regular file there as planned,
+/// no file listed twice (under two spellings of its folder or two names of one file either),
+/// each new name valid, in the same folder, free or one of the names leaving, and given once.
+pub fn check(moves: &[Move]) -> Result<Checked, String> {
+    use std::path::Component;
+    let mut canon: HashMap<String, std::path::PathBuf> = HashMap::new();
+    let mut place = |path: &str| -> Result<(std::path::PathBuf, String, String), String> {
+        let p = Path::new(path);
+        // a full path in its plain form: no `.`, `..`, doubled or trailing separators
+        let plain: std::path::PathBuf = p.components().collect();
+        if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) || plain.as_os_str() != p.as_os_str() {
+            return Err(fail("not a full path", path));
+        }
+        let (d, n) = dir_and_name(path).ok_or_else(|| fail("no name", path))?;
+        let dir = match canon.get(&d) {
+            Some(c) => c.clone(),
+            None => {
+                let c = std::fs::canonicalize(&d).map_err(|e| fail(e, path))?;
+                canon.insert(d, c.clone());
+                c
+            }
+        };
+        let k = fold(&n);
+        Ok((dir, k, n))
+    };
+    let mut froms = vec![];
+    let mut leaving = HashSet::new();
+    let mut files = HashSet::new();
+    let mut idents = vec![];
     for m in moves {
         if m.from.starts_with(crate::imaging::SAMPLE_PREFIX) || crate::remote::is_remote(&m.from) {
             return Err(crate::msg!("move-sample", "Sample pictures can't be moved or renamed.").into());
         }
-        match entry_of(Path::new(&m.from)) {
-            Some(e) if e.is_file && e.len == m.len && e.modified == m.modified => {}
-            Some(e) if e.is_file => return Err(crate::msg!("rename-changed", "{name} changed since the preview: look again.", name = crate::files::name_of(&m.from)).into()),
-            _ => return Err(crate::msg!("move-missing", "{path} is not there any more.", path = m.from.as_str()).into()),
+        let (dir, k, _) = place(&m.from)?;
+        let id = match Ident::of(Path::new(&m.from)) {
+            Some(id) if id.len == m.len && id.modified == m.modified => id,
+            Some(_) => return Err(crate::msg!("rename-changed", "{name} changed since the preview: look again.", name = crate::files::name_of(&m.from)).into()),
+            None => return Err(crate::msg!("move-missing", "{path} is not there any more.", path = m.from.as_str()).into()),
+        };
+        let twice = || crate::msg!("rename-twice", "{name} is listed twice.", name = crate::files::name_of(&m.from)).to_string();
+        if !leaving.insert((dir.clone(), k)) || (id.ino != 0 && !files.insert((id.dev, id.ino))) {
+            return Err(twice());
         }
-        let Some((d, n)) = dir_and_name(&m.to) else { return Err(fail("no name", &m.to)) };
-        if Path::new(&m.from).parent() != Path::new(&m.to).parent() {
+        froms.push(dir);
+        idents.push(id);
+    }
+    let mut given = HashSet::new();
+    let mut needs_temporary = vec![];
+    for (m, from_dir) in moves.iter().zip(&froms) {
+        let (dir, k, n) = place(&m.to)?;
+        if dir != *from_dir {
             return Err(fail("not in the same folder", &m.from));
         }
         check_new_name(&n).map_err(|e| fail(e, &m.to))?;
-        let k = (d, fold(&n));
-        if !given.insert(k.clone()) {
+        let key = (dir, k);
+        if !given.insert(key.clone()) {
             return Err(crate::msg!("rename-problem-duplicate", "Another file would get the same name.").into());
         }
-        if std::fs::symlink_metadata(&m.to).is_ok() && !leaving.contains(&k) {
+        let goes = leaving.contains(&key);
+        if std::fs::symlink_metadata(&m.to).is_ok() && !goes {
             return Err(crate::msg!("move-taken", "{name} already exists there.", name = n).into());
         }
+        needs_temporary.push(goes);
     }
-    Ok(())
+    Ok(Checked { idents, needs_temporary })
+}
+
+/// In tests: stop the process at the `n`-th step of a rename transaction (journal written, each
+/// rename, notes moved, library saved, journal removed), as a crash or a power cut would.
+#[cfg(test)]
+pub(crate) mod crash {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    pub static AT: AtomicUsize = AtomicUsize::new(0);
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    pub fn point() {
+        let at = AT.load(Ordering::SeqCst);
+        if at != 0 && SEEN.fetch_add(1, Ordering::SeqCst) + 1 == at {
+            std::process::exit(86);
+        }
+    }
+}
+
+#[inline]
+fn crash_point() {
+    #[cfg(test)]
+    crash::point();
 }
 
 /// Do these renames: all of them, or none (everything done is put back when one fails). See the
-/// module's documentation. `step(done, total)` follows it.
-pub fn execute(moves: &[Move]) -> Executed {
-    execute_with(moves, &|_, _| {}, &|a, b| rename_no_replace(a, b))
+/// module's documentation. The journal of `tx` lists every step first.
+pub fn execute(moves: &[Move], tx: &Tx) -> Executed {
+    execute_with(moves, tx, &|_, _| {}, &|a, b| rename_no_replace(a, b))
 }
 
-/// `execute` with a progress callback and the rename to use (tests make it fail on purpose).
-pub fn execute_with(moves: &[Move], step: &dyn Fn(usize, usize), rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Executed {
+/// `execute` with a progress callback `step(done, total)` and the rename to use (tests make it
+/// fail on purpose).
+pub fn execute_with(moves: &[Move], tx: &Tx, step: &dyn Fn(usize, usize), rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Executed {
     let mut out = Executed::default();
     if moves.is_empty() {
         return out;
     }
-    if let Err(e) = check(moves) {
+    let checked = match check(moves) {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = Some(e);
+            return out;
+        }
+    };
+    let temps: Vec<Option<String>> = moves
+        .iter()
+        .zip(&checked.needs_temporary)
+        .enumerate()
+        .map(|(i, (m, t))| if *t { dir_and_name(&m.to).map(|(d, _)| join(&d, &format!(".albumcraft-rename-{}-{i}.part", tx.id))) } else { None })
+        .collect();
+    let steps: Vec<Step> = moves
+        .iter()
+        .zip(&temps)
+        .zip(&checked.idents)
+        .map(|((m, t), id)| Step { from: m.from.clone(), temporary: t.clone(), to: m.to.clone(), ident: *id })
+        .collect();
+    if let Err(e) = tx.write(&steps) {
         out.error = Some(e);
         return out;
     }
-    let temps = temp_names(moves);
-    // the journal, next to the first file
-    let journal = Path::new(&moves[0].from).parent().map(|d| d.join(format!(".albumcraft-rename-{}.json", std::process::id())));
-    let text = serde_json::to_string_pretty(&Journal {
-        about: "AlbumCraft was renaming these files. A file still under its temporary name belongs at `from` (or `to`, when `from` is taken).",
-        steps: moves.iter().zip(&temps).map(|(m, t)| JournalStep { from: &m.from, temporary: t.as_deref(), to: &m.to }).collect(),
-    })
-    .unwrap_or_default();
-    if let Some(j) = &journal
-        && let Err(e) = craft_atomic::atomic_write(j, text.as_bytes())
-    {
-        out.error = Some(fail(e, &moves[0].from));
-        return out;
-    }
+    crash_point();
     // where each file is: 0 at `from`, 1 at its temporary name, 2 at `to`
     let mut at = vec![0u8; moves.len()];
     let total = moves.len() + temps.iter().filter(|t| t.is_some()).count();
@@ -802,6 +880,7 @@ pub fn execute_with(moves: &[Move], step: &dyn Fn(usize, usize), rename: &dyn Fn
             }
             at[i] = next;
             n += 1;
+            crash_point();
             step(n, total);
         }
     }
@@ -823,17 +902,16 @@ pub fn execute_with(moves: &[Move], step: &dyn Fn(usize, usize), rename: &dyn Fn
     }
     for (i, m) in moves.iter().enumerate() {
         match at[i] {
-            2 => out.done.push(m.clone()),
+            2 => {
+                out.done.push(m.clone());
+                out.idents.push(checked.idents[i]);
+            }
             1 => out.stranded.push((temps[i].clone().unwrap_or_default(), m.from.clone())),
             _ => {}
         }
     }
-    if let Some(j) = journal {
-        if out.stranded.is_empty() {
-            let _ = std::fs::remove_file(&j);
-        } else {
-            out.journal = Some(j.to_string_lossy().into_owned());
-        }
+    if !out.stranded.is_empty() {
+        out.journal = tx.journal_path().map(|j| j.to_string_lossy().into_owned());
     }
     out
 }
@@ -855,23 +933,124 @@ pub fn stranded_text(ex: &Executed) -> Option<String> {
     )
 }
 
-/// The moves that put renamed files back (Undo), as they are on disk now: a file changed since
-/// (or gone) is an error, so nothing is put over a newer file.
-pub fn undo_moves(done: &[Move]) -> Vec<Move> {
-    done.iter().rev().map(Move::back).collect()
-}
-
-/// Rename files and move their notes with them; the window and the commands both use this. The
-/// library is scanned again when anything moved.
-pub fn apply(host: &mut dyn crate::commands::Host, moves: &[Move]) -> Executed {
-    let ex = host.rename_files(moves);
-    if !ex.done.is_empty() {
-        let pairs: Vec<(String, String)> = ex.done.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
-        host.store_mut().renamed(&pairs);
-        host.moved(&pairs);
-        host.rescan();
+/// Rename files as one transaction and move their notes with them; the window and the commands
+/// both use this. The journal is written before the first rename; the notes, the record of the
+/// renames (`Store.rename_log`) and anything `with_store` adds are saved with the library
+/// (`Host::commit`), and only then is the journal removed. `undoes` names the transaction this
+/// one puts back (an Undo). The library is scanned again when anything moved.
+pub fn apply(host: &mut dyn crate::commands::Host, moves: &[Move], undoes: Option<&str>, with_store: &mut dyn FnMut(&mut crate::library::Store, &Executed)) -> Executed {
+    let library = host.library_file();
+    let dir = library.as_deref().map(crate::rename_tx::journal_dir);
+    let tx = match Tx::begin(dir, &library.map(|l| l.to_string_lossy().into_owned()).unwrap_or_default()) {
+        Ok(tx) => tx,
+        Err(e) => return Executed { error: Some(e), ..Default::default() },
+    };
+    let mut ex = host.rename_files(moves, &tx);
+    if ex.done.is_empty() {
+        if ex.stranded.is_empty() { tx.finish() } else { tx.keep() }
+        return ex;
+    }
+    let pairs: Vec<(String, String)> = ex.done.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
+    let all = ex.done.len() == moves.len();
+    {
+        let store = host.store_mut();
+        store.renamed(&pairs);
+        let moves: Vec<Done> = ex.done.iter().zip(&ex.idents).map(|(m, id)| Done { from: m.from.clone(), to: m.to.clone(), ident: *id, sidecar: m.sidecar }).collect();
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        if let Some(of) = undoes
+            && all
+            && let Some(r) = store.rename_log.iter_mut().find(|r| r.id == of)
+        {
+            r.undone_by = Some(tx.id.clone());
+        }
+        crate::rename_tx::log(&mut store.rename_log, Record { id: tx.id.clone(), at, moves, undoes: undoes.map(str::to_string), ..Default::default() });
+        with_store(store, &ex);
+    }
+    host.moved(&pairs);
+    crash_point();
+    let committed = host.commit();
+    crash_point();
+    host.rescan();
+    match committed {
+        Ok(()) if ex.stranded.is_empty() => {
+            ex.transaction = Some(tx.id.clone());
+            tx.finish();
+            crash_point();
+        }
+        Ok(()) => {
+            ex.transaction = Some(tx.id.clone());
+            tx.keep();
+        }
+        Err(e) => {
+            ex.journal = tx.journal_path().map(|j| j.to_string_lossy().into_owned());
+            ex.error.get_or_insert(crate::msg!("rename-not-saved", "The files were renamed but the library could not be saved ({error}): AlbumCraft finishes it when it starts again.", error = e).into());
+            tx.keep();
+        }
     }
     ex
+}
+
+/// Put back the transaction `id` (Undo), checked by `rename_tx::undo_check`: only a rename the
+/// library recorded, each file still the one renamed, a changed sidecar only when
+/// `accept_sidecars`.
+pub fn undo(host: &mut dyn crate::commands::Host, id: &str, accept_sidecars: bool, with_store: &mut dyn FnMut(&mut crate::library::Store, &Executed)) -> Result<Executed, Refused> {
+    let moves = {
+        let in_library = |k: &str| host.find(k).is_some();
+        crate::rename_tx::undo_check(&host.store().rename_log, id, accept_sidecars, &in_library)?
+    };
+    // the camera's counter goes back with the files, in the same save, as the record says
+    let counter = host.store().rename_log.iter().find(|r| r.id == id).and_then(|r| r.counter.clone());
+    let total = moves.len();
+    let mut restored = None;
+    let mut ex = apply(host, &moves, Some(id), &mut |store, ex| {
+        if let Some(c) = &counter
+            && ex.done.len() == total
+        {
+            restored = Some(crate::camera_numbers::put_back(&mut store.camera_profiles, c));
+        }
+        with_store(store, ex);
+    });
+    ex.counter_restored = if counter.is_some() { Some(restored.unwrap_or(false)) } else { None };
+    Ok(ex)
+}
+
+/// The groups (folder, name without its extension) of the pictures a plan renames.
+pub fn renamed_groups(plan: &Plan) -> HashSet<(String, String)> {
+    plan.rows
+        .iter()
+        .filter(|r| r.status.moves() && r.role != Role::Sidecar)
+        .filter_map(|r| dir_and_name(&r.from).map(|(d, n)| (d, split_name(&n).0.to_string())))
+        .collect()
+}
+
+/// `apply` for a plan, with camera numbering when `numbering` (the profile and how the plan
+/// numbered the pictures) is given: the camera's counter moves forward only when every file
+/// was renamed, only by the pictures renamed, in the same save as the renames, and the change
+/// is kept in the transaction's record for its Undo. Shared by the window and the commands.
+pub fn apply_numbered(host: &mut dyn crate::commands::Host, plan: &Plan, numbering: Option<(u32, &crate::camera_numbers::Numbered)>) -> Executed {
+    let moves = plan.moves();
+    let groups = renamed_groups(plan);
+    let total = moves.len();
+    let mut change = None;
+    let mut ex = apply(host, &moves, None, &mut |store, ex| {
+        if let Some((id, n)) = numbering
+            && ex.error.is_none()
+            && ex.done.len() == total
+        {
+            change = crate::camera_numbers::advance(&mut store.camera_profiles, id, &n.only(&groups), groups.len(), "rename");
+            if let Some(r) = store.rename_log.last_mut() {
+                r.counter = change.clone();
+            }
+        }
+    });
+    ex.counter = change;
+    ex
+}
+
+/// The moves that put renamed files back, for tests that call `execute` directly.
+#[cfg(test)]
+fn undo_moves(done: &[Move]) -> Vec<Move> {
+    done.iter().rev().map(Move::back).collect()
 }
 
 /// The folders' paths under which `PathBuf` would differ from the key (`dir_and_name` round
@@ -884,6 +1063,11 @@ fn p(dir: &Path, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `execute` as one transaction without a journal (only the renames are looked at).
+    fn run(moves: &[Move]) -> Executed {
+        execute(moves, &Tx::begin(None, "").unwrap())
+    }
 
     fn rule(find: &str, replace: &str) -> Rule {
         Rule { find: find.into(), replace: replace.into(), ..Default::default() }
@@ -1072,17 +1256,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// FAT and exFAT (memory cards, many USB disks) have no hard links: an ordinary rename after
-    /// a check, which still never replaces a file that is there.
+    /// A disk with neither a no-replace rename nor hard links (FAT and exFAT on Windows) is
+    /// refused rather than checked then renamed: something made between the two would be lost.
     #[test]
-    fn disks_without_hard_links_rename_after_a_check() {
+    fn disks_without_a_safe_rename_are_refused() {
         let d = temp("nolinks");
         let k = files(&d, &["a.jpg", "b.jpg"]);
         let no_links = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
-        assert!(no_replace_with(Path::new(&k[0]), Path::new(&k[1]), &no_links).is_err());
+        let e = link_then_unlink(Path::new(&k[0]), &d.join("c.jpg"), &no_links).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(names(&d), ["a.jpg", "b.jpg"], "nothing moved");
+        // a name taken at that very moment: the hard link says so, nothing is replaced
+        let taken = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        assert_eq!(link_then_unlink(Path::new(&k[0]), Path::new(&k[1]), &taken).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&k[1]).unwrap(), b"b.jpg");
-        no_replace_with(Path::new(&k[0]), &d.join("c.jpg"), &no_links).unwrap();
+        // the hard-link way on a disk that has them
+        link_then_unlink(Path::new(&k[0]), &d.join("c.jpg"), &|a, b| std::fs::hard_link(a, b)).unwrap();
         assert_eq!(names(&d), ["b.jpg", "c.jpg"]);
+        assert!(link_then_unlink(&d.join("c.jpg"), Path::new(&k[1]), &|a, b| std::fs::hard_link(a, b)).is_err());
+        assert_eq!(std::fs::read(&k[1]).unwrap(), b"b.jpg");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same file twice in a list (twice by name, by two spellings of its folder, or by two
+    /// hard links) and names that aren't full paths are refused before anything moves.
+    #[test]
+    fn aliases_and_duplicates_are_refused() {
+        let d = temp("alias");
+        let k = files(&d, &["a.jpg", "b.jpg"]);
+        let mv = |from: &str, to: &str| {
+            let e = entry_of(Path::new(from)).unwrap_or_default();
+            Move { from: from.into(), to: to.into(), len: e.len, modified: e.modified, sidecar: false }
+        };
+        let twice = [mv(&k[0], &p(&d, "x.jpg")), mv(&k[0], &p(&d, "y.jpg"))];
+        assert!(run(&twice).error.is_some());
+        // the same folder spelled another way
+        let other = format!("{}/./a.jpg", d.display());
+        assert!(run(&[mv(&other, &p(&d, "x.jpg"))]).error.is_some(), "not a plain full path");
+        #[cfg(unix)]
+        {
+            let link = d.join("sub");
+            std::os::unix::fs::symlink(&d, &link).unwrap();
+            let via = link.join("a.jpg").to_string_lossy().into_owned();
+            assert!(run(&[mv(&k[0], &p(&d, "x.jpg")), mv(&via, &p(&d, "y.jpg"))]).error.is_some(), "one folder under two names");
+            std::fs::remove_file(&link).unwrap();
+            // two names of one file
+            std::fs::hard_link(&k[0], d.join("c.jpg")).unwrap();
+            assert!(run(&[mv(&k[0], &p(&d, "x.jpg")), mv(&p(&d, "c.jpg"), &p(&d, "y.jpg"))]).error.is_some(), "one file under two names");
+            std::fs::remove_file(d.join("c.jpg")).unwrap();
+            // a link is not renamed
+            std::os::unix::fs::symlink(&k[1], d.join("l.jpg")).unwrap();
+            let l = p(&d, "l.jpg");
+            let m = Move { from: l.clone(), to: p(&d, "z.jpg"), len: 0, modified: 0, sidecar: false };
+            assert!(run(&[m]).error.is_some());
+            std::fs::remove_file(d.join("l.jpg")).unwrap();
+        }
+        assert!(run(&[mv("a.jpg", "x.jpg")]).error.is_some(), "a relative path");
+        assert_eq!(names(&d), ["a.jpg", "b.jpg"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1092,7 +1322,7 @@ mod tests {
         let k = files(&d, &["DSC_8333.JPG", "DSC_8333.NEF", "DSC_8333.NEF.xmp", "DSC_8333.xmp", "DSC_8334.JPG"]);
         let r = Rule { lowercase_extension: true, ..rule("DSC_", "DZZ301") };
         let plan = plan(&k[..1], &r, &snap_of(&d));
-        let ex = execute(&plan.moves());
+        let ex = run(&plan.moves());
         assert!(ex.error.is_none() && ex.stranded.is_empty(), "{ex:?}");
         assert_eq!(names(&d), ["DSC_8334.JPG", "DZZ3018333.jpg", "DZZ3018333.nef", "DZZ3018333.nef.xmp", "DZZ3018333.xmp"]);
         assert_eq!(std::fs::read(d.join("DZZ3018333.jpg")).unwrap(), b"DSC_8333.JPG", "the content is the same file");
@@ -1100,11 +1330,11 @@ mod tests {
         let k2 = vec![p(&d, "DZZ3018333.jpg")];
         let plan2 = plan_of(&k2, &rule("DZZ", "dzZ"), &d);
         assert!(plan2.rows.iter().filter(|r| r.role != Role::Sidecar).all(|r| r.status == Status::CaseOnly), "{plan2:#?}");
-        let ex = execute(&plan2.moves());
+        let ex = run(&plan2.moves());
         assert!(ex.error.is_none(), "{ex:?}");
         assert_eq!(names(&d), ["DSC_8334.JPG", "dzZ3018333.jpg", "dzZ3018333.nef", "dzZ3018333.nef.xmp", "dzZ3018333.xmp"]);
         // and back (Undo)
-        let ex2 = execute(&undo_moves(&ex.done));
+        let ex2 = run(&undo_moves(&ex.done));
         assert!(ex2.error.is_none(), "{ex2:?}");
         assert_eq!(names(&d), ["DSC_8334.JPG", "DZZ3018333.jpg", "DZZ3018333.nef", "DZZ3018333.nef.xmp", "DZZ3018333.xmp"]);
         let _ = std::fs::remove_dir_all(&d);
@@ -1120,17 +1350,17 @@ mod tests {
         let k = files(&d, &["a.jpg", "b.jpg", "c.jpg"]);
         let m = |a: usize, b: usize| {
             let e = entry_of(Path::new(&k[a])).unwrap();
-            Move { from: k[a].clone(), to: k[b].clone(), len: e.len, modified: e.modified }
+            Move { from: k[a].clone(), to: k[b].clone(), len: e.len, modified: e.modified, sidecar: false }
         };
         // a → b → c → a
-        let ex = execute(&[m(0, 1), m(1, 2), m(2, 0)]);
+        let ex = run(&[m(0, 1), m(1, 2), m(2, 0)]);
         assert!(ex.error.is_none(), "{ex:?}");
         assert_eq!(std::fs::read(&k[1]).unwrap(), b"a.jpg");
         assert_eq!(std::fs::read(&k[2]).unwrap(), b"b.jpg");
         assert_eq!(std::fs::read(&k[0]).unwrap(), b"c.jpg");
         assert_eq!(names(&d), ["a.jpg", "b.jpg", "c.jpg"], "nothing temporary left");
         // Undo turns it back
-        let ex2 = execute(&undo_moves(&ex.done));
+        let ex2 = run(&undo_moves(&ex.done));
         assert!(ex2.error.is_none(), "{ex2:?}");
         for (i, n) in ["a.jpg", "b.jpg", "c.jpg"].iter().enumerate() {
             assert_eq!(std::fs::read(&k[i]).unwrap(), n.as_bytes());
@@ -1145,12 +1375,12 @@ mod tests {
         let plan = plan_of(&k[..1], &rule("a", "c"), &d);
         // the file changed since the preview
         std::fs::write(&k[0], b"changed, longer").unwrap();
-        let ex = execute(&plan.moves());
+        let ex = run(&plan.moves());
         assert!(ex.error.is_some() && ex.done.is_empty());
         // the new name taken since
         let plan = plan_of(&k[..1], &rule("a", "c"), &d);
         std::fs::write(d.join("c.jpg"), b"new").unwrap();
-        let ex = execute(&plan.moves());
+        let ex = run(&plan.moves());
         assert!(ex.error.is_some() && ex.done.is_empty());
         assert_eq!(std::fs::read(d.join("c.jpg")).unwrap(), b"new");
         assert_eq!(names(&d), ["a.jpg", "b.jpg", "c.jpg"]);
@@ -1163,12 +1393,14 @@ mod tests {
         let k = files(&d, &["a.jpg", "b.jpg", "c.jpg"]);
         let mv = |a: usize, to: &str| {
             let e = entry_of(Path::new(&k[a])).unwrap();
-            Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified }
+            Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, sidecar: false }
         };
         // swap a and b, c → d; the fourth rename fails
         let moves = [mv(0, "b.jpg"), mv(1, "a.jpg"), mv(2, "d.jpg")];
+        let jd = temp("fail-journal");
+        let tx = Tx::begin(Some(jd.clone()), "lib").unwrap();
         let count = std::cell::Cell::new(0);
-        let ex = execute_with(&moves, &|_, _| {}, &|a, b| {
+        let ex = execute_with(&moves, &tx, &|_, _| {}, &|a, b| {
             count.set(count.get() + 1);
             if count.get() == 4 { Err(std::io::Error::other("disk full")) } else { rename_no_replace(a, b) }
         });
@@ -1180,8 +1412,10 @@ mod tests {
         }
         // when even putting back fails, the files left under temporary names are listed, with
         // the journal
+        tx.finish();
+        let tx = Tx::begin(Some(jd.clone()), "lib").unwrap();
         let count = std::cell::Cell::new(0);
-        let ex = execute_with(&moves, &|_, _| {}, &|a, b| {
+        let ex = execute_with(&moves, &tx, &|_, _| {}, &|a, b| {
             count.set(count.get() + 1);
             if count.get() >= 3 { Err(std::io::Error::other("unplugged")) } else { rename_no_replace(a, b) }
         });
@@ -1189,6 +1423,17 @@ mod tests {
         let journal = ex.journal.clone().unwrap();
         assert!(std::fs::read_to_string(&journal).unwrap().contains("a.jpg"));
         assert!(stranded_text(&ex).unwrap().contains(&journal));
+        // the next start puts them back from the journal (nothing was saved with the library)
+        let id = tx.id.clone();
+        tx.keep();
+        let r = crate::rename_tx::recover(&jd, "lib", &[]);
+        assert_eq!(r.finished, 1, "{:?}", r.kept);
+        assert_eq!(names(&d), ["a.jpg", "b.jpg", "c.jpg"]);
+        for (i, n) in ["a.jpg", "b.jpg", "c.jpg"].iter().enumerate() {
+            assert_eq!(std::fs::read(&k[i]).unwrap(), n.as_bytes());
+        }
+        assert!(names(&jd).is_empty(), "journal and lock removed");
+        let _ = (id, std::fs::remove_dir_all(&jd));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1196,10 +1441,10 @@ mod tests {
     fn undo_refuses_to_replace_a_file_made_since() {
         let d = temp("undo");
         let k = files(&d, &["a.jpg"]);
-        let ex = execute(&plan_of(&k, &rule("a", "b"), &d).moves());
+        let ex = run(&plan_of(&k, &rule("a", "b"), &d).moves());
         assert_eq!(ex.done.len(), 1);
         std::fs::write(&k[0], b"a newer a.jpg").unwrap();
-        let back = execute(&undo_moves(&ex.done));
+        let back = run(&undo_moves(&ex.done));
         assert!(back.error.is_some() && back.done.is_empty());
         assert_eq!(std::fs::read(&k[0]).unwrap(), b"a newer a.jpg");
         assert!(d.join("b.jpg").is_file());

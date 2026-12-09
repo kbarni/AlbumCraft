@@ -109,9 +109,10 @@ pub trait Library {
     fn camera_facts(&self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
         keys.iter().map(|k| (k.clone(), crate::camera_numbers::facts(k))).collect()
     }
-    /// Do a batch rename on disk (`rename::execute`: never over a file, all or nothing).
-    fn rename_files(&self, moves: &[crate::rename::Move]) -> crate::rename::Executed {
-        crate::rename::execute(moves)
+    /// Do a batch rename on disk as the transaction `tx` (`rename::execute`: never over a
+    /// file, all or nothing, a journal first).
+    fn rename_files(&self, moves: &[crate::rename::Move], tx: &crate::rename_tx::Tx) -> crate::rename::Executed {
+        crate::rename::execute(moves, tx)
     }
     /// `to` is on the same disk as `from` (`files::same_disk`).
     fn same_disk(&self, from: &str, to: &str) -> bool;

@@ -667,48 +667,47 @@ impl App {
         if st.cycle_unchecked() {
             return Err(tr!("batch-camera-check-first"));
         }
-        let ex = rename::apply(self, &st.plan.moves());
+        let numbering = st.rule.camera.filter(|_| st.camera_mode).zip(st.numbered.as_ref());
+        let ex = rename::apply_numbered(self, &st.plan, numbering);
         if let Some(text) = rename::stranded_text(&ex) {
             self.error(text);
         }
         if ex.done.is_empty() {
             return Err(ex.error.unwrap_or_default());
         }
-        let mut change = None;
         if let Some(e) = ex.error {
             self.error(e);
-        } else if let (Some(id), Some(n)) = (st.rule.camera.filter(|_| st.camera_mode), &st.numbered) {
-            let groups: std::collections::HashSet<(String, String)> = st
-                .plan
-                .rows
-                .iter()
-                .filter(|r| r.status.moves() && r.role != Role::Sidecar)
-                .filter_map(|r| rename::dir_and_name(&r.from).map(|(d, n)| (d, rename::split_name(&n).0.to_string())))
-                .collect();
-            change = cameras::advance(&mut self.store.camera_profiles, id, &n.only(&groups), groups.len(), "rename");
-            self.dirty = true;
         }
         let n = ex.done.len();
-        self.undoable(tr!("batch-rename-done", n = n, count = crate::app::fmt_count(n)), Undo::Renamed(ex.done, change));
+        if let Some(transaction) = ex.transaction {
+            self.undoable(tr!("batch-rename-done", n = n, count = crate::app::fmt_count(n)), Undo::Renamed { transaction, accept_sidecars: false });
+        }
         Ok(())
     }
 
-    /// Put back the files of a batch rename (Undo): refused, changing nothing, when an old
-    /// name was taken meanwhile or a file changed. A camera's counter goes back with them when
-    /// nothing moved it since.
-    pub fn undo_batch_rename(&mut self, done: Vec<rename::Move>, counter: Option<cameras::CounterChange>) {
-        let ex = rename::apply(self, &rename::undo_moves(&done));
+    /// Put back the files of a batch rename (Undo), by its transaction: refused, changing
+    /// nothing, when a file changed or was replaced, or an old name was taken meanwhile. XMP
+    /// sidecars written since are put back only when the user says so (a second Undo). A
+    /// camera's counter moved by the rename goes back in the same save.
+    pub fn undo_batch_rename(&mut self, transaction: String, accept_sidecars: bool) {
+        let ex = match rename::undo(self, &transaction, accept_sidecars, &mut |_, _| {}) {
+            Ok(ex) => ex,
+            Err(crate::rename_tx::Refused::No(e)) => return self.error(e),
+            Err(crate::rename_tx::Refused::ModifiedSidecars(list)) => {
+                let names: Vec<String> = list.iter().take(5).map(|p| crate::files::name_of(p)).collect();
+                let n = list.len();
+                let names = names.join(", ");
+                self.undoable(tr!("batch-rename-undo-sidecars", n = n, names = names), Undo::Renamed { transaction, accept_sidecars: true });
+                return;
+            }
+        };
         if let Some(text) = rename::stranded_text(&ex) {
             self.error(text);
         }
         if let Some(e) = ex.error {
             self.error(e);
         } else {
-            if let Some(change) = counter
-                && cameras::put_back(&mut self.store.camera_profiles, &change)
-            {
-                self.dirty = true;
-            }
+            // the camera's counter went back with the files (`rename::undo`), when nothing moved it since
             let n = ex.done.len();
             self.toast(tr!("batch-rename-undone", n = n, count = crate::app::fmt_count(n)));
         }

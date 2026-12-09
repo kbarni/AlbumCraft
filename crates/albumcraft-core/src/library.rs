@@ -400,6 +400,11 @@ pub struct Store {
     /// Cameras for batch renaming by camera numbering, with their counters (`camera_numbers`).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub camera_profiles: Vec<crate::camera_numbers::Profile>,
+    /// The batch renames done and undone, oldest first (at most `rename_tx::LOG_LIMIT`): what
+    /// Undo may put back, and how a rename stopped half way is finished (`rename_tx`). Saving
+    /// the library with a transaction's record commits it.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub rename_log: Vec<crate::rename_tx::Record>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -634,6 +639,7 @@ impl Default for Store {
             faces_excluded: vec![],
             rename_presets: vec![],
             camera_profiles: vec![],
+            rename_log: vec![],
             gallery: Default::default(),
             check_updates: true,
             immich: None,
