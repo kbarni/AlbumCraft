@@ -33,6 +33,50 @@ pub struct Ident {
     /// The disk and the file's number on it (Unix; 0 elsewhere): kept by a rename.
     pub dev: u64,
     pub ino: u64,
+    /// Where there is no file number (Windows): a fingerprint of the content (`fingerprint`), so
+    /// files of the same size and date are still told apart. 0: not taken. Kept as hex text: a
+    /// JSON number this big would not read back.
+    #[serde(skip_serializing_if = "is_zero", with = "hex128")]
+    pub sum: u128,
+}
+
+/// A `u128` as 32 hex digits in JSON.
+mod hex128 {
+    pub fn serialize<S: serde::Serializer>(n: &u128, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{n:032x}"))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u128, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(d)?;
+        u128::from_str_radix(&text, 16).map_err(serde::de::Error::custom)
+    }
+}
+
+fn is_zero(n: &u128) -> bool {
+    *n == 0
+}
+
+/// The first 16 bytes of the SHA-1 of a file's size, first 64 KB and last 64 KB (never 0).
+fn fingerprint(path: &Path, len: u64) -> Option<u128> {
+    use sha1::Digest;
+    use std::io::{Read, Seek, SeekFrom};
+    const PART: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = sha1::Sha1::new();
+    hash.update(len.to_le_bytes());
+    let mut buf = Vec::new();
+    (&mut file).take(PART).read_to_end(&mut buf).ok()?;
+    hash.update(&buf);
+    if len > PART {
+        file.seek(SeekFrom::Start(len.saturating_sub(PART).max(PART))).ok()?;
+        buf.clear();
+        file.take(PART).read_to_end(&mut buf).ok()?;
+        hash.update(&buf);
+    }
+    let digest = hash.finalize();
+    let mut first = [0u8; 16];
+    first.copy_from_slice(&digest[..16]);
+    Some(u128::from_le_bytes(first).max(1))
 }
 
 impl Ident {
@@ -49,21 +93,31 @@ impl Ident {
         };
         #[cfg(not(unix))]
         let (dev, ino) = (0, 0);
-        Some(Ident { len: m.len(), modified: rename::nanos(m.modified()), dev, ino })
+        #[cfg(test)]
+        let (dev, ino) = if tests::NO_FILE_NUMBERS.with(|n| n.get()) { (0, 0) } else { (dev, ino) };
+        // without a file number, the content tells files of one size and date apart
+        let sum = if ino == 0 { fingerprint(path, m.len())? } else { 0 };
+        Some(Ident { len: m.len(), modified: rename::nanos(m.modified()), dev, ino, sum })
     }
+
 
     /// Known to be one file: the same disk and number (Unix only).
     pub fn same_file(&self, other: &Ident) -> bool {
         self.ino != 0 && self.dev == other.dev && self.ino == other.ino
     }
 
-    /// The same file, unchanged: same size and date, and the same file number where known.
+    /// The same file, unchanged: same size and date, the same file number where known, and the
+    /// same content fingerprint where both have one.
     pub fn unchanged(&self, other: &Ident) -> bool {
-        self.len == other.len && self.modified == other.modified && (self.ino == 0 || other.ino == 0 || self.same_file(other))
+        self.len == other.len && self.modified == other.modified && (self.ino == 0 || other.ino == 0 || self.same_file(other)) && self.same_sum(other)
     }
 
-    /// The file a journal step is about: the same file number where known, else the same size
-    /// and date.
+    fn same_sum(&self, other: &Ident) -> bool {
+        self.sum == 0 || other.sum == 0 || self.sum == other.sum
+    }
+
+    /// The file a journal step is about: the same file number where known, else the same size,
+    /// date and content fingerprint.
     fn is(&self, other: &Ident) -> bool {
         if self.ino != 0 && other.ino != 0 { self.same_file(other) } else { self.unchanged(other) }
     }
@@ -461,6 +515,75 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    /// A record with content fingerprints is read back from the library file as saved: a lost
+    /// record would lose the commit (the files rolled back under notes that moved).
+    #[test]
+    fn records_with_fingerprints_read_back() {
+        let d = tmp("fingerprint-record");
+        std::fs::write(d.join("a"), b"AAAA").unwrap();
+        let mut ident = Ident::of(&d.join("a")).unwrap();
+        ident.sum = fingerprint(&d.join("a"), ident.len).unwrap();
+        assert_ne!(ident.sum, 0);
+        // above u64::MAX, as most fingerprints are
+        ident.sum |= 1 << 127;
+        let mut store = crate::library::Store::default();
+        let done = Done { from: s(&d.join("a")), to: s(&d.join("b")), ident, sidecar: false };
+        log(&mut store.rename_log, Record { id: "x".into(), at: 1, moves: vec![done.clone()], ..Default::default() });
+        store.save_to(&d.join("library.json")).unwrap();
+        let crate::library::Loaded::Store(back) = crate::library::Store::load_from(&d.join("library.json")) else { panic!("unreadable") };
+        assert_eq!(back.rename_log.len(), 1);
+        assert_eq!(back.rename_log[0].moves, vec![done]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    thread_local! {
+        /// This thread's `Ident::of` acts as on Windows: no disk and file numbers.
+        pub(super) static NO_FILE_NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Where files have no number (Windows), files of the same size and date are told apart by
+    /// their content: a cycle of three such files stopped half way is finished or undone, and a
+    /// stranger of the same size and date in the way is never taken for the file renamed.
+    #[test]
+    fn without_file_numbers_the_content_tells_files_apart() {
+        NO_FILE_NUMBERS.with(|n| n.set(true));
+        let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let write = |p: &Path, text: &[u8]| {
+            std::fs::write(p, text).unwrap();
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(when).unwrap();
+        };
+        for forward in [false, true] {
+            let d = tmp(&format!("nonumbers-{forward}"));
+            for (n, c) in [("a", b"AAAA"), ("b", b"BBBB"), ("c", b"CCCC")] {
+                write(&d.join(n), c);
+            }
+            let steps = vec![step(&d, "a", Some("t0"), "b"), step(&d, "b", Some("t1"), "c"), step(&d, "c", Some("t2"), "a")];
+            assert!(steps.iter().all(|s| s.ident.ino == 0 && s.ident.sum != 0));
+            assert!(!steps[0].ident.unchanged(&steps[1].ident), "same size and date, other content");
+            std::fs::rename(d.join("a"), d.join("t0")).unwrap();
+            std::fs::rename(d.join("b"), d.join("t1")).unwrap();
+            std::fs::rename(d.join("c"), d.join("a")).unwrap();
+            let (_, problems) = settle("x", &steps, &[forward; 3]);
+            assert!(problems.is_empty(), "{problems:?}");
+            let read = |n: &str| std::fs::read(d.join(n)).unwrap();
+            let want: [(&str, &[u8]); 3] = if forward { [("b", b"AAAA"), ("c", b"BBBB"), ("a", b"CCCC")] } else { [("a", b"AAAA"), ("b", b"BBBB"), ("c", b"CCCC")] };
+            for (n, c) in want {
+                assert_eq!(read(n), c, "{n} (forward {forward})");
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        let d = tmp("nonumbers-stranger");
+        write(&d.join("a"), b"mine");
+        let steps = vec![step(&d, "a", None, "b")];
+        std::fs::rename(d.join("a"), d.join("b")).unwrap();
+        write(&d.join("a"), b"them");
+        let (moved, problems) = settle("x", &steps, &[false]);
+        assert!(moved.is_empty() && problems.len() == 1, "{problems:?}");
+        assert_eq!((std::fs::read(d.join("a")).unwrap(), std::fs::read(d.join("b")).unwrap()), (b"them".to_vec(), b"mine".to_vec()));
+        NO_FILE_NUMBERS.with(|n| n.set(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn step(d: &Path, from: &str, temp: Option<&str>, to: &str) -> Step {
         let f = d.join(from);
         Step { from: s(&f), temporary: temp.map(|t| s(&d.join(t))), to: s(&d.join(to)), ident: Ident::of(&f).unwrap() }
@@ -638,6 +761,7 @@ mod tests {
     fn crash_child() {
         let (Ok(dir), Ok(at)) = (std::env::var("ALBUMCRAFT_CRASH_DIR"), std::env::var("ALBUMCRAFT_CRASH_AT")) else { return };
         crate::rename::crash::AT.store(at.parse().unwrap(), std::sync::atomic::Ordering::SeqCst);
+        NO_FILE_NUMBERS.with(|n| n.set(std::env::var_os("ALBUMCRAFT_CRASH_NO_NUMBERS").is_some()));
         let dir = PathBuf::from(dir);
         let mut h = crate::commands::Headless::open(dir.join("library.json")).unwrap();
         let ex = crate::rename::apply(&mut h, &crash_moves(&dir.join("pics")), None, &mut |_, _| {});
@@ -651,18 +775,26 @@ mod tests {
     /// never a mix, nothing under a temporary name and no journal.
     #[test]
     fn a_rename_stopped_at_any_step_is_finished_or_undone() {
+        // with file numbers, and as on Windows without them (the content tells the files apart)
+        for numbers in [true, false] {
+            stopped_at_any_step(numbers);
+        }
+    }
+
+    fn stopped_at_any_step(numbers: bool) {
         let Ok(exe) = std::env::current_exe() else { return };
+        NO_FILE_NUMBERS.with(|n| n.set(!numbers));
         let mut stops = 0;
         let mut finished = false;
         for at in 1..40 {
-            let dir = tmp(&format!("crash-{at}"));
+            let dir = tmp(&format!("crash-{at}-{numbers}"));
             let pics = crash_library(&dir);
-            let out = std::process::Command::new(&exe)
-                .args(["--exact", "rename_tx::tests::crash_child", "--ignored", "--test-threads=1", "--quiet"])
-                .env("ALBUMCRAFT_CRASH_DIR", &dir)
-                .env("ALBUMCRAFT_CRASH_AT", at.to_string())
-                .output()
-                .unwrap();
+            let mut child = std::process::Command::new(&exe);
+            child.args(["--exact", "rename_tx::tests::crash_child", "--ignored", "--test-threads=1", "--quiet"]).env("ALBUMCRAFT_CRASH_DIR", &dir).env("ALBUMCRAFT_CRASH_AT", at.to_string());
+            if !numbers {
+                child.env("ALBUMCRAFT_CRASH_NO_NUMBERS", "1");
+            }
+            let out = child.output().unwrap();
             match out.status.code() {
                 Some(86) => stops += 1,
                 Some(0) => finished = true,
@@ -694,6 +826,7 @@ mod tests {
         assert!(finished, "the transaction ends");
         // the journal, 8 renames (3 out of the way, 2 straight, 3 home), notes, saved, journal gone
         assert_eq!(stops, 12);
+        NO_FILE_NUMBERS.with(|n| n.set(false));
     }
 
     /// The renames on a real disk, such as a memory card's exFAT (`ALBUMCRAFT_RENAME_DIR=<an
