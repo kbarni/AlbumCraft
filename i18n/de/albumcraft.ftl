@@ -2281,7 +2281,7 @@ immich-writes-paused = Immich-Änderungen angehalten
 immich-write-busy = Immich synchronisiert noch. Versuchen Sie es erneut, wenn es fertig ist.
 
 immich-write-recover = Unterbrochene Änderung fortsetzen
-immich-write-recover-help = AlbumCraft klärt das selbst, sobald eine Synchronisierung den Server zeigt. Jetzt wiederholen: ein seither angelegtes Album oder eine Person dieses Namens wird verwendet, sonst wird es erneut angelegt. Verwerfen: die Änderung und die davon abhängigen werden entfernt; in Immich wird nichts rückgängig gemacht.
+immich-write-recover-help = AlbumCraft klärt das selbst, sobald eine Synchronisierung den Server zeigt und ein Album oder eine Person dort sicher die angelegte ist: von diesem Konto, während der Anfrage, so wie sie es anlegt (dieselben Fotos oder noch keine Gesichter). Der Name allein genügt nicht: ein gleichnamiges, anderswo oder früher angelegtes bleibt Ihrer Entscheidung überlassen. Jetzt wiederholen: ein sicher von der Anfrage angelegtes wird verwendet, sonst wird es erneut angelegt. Verwerfen: die Änderung und die davon abhängigen werden entfernt; in Immich wird nichts rückgängig gemacht.
 immich-recover-album = Album „{ $name }“ erstellen
 immich-recover-person = Person „{ $name }“ erstellen
 immich-write-retry = Unterbrochene Änderung wiederholen

@@ -2289,7 +2289,7 @@ immich-writes-paused = Immich changes paused
 immich-write-busy = Immich is still syncing. Try again when it finishes.
 
 immich-write-recover = Recover interrupted change
-immich-write-recover-help = AlbumCraft settles this by itself once a sync shows the server. Retry now: an album or person of that name made since is used, else it is made again. Discard: the change and those that depend on it are dropped; nothing on Immich is undone.
+immich-write-recover-help = AlbumCraft settles this by itself once a sync shows the server, when an album or person there is certainly the one made: made by this account, while the request ran, as it makes it (the same pictures, or no faces yet). A name alone is not enough: one of the same name made elsewhere, or earlier, is left for you to decide. Retry now: one certainly made by the request is used, else it is made again. Discard: the change and those that depend on it are dropped; nothing on Immich is undone.
 immich-recover-album = Create album “{ $name }”
 immich-recover-person = Create person “{ $name }”
 immich-write-retry = Retry interrupted change

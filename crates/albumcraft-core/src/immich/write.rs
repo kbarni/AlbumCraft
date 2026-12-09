@@ -955,35 +955,46 @@ impl Engine {
 
     /// Settle the requests that may have reached the server before an interruption (a crash,
     /// no answer, the answer not saved). Once a complete sync that started `RECOVER_AFTER`
-    /// after the request shows the server as it is: an album or person of that name that was
-    /// not there before is the one made (taken, and an album's pictures added again); none
-    /// means it was never made (sent again). Several new ones are left to the user.
-    /// `asked`: the user chose Retry, so it is settled now with what is known (the first of
-    /// several found is taken; none found: sent again).
+    /// after the request shows the server as it is, each album or person of that name that was
+    /// not there before is weighed (`likeness`): one that is certainly the one made is taken
+    /// (and an album's pictures added again); when none can be, it was never made (sent again).
+    /// A name alone proves nothing: the user may have made one in Immich's app meanwhile, or the
+    /// mirror may not have shown an older one yet. When one may be ours but is not certainly,
+    /// or several are, the user decides (Retry or Discard).
+    /// `asked`: the user chose Retry, so it is settled now with what is known: one certainly
+    /// made by the request is taken, else it is made again; one that is only perhaps ours is
+    /// never taken for it.
     pub(super) fn recover(&self, writes: &mut WriteState, asked: bool) -> Result<(), String> {
         let synced = self.synced_at.load(std::sync::atomic::Ordering::Relaxed);
         for seq in writes.in_flight.clone() {
             let Ok(index) = writes.queue.ops.binary_search_by_key(&seq, |(s, _)| *s) else { continue };
             let Some((_, op)) = writes.queue.ops.get(index).cloned() else { continue };
             let begun = writes.begun.get(&seq).cloned().unwrap_or_default();
-            let found: Vec<String> = {
+            let found: Option<String> = {
                 let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
                 let settled = m.complete && synced >= begun.at.saturating_add(RECOVER_AFTER);
                 if !settled && !asked {
                     continue;
                 }
-                let mut found: Vec<String> = same_name(&m, &op).into_iter()
-                    .filter(|id| !begun.known.iter().any(|k| k == id) && !writes.sent.albums.contains_key(*id))
-                    .filter(|id| !matches!(op, Op::AlbumCreate { .. }) || m.album_role(id) == "owner")
-                    .map(str::to_string).collect();
-                found.sort();
-                if found.len() > 1 && !asked {
-                    continue;
+                let mut ours: Vec<&str> = vec![];
+                let mut unsure = 0;
+                for id in same_name(&m, &op).into_iter().filter(|id| !begun.known.iter().any(|k| k == id) && !writes.sent.albums.contains_key(*id)) {
+                    match likeness(&m, &op, id, &begun) {
+                        Likeness::Ours => ours.push(id),
+                        Likeness::Unsure => unsure += 1,
+                        Likeness::NotOurs => {}
+                    }
                 }
-                found
+                match (ours.as_slice(), unsure) {
+                    ([id], 0) => Some(id.to_string()),
+                    ([], 0) => None,
+                    _ if asked => None,
+                    // one that may be it, or several: not guessed
+                    _ => continue,
+                }
             };
             let readback = self.data.is_some();
-            let record = match found.into_iter().next() {
+            let record = match found {
                 Some(id) => journal::Record::Made { seq, id, found: true, readback },
                 None => journal::Record::Release { seqs: vec![seq] },
             };
@@ -1103,6 +1114,60 @@ const REST: Duration = Duration::from_secs(5);
 /// Seconds after an interrupted request before a sync is trusted to show whether the server
 /// made what it asked for (a request cut off on this side may still be running there).
 pub(super) const RECOVER_AFTER: i64 = 60;
+
+/// How far this computer's clock and the server's may be apart.
+const CLOCK_SKEW: i64 = 300;
+
+/// What the server shows says of an album or person of the right name that was not there when
+/// an interrupted request began (`Engine::recover`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Likeness {
+    /// Made by this account, as the request makes it, while it ran: the one it made.
+    Ours,
+    /// Made as the request makes it, but when is not known or not while it ran (this computer's
+    /// clock may be off; an older one may not have been in the mirror yet): the user decides.
+    Unsure,
+    /// Another user's, or not as the request makes it: made elsewhere.
+    NotOurs,
+}
+
+/// `id`, of the name `op` gives, was not there when `begun`: is it the one `op` made? An album
+/// is made with the request's pictures (an album made empty has none until its pictures, which
+/// wait for its id, are added); a person is made without faces (the face named waits for its
+/// id). Pictures added to the album since are allowed, pictures taken out are not.
+fn likeness(m: &Mirror, op: &Op, id: &str, begun: &journal::Begun) -> Likeness {
+    let (owner, created) = match op {
+        Op::AlbumCreate { assets, .. } => {
+            let Some(album) = m.albums.get(id) else { return Likeness::NotOurs };
+            if m.album_role(id) != "owner" {
+                return Likeness::NotOurs;
+            }
+            let has: HashSet<&str> = m.album_assets.range((id.to_string(), String::new())..).take_while(|(a, _)| a == id).map(|(_, asset)| asset.as_str()).collect();
+            let as_made = if assets.is_empty() { has.is_empty() } else { assets.iter().all(|a| has.contains(a.as_str())) };
+            if !as_made {
+                return Likeness::NotOurs;
+            }
+            (album.owner_id.as_str(), album.created_at.as_deref())
+        }
+        Op::FaceNewPerson { face, .. } => {
+            let Some(person) = m.people.get(id) else { return Likeness::NotOurs };
+            if m.faces.values().any(|f| f.person_id.as_deref() == Some(id) && f.deleted_at.is_none() && f.id != *face) {
+                return Likeness::NotOurs;
+            }
+            (person.owner_id.as_str(), person.created_at.as_deref())
+        }
+        _ => return Likeness::NotOurs,
+    };
+    if !owner.is_empty() && !m.me.is_empty() && owner != m.me {
+        return Likeness::NotOurs;
+    }
+    // a request cut off here may run on the server until a sync started RECOVER_AFTER later
+    let created = created.and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).map(|c| c.timestamp());
+    match created {
+        Some(c) if begun.at > 0 && c >= begun.at - CLOCK_SKEW && c <= begun.at + RECOVER_AFTER + CLOCK_SKEW => Likeness::Ours,
+        _ => Likeness::Unsure,
+    }
+}
 
 /// The albums (any owner) or people that have the name an album or person made by `op` will
 /// have.
@@ -1246,15 +1311,21 @@ mod tests {
         Account { address: format!("http://{}", listener.local_addr().unwrap()), ..Account::default() }
     }
 
-    /// The server shows what it has now (a complete sync after the interruption).
+    /// The server shows what it has now (a complete sync after the interruption); what it lists
+    /// was made just now, by the server's clock.
     fn server_has(engine: &Engine, albums: &[(&str, &str)], people: &[(&str, &str)]) {
+        made_at(engine, albums, people, now_secs());
+    }
+
+    fn made_at(engine: &Engine, albums: &[(&str, &str)], people: &[(&str, &str)], at: i64) {
+        let created = chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339());
         let mut m = engine.mirror.write().unwrap();
         m.complete = true;
         for (id, name) in albums {
-            m.albums.insert(id.to_string(), api::sync::Album { id: id.to_string(), name: name.to_string(), ..Default::default() });
+            m.albums.insert(id.to_string(), api::sync::Album { id: id.to_string(), name: name.to_string(), created_at: created.clone(), ..Default::default() });
         }
         for (id, name) in people {
-            m.people.insert(id.to_string(), api::sync::Person { id: id.to_string(), name: name.to_string(), ..Default::default() });
+            m.people.insert(id.to_string(), api::sync::Person { id: id.to_string(), name: name.to_string(), created_at: created.clone(), ..Default::default() });
         }
         drop(m);
         engine.synced_at.store(now_secs() + RECOVER_AFTER, std::sync::atomic::Ordering::Relaxed);
@@ -1317,8 +1388,13 @@ mod tests {
         // an older version may have made it without saying so: not sent before the server is read
         assert!(engine.status().interrupted_write);
         assert_eq!(engine.send_queue(&|m| panic!("{m}")), Err(uncertain_write()));
+        // an empty album of that name: the older version kept no time to tell it by, so it may
+        // be the user's own; the user decides
         server_has(&engine, &[("archive-id", "Archive")], &[]);
-        assert_eq!(engine.send_queue(&|m| panic!("{m}")), Ok(0), "found on the server: nothing is sent");
+        assert_eq!(engine.send_queue(&|m| panic!("{m}")), Err(uncertain_write()));
+        assert!(engine.status().interrupted_write);
+        // the user knows it is that one: Discard keeps it as it is
+        engine.resolve_interrupted(false).unwrap();
         assert_eq!(engine.waiting(), 0);
         assert!(!engine.status().interrupted_write);
     }
@@ -1475,12 +1551,99 @@ mod tests {
         let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
         let seq = queue_album(&e);
         assert!(e.begin_request(&[seq]).unwrap());
+        // two empty albums of that name made just now (one here, one in Immich's app at the
+        // same moment): nothing tells which is ours
         server_has(&e, &[("b-id", "Test"), ("a-id", "Test")], &[]);
         assert_eq!(e.send_queue(&|_| panic!("ambiguous")), Err(uncertain_write()));
         assert!(e.status().interrupted_write);
-        // Retry takes one of them rather than making a third
+        // Retry never picks one: it makes the album again (Discard would keep them as they are)
         e.resolve_interrupted(true).unwrap();
-        assert_eq!(state(&e), (vec![(seq + 1, Op::AlbumRename { album: "a-id".into(), name: "New name".into() })], vec![], vec!["a-id".to_string()]));
+        let (ops, in_flight, sent) = state(&e);
+        assert!(in_flight.is_empty());
+        assert!(matches!(ops.first(), Some((s, Op::AlbumCreate { .. })) if *s == seq), "{ops:?}");
+        assert!(!sent.iter().any(|id| id == "a-id" || id == "b-id"));
+    }
+
+    /// The request made an album with two pictures; meanwhile an album of the same name was made
+    /// in Immich's app with another one. Ours is told apart by its pictures and taken.
+    #[test]
+    fn our_album_is_told_from_one_made_elsewhere_at_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        queue(&e, vec![Op::AlbumCreate { album: "new-99".into(), name: "Trip".into(), assets: vec!["p1".into(), "p2".into()] }, Op::AlbumRename { album: "new-99".into(), name: "Trip 2026".into() }]);
+        assert!(e.begin_request(&[1]).unwrap());
+        server_has(&e, &[("theirs", "Trip"), ("ours", "Trip")], &[]);
+        {
+            let mut m = e.mirror.write().unwrap();
+            for (album, asset) in [("theirs", "p9"), ("ours", "p1"), ("ours", "p2"), ("ours", "added-since")] {
+                m.album_assets.insert((album.into(), asset.into()));
+            }
+        }
+        let mut writes = e.writes.lock().unwrap();
+        e.recover(&mut writes, false).unwrap();
+        assert!(writes.in_flight.is_empty());
+        // its pictures are added again (the same result twice), then the rename goes to it
+        assert_eq!(writes.queue.ops, vec![(1, Op::AlbumAdd { album: "ours".into(), assets: vec!["p1".into(), "p2".into()] }), (2, Op::AlbumRename { album: "ours".into(), name: "Trip 2026".into() })]);
+    }
+
+    /// An album of that name made long before the request (the mirror had not shown it yet when
+    /// the request began): perhaps ours by its content, not by its date. Not taken without the
+    /// user; their Retry makes ours again.
+    #[test]
+    fn an_older_album_the_mirror_had_not_shown_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        made_at(&e, &[("last-year", "Test")], &[], now_secs() - 365 * 86_400);
+        assert_eq!(e.send_queue(&|_| panic!("unsure")), Err(uncertain_write()));
+        assert!(e.status().interrupted_write);
+        e.resolve_interrupted(true).unwrap();
+        let (ops, in_flight, sent) = state(&e);
+        assert!(in_flight.is_empty() && !sent.contains(&"last-year".to_string()));
+        assert!(matches!(ops.first(), Some((_, Op::AlbumCreate { .. }))));
+    }
+
+    /// Albums and people of another user are never taken for ours, even made just then and
+    /// as the request makes them.
+    #[test]
+    fn another_users_album_or_person_is_never_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        e.mirror.write().unwrap().me = "me".into();
+        let seq = queue_album(&e);
+        queue(&e, vec![Op::FaceNewPerson { face: "f".into(), name: "Alex".into() }]);
+        let person = seq + 2;
+        assert!(e.begin_request(&[seq]).unwrap());
+        assert!(e.begin_request(&[person]).unwrap());
+        server_has(&e, &[("shared", "Test")], &[("theirs", "Alex")]);
+        {
+            let mut m = e.mirror.write().unwrap();
+            m.albums.get_mut("shared").unwrap().owner_id = "partner".into();
+            m.album_users.insert("shared".into(), [("me".into(), "editor".into()), ("partner".into(), "owner".into())].into());
+            m.people.get_mut("theirs").unwrap().owner_id = "partner".into();
+        }
+        let mut writes = e.writes.lock().unwrap();
+        e.recover(&mut writes, false).unwrap();
+        assert!(writes.in_flight.is_empty(), "settled: neither is ours, both are made again");
+        assert!(!writes.sent.albums.contains_key("shared"));
+        assert!(writes.queue.ops.iter().any(|(s, op)| *s == person && matches!(op, Op::FaceNewPerson { .. })));
+    }
+
+    /// Meanwhile "Alex" was also named in Immich's app (a person with a face). Ours, made at
+    /// the same moment without faces, is told apart and given the face.
+    #[test]
+    fn our_person_is_told_from_one_named_elsewhere_at_the_same_time() {
+        const FACE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        queue(&e, vec![Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() }]);
+        assert!(e.begin_request(&[1]).unwrap());
+        server_has(&e, &[], &[("theirs", "Alex"), (&uuid(4), "Alex")]);
+        e.mirror.write().unwrap().faces.insert("their-face".into(), api::sync::Face { id: "their-face".into(), asset_id: "a".into(), person_id: Some("theirs".into()), is_visible: true, ..Default::default() });
+        let mut writes = e.writes.lock().unwrap();
+        e.recover(&mut writes, false).unwrap();
+        assert_eq!(writes.queue.ops, vec![(1, Op::FaceMove { face: FACE.into(), person: uuid(4) })]);
     }
 
     #[test]
@@ -1499,6 +1662,41 @@ mod tests {
         reopened.recover(&mut writes, false).unwrap();
         assert_eq!(writes.queue.ops, vec![(1, Op::FaceMove { face: FACE.into(), person: uuid(3) })]);
         assert!(writes.in_flight.is_empty());
+    }
+
+    /// While the request was cut off, the user made an album of the same name in Immich's app,
+    /// with a picture in it. Ours was made empty: theirs is not taken for it.
+    #[test]
+    fn an_album_of_that_name_made_elsewhere_meanwhile_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        let seq = queue_album(&e);
+        assert!(e.begin_request(&[seq]).unwrap());
+        server_has(&e, &[("phone-album", "Test")], &[]);
+        e.mirror.write().unwrap().album_assets.insert(("phone-album".into(), "phone-picture".into()));
+        let mut writes = e.writes.lock().unwrap();
+        e.recover(&mut writes, false).unwrap();
+        assert!(writes.in_flight.is_empty(), "settled: made again");
+        assert!(!writes.sent.albums.contains_key("phone-album"), "their album is not ours");
+        assert!(writes.queue.ops.iter().any(|(_, op)| matches!(op, Op::AlbumCreate { .. })), "ours is made again");
+        assert!(!writes.queue.ops.iter().any(|(_, op)| op.album() == Some("phone-album")), "nothing is sent to theirs");
+    }
+
+    /// While the request was cut off, the user named a face "Alex" in Immich's app: that person
+    /// has a face of their own, ours had none yet. Theirs is not taken for it.
+    #[test]
+    fn a_person_of_that_name_made_elsewhere_meanwhile_is_not_taken() {
+        const FACE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open_in(account(), Some(dir.path().into()), None).unwrap();
+        queue(&e, vec![Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() }]);
+        assert!(e.begin_request(&[1]).unwrap());
+        server_has(&e, &[], &[("phone-person", "Alex")]);
+        e.mirror.write().unwrap().faces.insert("their-face".into(), api::sync::Face { id: "their-face".into(), asset_id: "a".into(), person_id: Some("phone-person".into()), is_visible: true, ..Default::default() });
+        let mut writes = e.writes.lock().unwrap();
+        e.recover(&mut writes, false).unwrap();
+        assert!(writes.in_flight.is_empty(), "settled: made again");
+        assert_eq!(writes.queue.ops, vec![(1, Op::FaceNewPerson { face: FACE.into(), name: "Alex".into() })], "their person is not given our face");
     }
 
     #[test]

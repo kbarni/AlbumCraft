@@ -193,6 +193,12 @@ pub struct Album {
     pub name: String,
     pub description: String,
     pub thumbnail_asset_id: Option<String>,
+    /// The user who made it, and when (RFC 3339): what tells an album made by a request that was
+    /// cut off from one made elsewhere at the same time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub owner_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -202,6 +208,11 @@ pub struct Person {
     pub name: String,
     pub is_hidden: bool,
     pub face_asset_id: Option<String>,
+    /// As for `Album`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub owner_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 /// A user of the server (`UserV1`).
@@ -597,9 +608,9 @@ mod tests {
 {"type":"AssetV2","data":{"id":"a3","type":"IMAGE","visibility":"locked"},"ack":"AssetV2|3"}
 
 {"type":"AssetExifV1","data":{"assetId":"a1","description":"Beach","exifImageWidth":500,"exifImageHeight":400,"orientation":"1","latitude":45.03,"longitude":7.67,"city":"Moncalieri","rating":4,"iso":138},"ack":"AssetExifV1|1"}
-{"type":"AlbumV2","data":{"id":"al","name":"March","description":"","thumbnailAssetId":"a1"},"ack":"AlbumV2|1"}
+{"type":"AlbumV2","data":{"id":"al","ownerId":"u","name":"March","description":"","createdAt":"2026-03-01T10:00:00.123Z","thumbnailAssetId":"a1"},"ack":"AlbumV2|1"}
 {"type":"AlbumToAssetV1","data":{"assetId":"a1","albumId":"al"},"ack":"AlbumToAssetV1|1"}
-{"type":"PersonV1","data":{"id":"p1","name":"Ann","isHidden":false},"ack":"PersonV1|1"}
+{"type":"PersonV1","data":{"id":"p1","createdAt":"2026-03-02T10:00:00Z","ownerId":"u","name":"Ann","isHidden":false},"ack":"PersonV1|1"}
 {"type":"AssetFaceV3","data":{"id":"f1","assetId":"a1","personId":"p1","isVisible":true,"deletedAt":null,"imageWidth":500,"imageHeight":400,"boundingBoxX1":100,"boundingBoxY1":40,"boundingBoxX2":150,"boundingBoxY2":100},"ack":"AssetFaceV3|1"}
 {"type":"AssetEditV1","data":{"id":"e1","assetId":"a1","sequence":0,"action":"crop","parameters":{"x":0,"y":0,"width":10,"height":10}},"ack":"AssetEditV1|1"}
 {"type":"AssetOcrV1","data":{"id":"o1","assetId":"a1","text":"BALDUR","isVisible":true,"textScore":0.9},"ack":"AssetOcrV1|1"}
@@ -626,6 +637,8 @@ mod tests {
         assert_eq!(m.assets.len(), 4);
         let a = &m.assets["a1"];
         assert!(a.shown() && a.is_favorite && a.width == Some(500));
+        assert_eq!((m.albums["al"].owner_id.as_str(), m.albums["al"].created_at.as_deref()), ("u", Some("2026-03-01T10:00:00.123Z")));
+        assert_eq!((m.people["p1"].owner_id.as_str(), m.people["p1"].created_at.as_deref()), ("u", Some("2026-03-02T10:00:00Z")));
         assert!(m.assets["a2"].shown() && m.assets["a2"].is_video());
         assert_eq!(m.assets["a2"].duration, Some(23133));
         assert_eq!(m.assets["a4"].duration, Some(62500));
