@@ -116,10 +116,11 @@ impl Ident {
         self.sum == 0 || other.sum == 0 || self.sum == other.sum
     }
 
-    /// The file a journal step is about: the same file number where known, else the same size,
-    /// date and content fingerprint.
+    /// The file a journal step is about: unchanged (a rename keeps the size and date), and the
+    /// same file number where known. A number alone is not enough: a file removed and another
+    /// made may get the same number.
     fn is(&self, other: &Ident) -> bool {
-        if self.ino != 0 && other.ino != 0 { self.same_file(other) } else { self.unchanged(other) }
+        self.unchanged(other)
     }
 }
 
@@ -641,13 +642,14 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(std::fs::read(d.join("a")).unwrap(), b"theirs!");
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"mine");
-        // a file changed in the journal's place is not taken for the one renamed (other number)
+        // another file in the journal's place is not taken for the one renamed, even of the same
+        // size and when the disk gives it the number the removed one had
         std::fs::remove_file(d.join("b")).unwrap();
         std::fs::write(d.join("b"), b"mine").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(d.join("b")).unwrap().set_modified(later).unwrap();
         let (moved, problems) = settle("x", &steps, &[true]);
-        #[cfg(unix)]
         assert!(moved.is_empty() && problems.len() == 1, "{moved:?} {problems:?}");
-        let _ = (moved, problems);
         let _ = std::fs::remove_dir_all(&d);
     }
 
