@@ -2287,6 +2287,20 @@ settings-faces-excluded-none = Rien n'est exclu. Faites un clic droit sur des ph
 settings-faces-excluded-remove-hint = Rechercher à nouveau les visages ici
 movie-encode-failed = Le film n'a pas pu être fait : { $error }
 
+immich-write-state-error = Impossible de lire ou d’enregistrer l’état de synchronisation Immich : { $error }
+immich-write-uncertain = Immich a peut-être créé un album ou une personne avant que la connexion soit coupée. AlbumCraft le cherche sur le serveur avant de le créer de nouveau ; les autres modifications attendent jusque-là.
+immich-writes-paused = Modifications Immich en pause
+immich-write-busy = Immich est encore en cours de synchronisation. Réessayez quand elle sera terminée.
+
+immich-write-recover = Reprendre la modification interrompue
+immich-write-recover-help = AlbumCraft règle cela de lui-même dès qu’une synchronisation montre le serveur, quand un album ou une personne y est à coup sûr celui créé : par ce compte, pendant la requête, tel qu’elle le crée (les mêmes photos, ou encore aucun visage). Le nom seul ne suffit pas : un homonyme créé ailleurs, ou plus tôt, vous est laissé. Réessayer maintenant : celui créé à coup sûr par la requête est utilisé, sinon il est créé de nouveau. Abandonner : la modification et celles qui en dépendent sont supprimées ; rien n’est annulé dans Immich.
+immich-recover-album = Créer l’album « { $name } »
+immich-recover-person = Créer la personne « { $name } »
+immich-write-retry = Réessayer la modification interrompue
+immich-leave-failed = Le serveur Immich reste affiché : ses notes et ses modifications en attente n’ont pas pu être enregistrées, donc rien n’a été fermé ni perdu. { $error }
+immich-write-discard = Abandonner la modification en attente
+immich-write-permission-changed = Certaines modifications en attente n’ont pas pu être envoyées car les droits ont changé dans Immich.
+
 ## Stacks
 info-stack = Pile
 stack-open = Ouvrir la pile

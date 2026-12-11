@@ -2287,6 +2287,20 @@ settings-faces-excluded-none = No hay nada excluido. Haz clic derecho en fotos o
 settings-faces-excluded-remove-hint = Volver a buscar caras aquí
 movie-encode-failed = No se pudo hacer la película: { $error }
 
+immich-write-state-error = No se pudo leer ni guardar el estado de sincronización de Immich: { $error }
+immich-write-uncertain = Puede que Immich creara un álbum o una persona antes de que se cortara la conexión. AlbumCraft lo busca en el servidor antes de crearlo de nuevo; los demás cambios esperan hasta entonces.
+immich-writes-paused = Cambios de Immich en pausa
+immich-write-busy = Immich todavía se está sincronizando. Inténtalo de nuevo cuando termine.
+
+immich-write-recover = Recuperar el cambio interrumpido
+immich-write-recover-help = AlbumCraft lo resuelve por sí mismo en cuanto una sincronización muestra el servidor, cuando un álbum o persona de allí es con seguridad el creado: por esta cuenta, durante la solicitud, tal como ella lo crea (las mismas fotos, o aún sin caras). El nombre no basta: uno con el mismo nombre creado en otro lugar, o antes, queda a su decisión. Reintentar ahora: se usa el creado con seguridad por la solicitud; si no, se crea de nuevo. Descartar: se eliminan el cambio y los que dependen de él; no se deshace nada en Immich.
+immich-recover-album = Crear el álbum «{ $name }»
+immich-recover-person = Crear la persona «{ $name }»
+immich-write-retry = Reintentar el cambio interrumpido
+immich-leave-failed = El servidor Immich sigue mostrándose: sus notas y cambios pendientes no se pudieron guardar, así que no se cerró ni se perdió nada. { $error }
+immich-write-discard = Descartar el cambio pendiente
+immich-write-permission-changed = Algunos cambios pendientes no se pudieron enviar porque el acceso cambió en Immich.
+
 ## Stacks
 info-stack = Pila
 stack-open = Abrir pila

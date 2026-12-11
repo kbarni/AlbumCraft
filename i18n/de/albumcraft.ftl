@@ -2287,6 +2287,20 @@ settings-faces-excluded-none = Nichts ist ausgenommen. Klicken Sie mit der recht
 settings-faces-excluded-remove-hint = Hier wieder nach Gesichtern suchen
 movie-encode-failed = Der Film konnte nicht erstellt werden: { $error }
 
+immich-write-state-error = Der Immich-Synchronisierungsstand konnte nicht gelesen oder gespeichert werden: { $error }
+immich-write-uncertain = Immich hat vielleicht ein Album oder eine Person angelegt, bevor die Verbindung abbrach. AlbumCraft sucht es auf dem Server, bevor es erneut angelegt wird; andere Änderungen warten bis dahin.
+immich-writes-paused = Immich-Änderungen angehalten
+immich-write-busy = Immich synchronisiert noch. Versuchen Sie es erneut, wenn es fertig ist.
+
+immich-write-recover = Unterbrochene Änderung fortsetzen
+immich-write-recover-help = AlbumCraft klärt das selbst, sobald eine Synchronisierung den Server zeigt und ein Album oder eine Person dort sicher die angelegte ist: von diesem Konto, während der Anfrage, so wie sie es anlegt (dieselben Fotos oder noch keine Gesichter). Der Name allein genügt nicht: ein gleichnamiges, anderswo oder früher angelegtes bleibt Ihrer Entscheidung überlassen. Jetzt wiederholen: ein sicher von der Anfrage angelegtes wird verwendet, sonst wird es erneut angelegt. Verwerfen: die Änderung und die davon abhängigen werden entfernt; in Immich wird nichts rückgängig gemacht.
+immich-recover-album = Album „{ $name }“ erstellen
+immich-recover-person = Person „{ $name }“ erstellen
+immich-write-retry = Unterbrochene Änderung wiederholen
+immich-leave-failed = Der Immich-Server bleibt angezeigt: Seine Notizen und ausstehenden Änderungen konnten nicht gespeichert werden, daher wurde nichts geschlossen und nichts ging verloren. { $error }
+immich-write-discard = Ausstehende Änderung verwerfen
+immich-write-permission-changed = Einige ausstehende Änderungen konnten nicht gesendet werden, weil sich die Zugriffsrechte in Immich geändert haben.
+
 ## Stacks
 info-stack = Stapel
 stack-open = Stapel öffnen

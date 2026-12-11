@@ -6,7 +6,6 @@
 use crate::app::*;
 use crate::i18n::tr;
 use crate::immich::{self, api, Account, Changes};
-use crate::library::Album;
 use crate::theme::t;
 use eframe::egui::{self, RichText};
 use std::sync::mpsc::Receiver;
@@ -58,14 +57,15 @@ impl App {
                     f.busy = None;
                     match immich::save_secret(&account, &auth) {
                         Ok(()) => {
-                            self.store.immich = Some(account);
-                            self.dirty = true;
-                            close = true;
-                            // signed in again (or to another server): the engine starts anew
-                            if self.showing_server() {
-                                self.show_immich(false);
+                            let result = self.set_immich_visible(false).and_then(|()| {
+                                self.store.immich = Some(account);
+                                self.dirty = true;
+                                self.set_immich_visible(true)
+                            });
+                            match result {
+                                Ok(()) => close = true,
+                                Err(e) => f.error = tr!("immich-failed", error = e),
                             }
-                            self.show_immich(true);
                         }
                         Err(e) => f.error = tr!("immich-failed", error = e),
                     }
@@ -143,39 +143,42 @@ impl App {
     /// restart and no new scan of this computer's folders: only the server's part of the
     /// notes and of the list changes.
     pub fn show_immich(&mut self, on: bool) {
+        if let Err(e) = self.set_immich_visible(on) {
+            self.error(tr!("immich-failed", error = e));
+        }
+    }
+
+    pub(crate) fn set_immich_visible(&mut self, on: bool) -> Result<(), String> {
         if on == self.showing_server() {
-            return;
+            return Ok(());
         }
         let account = if on { self.store.immich.clone() } else { None };
         if on && account.is_none() {
             self.open_immich_dialog();
-            return;
+            return Ok(());
         }
-        // a server picture, album or month open in a view would point at nothing
+        let album_was_remote = matches!(self.source, Source::Album(i) if self.store.albums.get(i).is_some_and(|album| album.server));
+        self.lib.show_server(&mut self.store, account)?;
         if !on {
-            self.leave_server_views();
+            self.leave_server_views(album_was_remote);
         }
-        match self.lib.show_server(&mut self.store, account) {
-            Ok(()) => {
-                self.store.use_immich = on;
-                self.dirty = true;
-                self.server_scanned = false;
-                self.set_library(self.found_of(false), self.using_samples);
-                if on {
-                    // the mirror's list at once, then the sync's
-                    self.lib.cached(self.store.roots.iter().filter(|r| crate::remote::is_remote(r)).cloned().collect(), vec![]);
-                    self.lib.sync_server();
-                    // a library of sample pictures only: the server's take their place
-                    if self.using_samples {
-                        self.set_library(vec![], false);
-                    }
-                } else if self.photos.is_empty() && self.store.roots.is_empty() {
-                    self.rescan();
-                }
+        self.store.use_immich = on;
+        self.dirty = true;
+        self.server_scanned = false;
+        self.set_library(self.found_of(false), self.using_samples);
+        if on {
+            // the mirror's list at once, then the sync's
+            self.lib.cached(self.store.roots.iter().filter(|r| crate::remote::is_remote(r)).cloned().collect(), vec![]);
+            self.lib.sync_server();
+            // a library of sample pictures only: the server's take their place
+            if self.using_samples {
+                self.set_library(vec![], false);
             }
-            Err(e) => self.error(tr!("immich-failed", error = e)),
+        } else if self.photos.is_empty() && self.store.roots.is_empty() {
+            self.rescan();
         }
         self.refresh_server_people();
+        Ok(())
     }
 
     /// The window starts (or opened another library): the server signed in to is shown beside
@@ -194,12 +197,10 @@ impl App {
     }
 
     /// Close what shows the server's pictures (before they leave the window).
-    fn leave_server_views(&mut self) {
+    fn leave_server_views(&mut self, album_was_remote: bool) {
         let remote = |k: &str| crate::remote::is_remote(k);
         self.view = View::Library;
-        if let Source::Album(i) = self.source
-            && self.store.albums.get(i).is_some_and(|a| a.server)
-        {
+        if album_was_remote {
             self.source = Source::Library;
         }
         let server_ids: Vec<usize> = self.selection.iter().copied().filter(|&id| self.photos.get(id).is_some_and(|p| remote(&p.key))).collect();
@@ -216,6 +217,9 @@ impl App {
     /// Forget the server's sign-in (the pictures' notes kept on this computer stay).
     pub fn sign_out_immich(&mut self) {
         self.show_immich(false);
+        if self.showing_server() {
+            return;
+        }
         if let Some(a) = self.store.immich.take() {
             std::thread::spawn(move || immich::sign_out(&a));
         }
@@ -228,47 +232,30 @@ impl App {
         if !self.showing_server() {
             return;
         }
+        let removed = ch.apply_to(&mut self.store.meta, &mut self.store.albums, &mut self.store.tag_parents);
         let mut from_immich = 0;
-        for (key, c) in &ch.notes {
-            c.apply(self.store.meta.entry(key.clone()).or_default());
-            // new edits: the tile is drawn again from the unedited thumbnail
-            if c.edits.is_some()
+        for (key, change) in &ch.notes {
+            if change.edits.is_some()
                 && let Some(&id) = self.key_index.get(key)
             {
                 self.refresh_thumb(id);
-                from_immich += usize::from(c.edits_from_immich);
+                from_immich += usize::from(change.edits_from_immich);
             }
         }
         if from_immich > 0 {
             self.toast(tr!("immich-edits-taken", n = from_immich));
         }
-        // the server's albums only: this computer's may have the same names
-        let server_album = |albums: &[Album], name: &str| albums.iter().position(|a| a.server && a.name == name);
-        for name in &ch.removed_albums {
-            if let Some(i) = server_album(&self.store.albums, name) {
-                self.store.albums.remove(i);
-                // the albums after it moved up one place
-                self.source = match self.source {
-                    Source::Album(s) if s == i => Source::Library,
-                    Source::Album(s) if s > i => Source::Album(s - 1),
-                    ref other => other.clone(),
-                };
-            }
-        }
-        for c in ch.albums {
-            let at = c.was.as_ref().and_then(|w| server_album(&self.store.albums, w)).or_else(|| server_album(&self.store.albums, &c.album.name));
-            match at {
-                Some(i) => self.store.albums[i] = c.album,
-                None => self.store.albums.push(c.album),
-            }
+        for i in removed {
+            self.source = match self.source {
+                Source::Album(s) if s == i => Source::Library,
+                Source::Album(s) if s > i => Source::Album(s - 1),
+                ref other => other.clone(),
+            };
         }
         if let Source::Album(i) = self.source
             && i >= self.store.albums.len()
         {
             self.source = Source::Library;
-        }
-        for (child, parent) in ch.tag_parents {
-            self.store.tag_parents.entry(child).or_insert(parent);
         }
         self.dirty = true;
         self.list_rev += 1;
@@ -286,10 +273,28 @@ impl App {
             if ui.small_button(tr!("immich-sign-in")).clicked() {
                 self.open_immich_dialog();
             }
+        } else if let Some(e) = &s.write_error {
+            ui.label(RichText::new(tr!("immich-writes-paused")).size(12.0).color(t().bad)).on_hover_text(e.as_str());
         } else if let Some(e) = &s.error {
             ui.label(RichText::new(tr!("immich-offline")).size(12.0).color(t().bad)).on_hover_text(e.as_str());
         } else if s.online && s.waiting == 0 {
             ui.label(RichText::new(tr!("immich-up-to-date")).size(12.0).weak());
+        }
+        if s.interrupted_write {
+            ui.menu_button(tr!("immich-write-recover"), |ui| {
+                if let Some(detail) = &s.interrupted_detail {
+                    ui.label(detail);
+                }
+                ui.label(tr!("immich-write-recover-help"));
+                for (retry, label) in [(true, tr!("immich-write-retry")), (false, tr!("immich-write-discard"))] {
+                    if ui.button(label).clicked() {
+                        if let Err(e) = self.lib.recover_immich_write(retry) {
+                            self.error(tr!("immich-failed", error = e));
+                        }
+                        ui.close();
+                    }
+                }
+            });
         }
         if s.waiting > 0 {
             ui.label(RichText::new(tr!("immich-waiting", n = s.waiting)).size(12.0).weak()).on_hover_text(tr!("immich-waiting-hint"));
