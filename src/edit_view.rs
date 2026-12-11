@@ -492,7 +492,7 @@ impl App {
             .show(ui, |ui| {
                 crate::theme::panel_gradient(ui, egui::Margin::symmetric(8, 6), t().band_top, t().band_bottom);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(format!("{}  {}", icons::ARROW_BACK, tr!("edit-back"))).strong()).min_size(egui::vec2(0.0, 28.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(format!("{}  {}", icons::ARROW_BACK, tr!("edit-back"))).strong()).min_size(egui::vec2(0.0, 28.0))).on_hover_text(tr!("edit-back-hint")).clicked() {
                         self.edit_go(PendingLeave::Library);
                     }
                     ui.separator();
@@ -693,7 +693,7 @@ impl App {
                         if ui.add_enabled(!self.edit.undo.is_empty(), egui::Button::new(format!("{} {}", icons::UNDO, tr!("edit-undo")))).on_hover_text(tr!("edit-undo-hint")).clicked() {
                             self.undo();
                         }
-                        if ui.add_enabled(!self.edit.redo.is_empty(), egui::Button::new(format!("{} {}", icons::REDO, tr!("edit-redo")))).on_hover_text("Ctrl+Shift+Z").clicked() {
+                        if ui.add_enabled(!self.edit.redo.is_empty(), egui::Button::new(format!("{} {}", icons::REDO, tr!("edit-redo")))).on_hover_text(tr!("edit-redo-hint")).clicked() {
                             self.redo();
                         }
                     });

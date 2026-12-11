@@ -104,7 +104,7 @@ pub fn rating_input(ui: &mut egui::Ui, base: egui::Id, current: u8, r: f32) -> O
     for i in 0..MAX_RATING {
         let c = Pos2::new(rect.left() + step * (i as f32 + 0.5), rect.center().y);
         let cell = Rect::from_center_size(c, egui::vec2(step, rect.height()));
-        let resp = ui.interact(cell, base.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(cell, base.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("stars-hint"));
         let n = i + 1;
         let lit = hover_n.map_or(n <= current, |h| n <= h);
         let fill = if lit { t().star } else { Color32::TRANSPARENT };
@@ -139,11 +139,11 @@ impl App {
     pub fn flag_rating_menu(&mut self, ui: &mut egui::Ui, ids: &[usize]) {
         let all = |f: Flag| !ids.is_empty() && ids.iter().all(|&id| self.flag(id) == f);
         let (picked, rejected) = (all(Flag::Pick), all(Flag::Reject));
-        if ui.add(egui::Button::new(if picked { tr!("flag-unpick") } else { tr!("flag-pick") }).shortcut_text("P")).clicked() {
+        if ui.add(egui::Button::new(if picked { tr!("flag-unpick") } else { tr!("flag-pick") }).shortcut_text("P")).on_hover_text(tr!("bar-pick-hint")).clicked() {
             self.toggle_flag(ids, Flag::Pick);
             ui.close();
         }
-        if ui.add(egui::Button::new(if rejected { tr!("flag-unreject") } else { tr!("flag-reject") }).shortcut_text("X")).clicked() {
+        if ui.add(egui::Button::new(if rejected { tr!("flag-unreject") } else { tr!("flag-reject") }).shortcut_text("X")).on_hover_text(tr!("bar-reject-hint")).clicked() {
             self.toggle_flag(ids, Flag::Reject);
             ui.close();
         }
@@ -162,7 +162,7 @@ impl App {
     pub fn album_menu(&mut self, ui: &mut egui::Ui, label: String, ids: &[usize]) {
         let mut add_to: Option<usize> = None;
         let mut new_album = false;
-        ui.menu_button(crate::color_icons::atoms(ui.ctx(), label, 13.5), |ui| {
+        let menu = ui.menu_button(crate::color_icons::atoms(ui.ctx(), label, 13.5), |ui| {
             let view_only: Vec<bool> = (0..self.store.albums.len()).map(|i| self.album_view_only(i).is_some()).collect();
             for (i, a) in self.store.albums.iter().enumerate().filter(|(i, _)| !view_only[*i]) {
                 if ui.button(&a.name).clicked() {
@@ -175,6 +175,7 @@ impl App {
                 ui.close();
             }
         });
+        menu.response.on_hover_text(tr!("bar-to-album-hint"));
         if let Some(i) = add_to {
             self.add_to_album(i, ids);
         }
@@ -298,6 +299,12 @@ impl App {
             let t = self.tray();
             self.rotate(&t, if ctrl_r { 1 } else { -1 });
         }
+        // S: open or close the selected stacks (typed, so it works on every keyboard layout)
+        let s_typed = ctx.input(|i| !i.modifiers.command && i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("s"))));
+        if s_typed && !self.selection.is_empty() {
+            let t = self.tray();
+            self.toggle_stacks(&t);
+        }
         if !self.selection.is_empty() {
             let t = self.tray();
             self.flag_rating_keys(ctx, &t);
@@ -351,6 +358,17 @@ impl App {
             }
             if ui.button(tr!("menu-immich-sign-out")).clicked() {
                 self.sign_out_immich();
+                ui.close();
+            }
+        }
+        if !self.stacks.list.is_empty() {
+            ui.separator();
+            if ui.button(tr!("menu-open-stacks")).clicked() {
+                self.set_all_stacks_open(true);
+                ui.close();
+            }
+            if ui.button(tr!("menu-close-stacks")).clicked() {
+                self.set_all_stacks_open(false);
                 ui.close();
             }
         }
@@ -595,7 +613,7 @@ impl App {
                         if bar_icon(ui, icons::ROTATE_RIGHT, &tr!("bar-rotate-right")).clicked() {
                             self.rotate(&tray, 1);
                         }
-                        if bar_icon(ui, icons::TAG, &tr!("bar-tags")).clicked() {
+                        if bar_icon(ui, icons::TAG, &tr!("bar-tag-pictures-hint")).clicked() {
                             self.dialog = Some(Dialog::Tag { tags: String::new(), people: String::new() });
                         }
                         if bar_icon(ui, icons::LOCATION, &tr!("bar-location")).clicked() {
@@ -676,7 +694,7 @@ impl App {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    if bar_icon(ui, icons::TAG, &tr!("bar-tags")).clicked() {
+                                    if bar_icon(ui, icons::TAG, &tr!("bar-tag-pictures-hint")).clicked() {
                                         self.dialog = Some(Dialog::Tag { tags: String::new(), people: String::new() });
                                     }
                                     if bar_icon(ui, icons::LOCATION, &tr!("bar-location")).clicked() {
@@ -768,6 +786,7 @@ impl App {
                 self.more_like_this(id);
                 ui.close();
             }
+            self.stack_menu(ui, id, &tray);
             ui.separator();
             self.flag_rating_menu(ui, &tray);
             ui.separator();
@@ -785,7 +804,7 @@ impl App {
             if let Source::Album(ai) = self.source
                 && self.album_view_only(ai).is_none()
                 && ui.button(tr!("ctx-remove-from-album")).clicked() {
-                    let keys: Vec<String> = tray.iter().map(|&t| self.photos[t].key.clone()).collect();
+                    let keys: Vec<String> = self.with_stacks(&tray).iter().map(|&t| self.photos[t].key.clone()).collect();
                     if let Some(a) = self.store.albums.get_mut(ai) {
                         a.keys.retain(|k| !keys.contains(k));
                     }
