@@ -2166,7 +2166,8 @@ mod ini_tests {
             if entry.path() == gone {
                 std::fs::remove_file(&gone)?;
             }
-            entry.metadata()
+            // on Windows `DirEntry::metadata` answers from the listing, even for a file gone since
+            std::fs::metadata(entry.path())
         }).unwrap();
         assert!(!gone.exists());
         assert_eq!(found.len(), 1);
