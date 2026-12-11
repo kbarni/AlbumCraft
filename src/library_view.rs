@@ -849,10 +849,7 @@ impl App {
 pub(crate) fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
     use std::process::Command;
     if cfg!(target_os = "windows") {
-        // explorer takes "/select," and the path as one argument
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
-        Command::new("explorer").arg(arg).spawn().map(drop)
+        explorer_select(path)
     } else if cfg!(target_os = "macos") {
         Command::new("open").arg("-R").arg(path).spawn().map(drop)
     } else {
@@ -875,6 +872,34 @@ pub(crate) fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<
         });
         Ok(())
     }
+}
+
+/// explorer, with the file selected. The argument is given as it is: `arg` would put quotes
+/// round the whole "/select,…" when the path has a space, which explorer doesn't understand (it
+/// then opens Documents).
+#[cfg(windows)]
+fn explorer_select(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("explorer").raw_arg(explorer_select_arg(path)).spawn().map(drop)
+}
+
+#[cfg(not(windows))]
+fn explorer_select(_: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The argument that makes explorer open a file's folder with the file selected:
+/// `/select,"C:\folder\photo.jpg"`, with only the path in quotes (the whole argument quoted is
+/// not understood). Explorer wants backslashes and no `\\?\` prefix (which canonical paths
+/// have); a path can't hold quotes on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_select_arg(path: &std::path::Path) -> String {
+    let p = path.to_string_lossy().replace('/', "\\");
+    let p = match p.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p),
+    };
+    format!("/select,\"{p}\"")
 }
 
 /// Open a file with the system's default program (a web page in the browser).
@@ -917,6 +942,20 @@ pub fn edit_clipboard_keys(ctx: &egui::Context) -> (bool, bool) {
 
 #[cfg(test)]
 mod reveal_tests {
+    use std::path::Path;
+
+    #[test]
+    fn explorer_selects_paths_with_spaces() {
+        use super::explorer_select_arg as arg;
+        // only the path in quotes: the whole argument quoted makes explorer open Documents
+        assert_eq!(arg(Path::new(r"C:\Users\Ana\My Pictures\a b.jpg")), r#"/select,"C:\Users\Ana\My Pictures\a b.jpg""#);
+        // forward slashes (paths joined by hand), the long-path prefix of canonical paths, shares
+        assert_eq!(arg(Path::new("C:/Photos/2009/x.jpg")), r#"/select,"C:\Photos\2009\x.jpg""#);
+        assert_eq!(arg(Path::new(r"\\?\C:\Photos\x.jpg")), r#"/select,"C:\Photos\x.jpg""#);
+        assert_eq!(arg(Path::new(r"\\?\UNC\nas\photos\x.jpg")), r#"/select,"\\nas\photos\x.jpg""#);
+        assert_eq!(arg(Path::new(r"D:\Été, 2009\x.jpg")), r#"/select,"D:\Été, 2009\x.jpg""#, "commas and accents stay inside the quotes");
+    }
+
     #[test]
     fn file_uris_are_encoded() {
         assert_eq!(super::percent_encode_path("/home/a b/été,1.jpg"), "/home/a%20b/%C3%A9t%C3%A9%2C1.jpg");
