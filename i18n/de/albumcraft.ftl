@@ -2284,6 +2284,97 @@ settings-faces-excluded-none = Nichts ist ausgenommen. Klicken Sie mit der recht
 settings-faces-excluded-remove-hint = Hier wieder nach Gesichtern suchen
 movie-encode-failed = Der Film konnte nicht erstellt werden: { $error }
 
+## Batch rename
+ctx-batch-rename = Bilder umbenennen…
+ctx-batch-rename-hint = Text in den Namen der gewählten Bilder suchen und ersetzen, mit Vorschau
+folder-batch-rename = Bilder umbenennen…
+batch-rename-title = Bilder umbenennen
+batch-rename-intro = { $n ->
+    [one] Text im Namen eines Bildes suchen und ersetzen. Dateien gleichen Namens (eine Raw-Datei und ihr JPEG) und XMP-Begleitdateien werden mit umbenannt.
+   *[other] Text in den Namen von { $count } Bildern suchen und ersetzen. Dateien gleichen Namens (eine Raw-Datei und ihr JPEG) und XMP-Begleitdateien werden mit umbenannt.
+}
+batch-rename-no-files = Beispielbilder und Bilder des Servers können nicht umbenannt werden.
+batch-rename-preset = Vorlage:
+batch-rename-preset-none = Keine Vorlage
+batch-rename-preset-empty = Noch keine Vorlage gespeichert
+batch-rename-preset-name = Name der Vorlage
+batch-rename-preset-save = Vorlage speichern
+batch-rename-preset-saved = Vorlage { $name } gespeichert
+batch-rename-preset-delete = Vorlage löschen
+batch-rename-find = Suchen:
+batch-rename-replace = Ersetzen durch:
+batch-rename-match-case = Groß-/Kleinschreibung beachten
+batch-rename-lower-ext = Endungen kleinschreiben (.JPG → .jpg)
+batch-rename-jpeg = .jpeg als .jpg schreiben
+batch-rename-jpeg-hint = Nur der Name ändert sich: die Datei wird nicht umgewandelt.
+batch-rename-will = { $n ->
+    [one] Eine Datei umzubenennen
+   *[other] { $count } Dateien umzubenennen
+}
+batch-rename-unchanged = { $n ->
+    [one] eine unverändert
+   *[other] { $count } unverändert
+}
+batch-rename-skipped = { $n ->
+    [one] eine kann nicht umbenannt werden
+   *[other] { $count } können nicht umbenannt werden
+}
+batch-rename-unchanged-row = unverändert
+batch-rename-companion = gleicher Name
+batch-rename-sidecar = Begleitdatei
+batch-rename-case = nur Schreibweise
+batch-rename-nothing = Geben Sie den zu suchenden Text ein oder wählen Sie eine Option für die Endung.
+batch-rename-button = Umbenennen
+batch-rename-confirm = { $n ->
+    [one] Eine Datei umbenennen?
+   *[other] { $count } Dateien umbenennen?
+}
+batch-rename-confirm-safe = Keine Datei wird ersetzt, und Sie können es rückgängig machen.
+batch-rename-confirm-skipped = { $n ->
+    [one] Eine Datei kann nicht umbenannt werden und behält ihren Namen.
+   *[other] { $count } Dateien können nicht umbenannt werden und behalten ihre Namen.
+}
+batch-rename-back = Zurück
+batch-rename-changed = Die Dateien haben sich seit der Vorschau geändert: prüfen Sie die neue Vorschau.
+batch-rename-done = { $n ->
+    [one] Eine Datei umbenannt
+   *[other] { $count } Dateien umbenannt
+}
+batch-rename-undone = { $n ->
+    [one] Eine Datei hat wieder ihren alten Namen
+   *[other] { $count } Dateien haben wieder ihre alten Namen
+}
+rename-preset-no-name = Geben Sie einen Namen für die Vorlage ein.
+rename-problem-taken = Dieser Name ist schon vergeben.
+rename-problem-duplicate = Eine andere Datei bekäme denselben Namen.
+rename-problem-missing = Die Datei ist nicht mehr da.
+rename-problem-not-local = Keine Datei auf diesem Computer.
+rename-problem-group = Bleibt bei einer Datei gleichen Namens, die nicht umbenannt werden kann.
+rename-problem-shared-sidecar = Bleibt: Sie gehört auch zu einer Datei, die nicht umbenannt wird.
+rename-problem-spaces = Ein Name kann nicht mit einem Leerzeichen beginnen oder enden.
+rename-problem-no-stem = Der Name wäre leer.
+rename-failed = { $path } konnte nicht umbenannt werden: { $error }
+rename-changed = { $name } hat sich seit der Vorschau geändert: bitte erneut ansehen.
+rename-stranded = Einige Dateien konnten nicht zurückgesetzt werden: { $list }. Die Liste steht in { $journal }.
+rename-journal-failed = Die Liste der Umbenennungen konnte nicht gespeichert werden ({ $error }): nichts wurde umbenannt.
+rename-recover-unreadable = Die Liste der Umbenennungen { $path } ist nicht lesbar: bitte ansehen, bevor sie gelöscht wird.
+rename-recover-kept = Einige unterbrochene Umbenennungen konnten nicht ohne Raten abgeschlossen werden: { $list }. Die Liste ist in { $path }.
+rename-recover-missing = { $name } ist nicht mehr dort, wo es zurückgelassen wurde
+rename-recover-taken = { $name } ist von einer anderen Datei belegt
+rename-recover-twice = { $name } hat mehrere Namen
+rename-undo-unknown = Diese Umbenennung ist der Bibliothek nicht bekannt (sie kann nicht mehr rückgängig gemacht werden).
+rename-undo-twice = Diese Umbenennung wurde bereits rückgängig gemacht.
+rename-undo-undo = Ein Rückgängig kann nicht rückgängig gemacht werden: bitte die Dateien erneut umbenennen.
+rename-undo-changed = { $name } hat sich seit der Umbenennung geändert: es bleibt, wie es ist.
+rename-undo-gone = { $name } ist nicht mehr in der Bibliothek.
+rename-unsafe-disk = dieses Laufwerk kann eine Datei nicht umbenennen, ohne eine andere zu ersetzen ({ $error })
+rename-twice = { $name } steht zweimal in der Liste.
+rename-not-saved = Die Dateien wurden umbenannt, aber die Bibliothek konnte nicht gespeichert werden ({ $error }): AlbumCraft schließt es beim nächsten Start ab.
+batch-rename-undo-sidecars = { $n ->
+    [one] Eine XMP-Datei wurde seit der Umbenennung neu geschrieben ({ $names }). Rückgängig benennt sie im jetzigen Zustand zurück.
+   *[other] { $n } XMP-Dateien wurden seit der Umbenennung neu geschrieben ({ $names }). Rückgängig benennt sie im jetzigen Zustand zurück.
+}
+
 ## Stacks
 info-stack = Stapel
 stack-open = Stapel öffnen
