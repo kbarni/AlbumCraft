@@ -2429,7 +2429,13 @@ impl App {
 
     /// Ask whether to move the library's rejected pictures to the trash.
     pub fn ask_trash_rejects(&mut self) {
-        let rejects: Vec<&Photo> = self.photos.iter().enumerate().filter(|(id, p)| !p.is_sample() && self.flag(*id) == Flag::Reject).map(|(_, p)| p).collect();
+        // a rejected stack (its cover rejected, as a closed tile is) goes whole
+        let ids: Vec<usize> = (0..self.photos.len()).filter(|&id| !self.photos[id].is_sample() && self.flag(id) == Flag::Reject).collect();
+        let covers: Vec<usize> = ids.iter().copied().filter(|&id| self.stacks.members(id).is_some_and(|m| m[0] == id)).collect();
+        let mut ids = [ids, self.with_stacks(&covers)].concat();
+        ids.sort_unstable();
+        ids.dedup();
+        let rejects: Vec<&Photo> = ids.iter().filter_map(|&id| self.photos.get(id)).collect();
         if rejects.is_empty() {
             self.toast(if self.using_samples { crate::i18n::tr!("trash-samples") } else { crate::i18n::tr!("trash-no-rejects") });
             return;

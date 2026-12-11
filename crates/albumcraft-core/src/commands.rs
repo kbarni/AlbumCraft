@@ -496,7 +496,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "trash_rejected",
-            description: "Move the files of rejected pictures (flag \"reject\") to the system's trash: they are removed from their folders, and the user can get them back from the trash until it is emptied. Only rejected pictures are moved. Ask the user first, then call with confirm: true. Without `keys`, every rejected picture of the library.",
+            description: "Move the files of rejected pictures (flag \"reject\") to the system's trash: they are removed from their folders, and the user can get them back from the trash until it is emptied. Only rejected pictures are moved, with the rest of the stack of a rejected one shown on top of its stack (its raw file, its Live Photo video; see `stack` in search_photos). Ask the user first, then call with confirm: true. Without `keys`, every rejected picture of the library.",
             schema: || json!({ "type": "object", "properties": {
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "Rejected pictures to move (default: all rejected pictures)" },
                 "confirm": { "type": "boolean", "description": "Must be true: the user agreed to move these files to the trash" }
@@ -1025,19 +1025,21 @@ fn summary(host: &dyn Host, id: usize) -> Value {
 /// The pictures of this picture's stack (`stacks.rs`), the one shown on top first; null when
 /// it is in none. Only its folder is looked at: a stack is in one folder.
 fn stack_of(host: &dyn Host, id: usize) -> Value {
+    let photos = host.photos();
+    stack_ids(host, id).map(|s| json!(s.iter().filter_map(|&i| photos.get(i)).map(|p| p.key.as_str()).collect::<Vec<_>>())).unwrap_or(Value::Null)
+}
+
+/// The ids of this picture's stack, the cover first (`stack_of`).
+fn stack_ids(host: &dyn Host, id: usize) -> Option<Vec<usize>> {
     let store = host.store();
     if store.no_auto_stacks {
-        return Value::Null;
+        return None;
     }
     let photos = host.photos();
-    let Some(folder) = photos.get(id).and_then(|p| host.folders().get(p.folder)) else { return Value::Null };
+    let folder = photos.get(id).and_then(|p| host.folders().get(p.folder))?;
     let choices = crate::stacks::Choices { unstacked: &store.unstacked, covers: &store.stack_covers };
     let pictures = folder.photos.iter().filter_map(|&i| Some((i, photos.get(i)?.key.as_str())));
-    crate::stacks::by_name(pictures, choices)
-        .into_iter()
-        .find(|s| s.contains(&id))
-        .map(|s| json!(s.iter().filter_map(|&i| photos.get(i)).map(|p| p.key.as_str()).collect::<Vec<_>>()))
-        .unwrap_or(Value::Null)
+    crate::stacks::by_name(pictures, choices).into_iter().find(|s| s.contains(&id))
 }
 
 fn iso(ts: i64) -> String {
@@ -2091,6 +2093,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             if chosen.is_empty() {
                 return Err("no picture is rejected".into());
             }
+            // a rejected stack's cover takes its stack
+            let mut chosen: Vec<usize> = chosen.iter().flat_map(|&id| stack_ids(host, id).filter(|s| s[0] == id).unwrap_or_else(|| vec![id])).collect();
+            chosen.sort_unstable();
+            chosen.dedup();
             let files: Vec<String> = chosen.iter().map(|&id| host.photos()[id].key.clone()).collect();
             let done = library::trash_files(&files, &|_, _| true);
             host.rescan();
