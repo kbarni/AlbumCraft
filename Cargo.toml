@@ -27,20 +27,20 @@ fontdb = "0.23"
 # cms, heif, image-codecs, ipp) and the window's (dialogs, quit, update, print, below), which stay
 # behind: their newer versions need the suite's egui fork and UI crates, and craft-update asks
 # getartcraft.com before GitHub. Move a group's pins together.
-craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747" }
 # picture metadata (EXIF, IPTC, XMP) and the TIFF structure EXIF is stored in, shared with the
 # other Craft apps (crates/albumcraft-core: filemeta, exifinfo, xmp, geo, export). Data crates.
-craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
-craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747" }
+craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747" }
 quick-xml = "0.42"
 # Colour management: pictures turned into sRGB from their ICC profile or HEIF / AVIF colour
 # description, exported JPEGs tagged sRGB (crates/albumcraft-core: cms). Data crates.
-craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747" }
 # HEIF / HEIC photos (iPhone, Mac): craft-heif (heic-rs, pure Rust); its box reader also gives the
 # EXIF and XMP of HEIF and AVIF files. AVIF pictures: craft-image-codecs' AV1 decoder (craft-video,
 # pure Rust). Data crates (crates/albumcraft-core: heif).
-craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d", default-features = false, features = ["metadata"] }
-craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d", default-features = false }
+craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747", default-features = false, features = ["metadata"] }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 epaint_default_fonts = "0.37.0"
@@ -113,7 +113,7 @@ craft-update = { git = "https://github.com/storytold/craft-libs", rev = "30a568b
 # craft-update. Linux / macOS: IPP straight to the CUPS socket (craft-ipp, a data crate), which also works in the
 # Flatpak, where the CUPS programs are missing; craft-print's `lp` path when no socket answers.
 # Windows: craft-print (the PDF drawn by Windows.Data.Pdf into the XPS print API, the driver's dialog).
-craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "2680a3b3fe464c7afa3d260b33a828fa94e12f6d" }
+craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f0c8f2919fde34aaa5f077334a81747" }
 craft-print = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144" }
 
 [dev-dependencies]
