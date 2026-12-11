@@ -318,9 +318,11 @@ mod with_ffmpeg {
         if !init() {
             return None;
         }
-        // a server's video: played from a copy downloaded here (FFmpeg reads files only)
-        if let Some(file) = crate::remote::ask(path, |s| s.local_file(path)) {
-            return ff::format::input(&file?).ok();
+        // a server's video: read from the server as FFmpeg needs its parts
+        if let Some(stream) = crate::remote::ask(path, |s| s.stream(path)) {
+            let io = ff::format::context::StreamIo::from_read_seek(stream?).ok()?;
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return ff::format::input_from_stream(io, Some(name), None).ok();
         }
         ff::format::input(path).ok()
     }

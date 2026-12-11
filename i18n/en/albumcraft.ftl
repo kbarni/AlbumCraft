@@ -612,8 +612,8 @@ empty-add-hint = Show the pictures of a folder where they are, without copying t
 folder-play-hint = Play this folder as a slideshow
 folder-edit-hint = Edit caption and description
 folder-map-hint = Show this folder on the map
-tile-pick-hint = Pick (P)
-tile-reject-hint = Reject (X)
+tile-pick-hint = Pick (P): mark this picture as one of the best. Picks, in the sidebar, shows them all.
+tile-reject-hint = Reject (X): mark this picture as one you don't want. Nothing is deleted: it is dimmed, the filter can hide it, and the menu can move rejected pictures to the trash when you choose. X again takes it back.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -707,8 +707,17 @@ output-movie = Movie
 output-movie-tip = Make a movie
 
 bar-clear-hint = Clear the selection (Esc)
-bar-pick-hint = Pick / unpick (P)
-bar-reject-hint = Reject / unreject (X)
+bar-pick-hint = Pick / unpick (P): mark the pictures as the best ones. Picks, in the sidebar, shows them all.
+bar-reject-hint = Reject / unreject (X): mark the pictures as ones you don't want. Nothing is deleted: they are dimmed, the filter can hide them, and the menu can move rejected pictures to the trash when you choose. U clears the pick or reject mark.
+stars-hint = Rating from 1 to 5 stars (keys 1–5; 0 removes it). A click on the current rating removes it.
+tile-select-hint = Select this picture (Ctrl+click on pictures adds to the selection, Shift+click selects a range, Ctrl+A selects all)
+nav-picks-hint = The pictures you picked with the flag (P)
+bar-hide-rejects-hint = Leave out the pictures marked as rejected (X). They are not deleted.
+bar-to-album-hint = Add these pictures to an album, or to a new one. You can also drag them onto an album in the sidebar.
+bar-tag-pictures-hint = Tags and people: add them to these pictures or remove them
+app-menu-hint = Menu: library folders, tags, rejected pictures, settings (Ctrl+,) and more
+edit-back-hint = Back to the library (Esc)
+edit-redo-hint = Bring back the change you took back (Ctrl+Shift+Z or Ctrl+Y)
 bar-rotate-left = Rotate left (Ctrl+[)
 bar-rotate-right = Rotate right (Ctrl+])
 bar-location = Set location: where these pictures were taken, on a map
@@ -947,8 +956,8 @@ edit-original = Original
 edit-original-hint = Hold to see the picture without your edits (or hold O)
 edit-slideshow = Slideshow
 edit-fullscreen-hint = Full screen (F11): from this picture on, one after the other, with music
-edit-next = Next picture
-edit-previous = Previous picture
+edit-next = Next picture (→)
+edit-previous = Previous picture (←)
 edit-position = { $n } of { $total }
 edit-tab-edit = Edit
 edit-tab-presets = Presets
@@ -2354,7 +2363,7 @@ rename-problem-spaces = A name can't start or end with a space.
 rename-problem-no-stem = The name would be empty.
 rename-failed = Could not rename { $path }: { $error }
 rename-changed = { $name } changed since the preview: look again.
-rename-stranded = Some files could not be put back and have a temporary name: { $list }. The list is in { $journal }.
+rename-stranded = Some files could not be put back: { $list }. The list is in { $journal }.
 
 ## Batch rename: camera numbering
 batch-rename-mode-replace = Find and replace
@@ -2439,3 +2448,25 @@ batch-rename-undo-sidecars = { $n ->
     [one] An XMP sidecar was written since the rename ({ $names }). Undo puts it back as it is now.
    *[other] { $n } XMP sidecars were written since the rename ({ $names }). Undo puts them back as they are now.
 }
+
+## Stacks
+info-stack = Stack
+stack-open = Open stack
+stack-close = Close stack
+stack-make-cover = Show on top of the stack
+stack-unstack = Unstack
+stack-unstack-hint = Show these pictures as separate pictures again
+stack-unstacked = { $n ->
+    [one] Stack taken apart
+   *[other] { $n } stacks taken apart
+}
+stack-cover-set = { $name } is now on top of its stack
+rename-stack-too = { $n ->
+    [one] The other picture of its stack gets the same name.
+   *[other] The { $n } other pictures of its stack get the same name.
+}
+menu-open-stacks = Open all stacks
+menu-close-stacks = Close all stacks
+settings-stacks = Stacks
+settings-stacks-by-name = Stack pictures that differ only in their extension
+settings-stacks-by-name-hint = A raw file and its JPEG (DSC_0001.NEF and DSC_0001.JPG), or a photo and its Live Photo video, are shown as one picture with a count. The JPEG is shown on top.

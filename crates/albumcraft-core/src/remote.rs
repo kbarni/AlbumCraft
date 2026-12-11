@@ -20,6 +20,10 @@ pub fn is_remote(key: &str) -> bool {
     key.starts_with(PREFIX)
 }
 
+/// A file that can be read anywhere in it, from any thread.
+pub trait ReadSeek: std::io::Read + std::io::Seek + Send {}
+impl<T: std::io::Read + std::io::Seek + Send> ReadSeek for T {}
+
 /// What a server can say about one of its pictures. Every answer may be None (unknown
 /// picture, no network): callers treat it as an unreadable file.
 pub trait Source: Send + Sync {
@@ -34,8 +38,8 @@ pub trait Source: Send + Sync {
     fn details(&self, key: &str) -> Option<crate::catalogue::Details>;
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo>;
     fn gps(&self, key: &str) -> Option<crate::geo::LatLon>;
-    /// The file itself, downloaded to this computer (blocking): how videos are played.
-    fn local_file(&self, key: &str) -> Option<std::path::PathBuf>;
+    /// The file itself, read as it is needed (blocking reads): how videos are played.
+    fn stream(&self, key: &str) -> Option<Box<dyn ReadSeek>>;
     /// Move pictures to the server's trash (blocking); how many went.
     fn trash(&self, keys: &[String]) -> Result<usize, String>;
 }

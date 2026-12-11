@@ -19,6 +19,10 @@ impl App {
             }
             None => self.set_library(library::sample_folders(), true),
         }
+        // ALBUMCRAFT_SHOT_STACKS=open: every stack shown open
+        if std::env::var("ALBUMCRAFT_SHOT_STACKS").is_ok_and(|v| v == "open") {
+            self.set_all_stacks_open(true);
+        }
         // ALBUMCRAFT_SHOT_PICTURE=<part of a file name>: the picture the editor scenes open
         let wanted = std::env::var("ALBUMCRAFT_SHOT_PICTURE").ok().and_then(|n| self.photos.iter().position(|p| p.key.contains(&n)));
         let pick = |default: usize| wanted.unwrap_or(default);

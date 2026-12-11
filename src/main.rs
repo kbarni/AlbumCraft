@@ -42,6 +42,7 @@ mod settings_view;
 mod shell;
 mod slides;
 mod slideshow_view;
+mod stacks_view;
 mod tags_view;
 mod theme;
 mod timeline;
@@ -54,7 +55,7 @@ mod xmp_view;
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, camera_numbers, catalogue, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
+pub use albumcraft_core::{ai, analysis, auto, camera_numbers, catalogue, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 

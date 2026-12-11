@@ -329,6 +329,16 @@ pub struct Store {
     /// The date scrubber beside the grid is hidden (its button at the top right of the grid).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scrubber_hidden: bool,
+    /// Pictures whose names differ only in the extension (a raw file and its JPEG) are not
+    /// shown as one stack (`stacks.rs`; Settings › Folders).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_stacks: bool,
+    /// Stacks the user took apart: a stack with any of these pictures is not made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unstacked: Vec<String>,
+    /// Pictures the user made the cover of their stack.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stack_covers: Vec<String>,
     /// The editor's Edit tab opens on its sliders (Advanced) rather than the one-click fixes.
     pub edit_advanced: bool,
     /// The editor's histogram shows the red, green and blue curves rather than luminance.
@@ -619,6 +629,9 @@ impl Default for Store {
             hot_folder_on: false,
             hot_folder_show: false,
             scrubber_hidden: false,
+            no_auto_stacks: false,
+            unstacked: vec![],
+            stack_covers: vec![],
             edit_advanced: false,
             hist_rgb: false,
             steps_h: 0.0,
@@ -1262,6 +1275,8 @@ impl Store {
         relist(&mut self.excluded, &new_path);
         relist(&mut self.faces_excluded, &new_path);
         relist(&mut self.imported_ini, &new_path);
+        relist(&mut self.unstacked, &new_path);
+        relist(&mut self.stack_covers, &new_path);
         crate::video::sync_posters(&self.meta);
     }
 
@@ -1292,7 +1307,19 @@ impl Store {
             relist(&mut a.keys, &map);
         }
         relist(&mut self.faces_excluded, &map);
+        relist(&mut self.unstacked, &map);
+        relist(&mut self.stack_covers, &map);
         crate::video::sync_posters(&self.meta);
+    }
+
+    /// The window's pictures (`photos`, by index) as stacks (`stacks.rs`): those whose names
+    /// differ only in the extension, as the user left them. None when that is turned off.
+    pub fn stacks_of(&self, photos: &[Photo]) -> crate::stacks::Stacks {
+        if self.no_auto_stacks {
+            return Default::default();
+        }
+        let choices = crate::stacks::Choices { unstacked: &self.unstacked, covers: &self.stack_covers };
+        crate::stacks::Stacks::new(crate::stacks::by_name(photos.iter().enumerate().map(|(id, p)| (id, p.key.as_str())), choices))
     }
 
     /// The entry of `faces_excluded` that keeps this picture or folder out of face detection:
