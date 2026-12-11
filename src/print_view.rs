@@ -10,6 +10,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKin
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// A printer's driver profiles as read: the queue, and `print::driver_profiles`' answer.
+pub type DriverColours = (String, Result<Vec<(String, String)>, String>);
+
 pub struct PrintState {
     pub ids: Vec<usize>,
     pub from: View,
@@ -24,6 +27,10 @@ pub struct PrintState {
     pub show_options: bool,
     /// pages sent so far / total, while a print job runs
     pub job: Option<(Arc<AtomicUsize>, usize)>,
+    /// The chosen printer's driver profiles (`print::driver_profiles`), once read: for which
+    /// queue, and the answer. Read on a thread (`colours_rx`).
+    pub colours: Option<DriverColours>,
+    colours_rx: Option<std::sync::mpsc::Receiver<DriverColours>>,
 }
 
 /// Draw a texture into `rect` showing the part `vis` (fractions of the picture as it appears on the
@@ -66,8 +73,11 @@ impl App {
             page: 0,
             show_options: false,
             job: None,
+            colours: None,
+            colours_rx: None,
         });
         self.view = View::Print;
+        self.read_driver_profiles();
     }
 
     fn close_print(&mut self) {
@@ -100,6 +110,55 @@ impl App {
             ps.choice = choice;
             ps.paper_sizes = sizes;
             ps.page = 0;
+        }
+        self.read_driver_profiles();
+    }
+
+    /// Read the chosen printer's driver profiles on a thread, unless they are known already.
+    fn read_driver_profiles(&mut self) {
+        let Some(ps) = self.print.as_mut() else { return };
+        let queue = ps.choice.name.clone();
+        if !print::shows_driver_profiles() || queue.is_empty() || ps.colours.as_ref().is_some_and(|(q, _)| *q == queue) {
+            return;
+        }
+        ps.colours = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        ps.colours_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let answer = print::driver_profiles(&queue);
+            let _ = tx.send((queue, answer));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The print screen's line about colours: which driver profile CUPS fits the pictures to.
+    fn printer_colours_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(ps) = self.print.as_mut() else { return };
+        if let Some(rx) = &ps.colours_rx
+            && let Ok(answer) = rx.try_recv()
+        {
+            ps.colours_rx = None;
+            // a printer chosen meanwhile asked again
+            if answer.0 == ps.choice.name {
+                ps.colours = Some(answer);
+            }
+        }
+        let Some((_, answer)) = &ps.colours else { return };
+        let (text, hint) = match answer {
+            Ok(list) if list.is_empty() => (tr!("print-colours-none"), None),
+            Ok(list) => {
+                let name = list[0].0.clone();
+                let all: Vec<String> = list.iter().map(|(t, q)| if q.is_empty() { t.clone() } else { format!("{t} ({q})") }).collect();
+                let n = list.len();
+                let hint = format!("{}\n\n{}", tr!("print-colours-hint", n = n), all.join("\n"));
+                (tr!("print-colours-driver", name = name), Some(hint))
+            }
+            Err(why) => (tr!("print-colours-unknown", why = why), None),
+        };
+        let r = ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t().text)).wrap());
+        if let Some(h) = hint {
+            r.on_hover_text(h);
         }
     }
 
@@ -264,6 +323,7 @@ impl App {
                     }
                     let (paper, known) = self.print.as_ref().map(|p| (p.paper, p.paper_known)).unwrap_or((Paper::a4(), false));
                     ui.label(RichText::new(if known { crate::labels::paper(&paper) } else { tr!("print-no-answer") }).size(12.0).color(t().text));
+                    self.printer_colours_ui(ui);
                     ui.add_space(10.0);
 
                     // copies

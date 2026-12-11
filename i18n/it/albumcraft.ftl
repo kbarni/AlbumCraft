@@ -2328,3 +2328,12 @@ settings-monitor-from = Da { $from }
 settings-monitor-again = Rileggi
 settings-monitor-again-hint = Dopo aver cambiato il profilo dello schermo nelle impostazioni di sistema
 settings-monitor-note = Su uno schermo a gamut esteso, senza il suo profilo le immagini appaiono troppo sature. Il profilo dello schermo principale vale per tutti gli schermi.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Colori: adattati da CUPS al profilo del driver «{ $name }» (percettivo).
+print-colours-none = Colori: inviati in sRGB (il driver di questa stampante non ha un profilo colore).
+print-colours-unknown = Colori: impossibile leggere il profilo del driver ({ $why }).
+print-colours-hint = { $n ->
+    [one] Il driver ha un profilo colore.
+   *[other] Il driver ha { $n } profili colore; CUPS usa quello per il tipo di carta e la qualità impostati per questa stampante nelle impostazioni di sistema.
+}

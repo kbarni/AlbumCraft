@@ -114,35 +114,8 @@ mod unix {
         (reply.format == 8 && reply.value.len() > 128).then_some(reply.value)
     }
 
-    /// The default profile of colord's first display that has one.
     fn colord() -> Result<Option<Found>, String> {
-        use zbus::blocking::{Connection, Proxy};
-        use zbus::zvariant::OwnedObjectPath;
-        const NAME: &str = "org.freedesktop.ColorManager";
-        let fail = |e: zbus::Error| format!("colord: {e}");
-        let conn = Connection::system().map_err(fail)?;
-        let manager = Proxy::new(&conn, NAME, "/org/freedesktop/ColorManager", NAME).map_err(fail)?;
-        let devices: Vec<OwnedObjectPath> = match manager.call("GetDevicesByKind", &("display",)) {
-            Ok(d) => d,
-            // colord not installed: no profile, not a problem
-            Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => return Ok(None),
-            Err(e) => return Err(fail(e)),
-        };
-        let mut unreadable = None;
-        for d in devices {
-            let device = Proxy::new(&conn, NAME, d.as_ref(), "org.freedesktop.ColorManager.Device").map_err(fail)?;
-            let Ok(profiles) = device.get_property::<Vec<OwnedObjectPath>>("Profiles") else { continue };
-            let Some(first) = profiles.first() else { continue };
-            let profile = Proxy::new(&conn, NAME, first.as_ref(), "org.freedesktop.ColorManager.Profile").map_err(fail)?;
-            let Ok(file) = profile.get_property::<String>("Filename") else { continue };
-            // inside a Flatpak the host's system folders are under /run/host when shared
-            let host = format!("/run/host{file}");
-            match std::fs::read(&file).or_else(|e| std::fs::read(&host).map_err(|_| e)) {
-                Ok(icc) => return Ok(Some(Found { icc, from: file })),
-                Err(e) => unreadable = Some(format!("{file}: {e}")),
-            }
-        }
-        unreadable.map_or(Ok(None), Err)
+        Ok(crate::colord::display_profile()?.map(|(icc, from)| Found { icc, from }))
     }
 }
 

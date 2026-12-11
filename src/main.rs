@@ -24,6 +24,8 @@ mod geotag_view;
 mod icons;
 mod import_view;
 mod collage_view;
+#[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+mod colord;
 mod color_icons;
 mod info_panel;
 mod labels;
