@@ -2274,3 +2274,25 @@ settings-faces-excluded = Excluidos de la detección de caras
 settings-faces-excluded-none = No hay nada excluido. Haz clic derecho en fotos o en una carpeta para excluirlas (cuadros, capturas de pantalla de juegos).
 settings-faces-excluded-remove-hint = Volver a buscar caras aquí
 movie-encode-failed = No se pudo hacer la película: { $error }
+
+## Stacks
+info-stack = Pila
+stack-open = Abrir pila
+stack-close = Cerrar pila
+stack-make-cover = Poner encima de la pila
+stack-unstack = Deshacer la pila
+stack-unstack-hint = Volver a mostrar estas fotos por separado
+stack-unstacked = { $n ->
+    [one] Pila deshecha
+   *[other] { $n } pilas deshechas
+}
+stack-cover-set = { $name } está ahora encima de su pila
+rename-stack-too = { $n ->
+    [one] La otra foto de su pila recibe el mismo nombre.
+   *[other] Las { $n } otras fotos de su pila reciben el mismo nombre.
+}
+menu-open-stacks = Abrir todas las pilas
+menu-close-stacks = Cerrar todas las pilas
+settings-stacks = Pilas
+settings-stacks-by-name = Apilar las fotos que solo difieren en la extensión
+settings-stacks-by-name-hint = Un archivo RAW y su JPEG (DSC_0001.NEF y DSC_0001.JPG), o una foto y su vídeo Live Photo, se muestran como una sola foto con un número. El JPEG se muestra encima.

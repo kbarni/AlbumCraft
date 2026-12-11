@@ -333,7 +333,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "search_photos",
-            description: "Find pictures. All filters are optional and combine. Words in `query` must all appear in the file or folder name, caption, tags, people or place (the name set for it, or the nearest city, its region and country).",
+            description: "Find pictures. All filters are optional and combine. Words in `query` must all appear in the file or folder name, caption, tags, people or place (the name set for it, or the nearest city, its region and country). Each picture lists its `stack` (pictures whose names differ only in the extension, such as a raw file and its JPEG, the one shown on top first), or null.",
             schema: || {
                 json!({ "type": "object", "properties": {
                     "query": { "type": "string" },
@@ -1018,7 +1018,26 @@ fn summary(host: &dyn Host, id: usize) -> Value {
         })).collect::<Vec<_>>()),
         "edits": m.map(|m| m.edits.len()).unwrap_or(0),
         "date_taken_set": m.and_then(|m| m.taken).map(|d| d.to_iso()),
+        "stack": stack_of(host, id),
     })
+}
+
+/// The pictures of this picture's stack (`stacks.rs`), the one shown on top first; null when
+/// it is in none. Only its folder is looked at: a stack is in one folder.
+fn stack_of(host: &dyn Host, id: usize) -> Value {
+    let store = host.store();
+    if store.no_auto_stacks {
+        return Value::Null;
+    }
+    let photos = host.photos();
+    let Some(folder) = photos.get(id).and_then(|p| host.folders().get(p.folder)) else { return Value::Null };
+    let choices = crate::stacks::Choices { unstacked: &store.unstacked, covers: &store.stack_covers };
+    let pictures = folder.photos.iter().filter_map(|&i| Some((i, photos.get(i)?.key.as_str())));
+    crate::stacks::by_name(pictures, choices)
+        .into_iter()
+        .find(|s| s.contains(&id))
+        .map(|s| json!(s.iter().filter_map(|&i| photos.get(i)).map(|p| p.key.as_str()).collect::<Vec<_>>()))
+        .unwrap_or(Value::Null)
 }
 
 fn iso(ts: i64) -> String {
@@ -2692,6 +2711,22 @@ mod tests {
         use crate::geotag::Zone::{Fixed, Pictures};
         assert_eq!(["pictures", "UTC", "+02:00", "UTC-03:30", "+0530", "+2", "−05:00"].map(parse_zone), [Some(Pictures), Some(Fixed(0)), Some(Fixed(120)), Some(Fixed(-210)), Some(Fixed(330)), Some(Fixed(120)), Some(Fixed(-300))]);
         assert_eq!(["+15:00", "02:00", "+1:75"].map(parse_zone), [None, None, None]);
+    }
+
+    #[test]
+    fn pictures_differing_only_in_extension_are_one_stack() {
+        let (dir, mut h, keys) = fixture("stacks");
+        let png = keys[0].replace("beach.jpg", "BEACH.png");
+        std::fs::copy(&keys[2], &png).unwrap();
+        h.rescan();
+        let stack = |h: &mut Headless, key: &str| call(h, "get_photo", json!({ "key": key })).unwrap()["stack"].clone();
+        // the JPEG on top, compared ignoring case
+        assert_eq!(stack(&mut h, &png), json!([keys[0], png]));
+        assert_eq!(stack(&mut h, &keys[1]), Value::Null);
+        // turned off in Settings
+        h.store.no_auto_stacks = true;
+        assert_eq!(stack(&mut h, &keys[0]), Value::Null);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

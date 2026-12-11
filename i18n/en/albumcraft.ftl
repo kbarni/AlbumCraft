@@ -2282,3 +2282,25 @@ settings-faces-excluded = Left out of face detection
 settings-faces-excluded-none = Nothing is left out. Right-click pictures or a folder to leave them out (paintings, screenshots of games).
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
+
+## Stacks
+info-stack = Stack
+stack-open = Open stack
+stack-close = Close stack
+stack-make-cover = Show on top of the stack
+stack-unstack = Unstack
+stack-unstack-hint = Show these pictures as separate pictures again
+stack-unstacked = { $n ->
+    [one] Stack taken apart
+   *[other] { $n } stacks taken apart
+}
+stack-cover-set = { $name } is now on top of its stack
+rename-stack-too = { $n ->
+    [one] The other picture of its stack gets the same name.
+   *[other] The { $n } other pictures of its stack get the same name.
+}
+menu-open-stacks = Open all stacks
+menu-close-stacks = Close all stacks
+settings-stacks = Stacks
+settings-stacks-by-name = Stack pictures that differ only in their extension
+settings-stacks-by-name-hint = A raw file and its JPEG (DSC_0001.NEF and DSC_0001.JPG), or a photo and its Live Photo video, are shown as one picture with a count. The JPEG is shown on top.

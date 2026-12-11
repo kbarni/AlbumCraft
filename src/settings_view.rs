@@ -279,6 +279,13 @@ impl App {
             self.dirty = true;
         }
         ui.add_space(14.0);
+        group(ui, &tr!("settings-stacks"));
+        let mut on = !self.store.no_auto_stacks;
+        if ui.checkbox(&mut on, tr!("settings-stacks-by-name")).on_hover_text(tr!("settings-stacks-by-name-hint")).changed() {
+            self.store.no_auto_stacks = !on;
+            self.stacks_changed();
+        }
+        ui.add_space(14.0);
         group(ui, &tr!("settings-timeline-order"));
         let before = self.store.timeline_oldest_first;
         ui.radio_value(&mut self.store.timeline_oldest_first, false, tr!("timeline-newest-first"));

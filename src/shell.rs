@@ -1315,9 +1315,15 @@ impl App {
                                     resp.dnd_set_drag_payload(DraggedPictures(ids));
                                 }
                                 let hovered = resp.contains_pointer();
-                                self.paint_tile(ui, rect, id, hovered);
+                                let badge = self.paint_tile(ui, rect, id, hovered);
                                 let action = self.tile_buttons(ui, rect, id, hovered);
-                                if action == TileAction::Check {
+                                let stack_clicked = badge.is_some_and(|b| {
+                                    let tip = if self.stack_is_open(id) { tr!("stack-close") } else { tr!("stack-open") };
+                                    ui.interact(b, egui::Id::new(("stack", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+                                });
+                                if stack_clicked {
+                                    self.toggle_stacks(&[id]);
+                                } else if action == TileAction::Check {
                                     let mut m = ui.input(|i| i.modifiers);
                                     m.command = true;
                                     m.shift = false;
@@ -1522,7 +1528,8 @@ impl App {
         inner.response
     }
 
-    fn paint_tile(&self, ui: &egui::Ui, rect: Rect, id: usize, hovered: bool) {
+    /// Draws a tile; returns its stack badge (to click), when it is a stack's.
+    fn paint_tile(&self, ui: &egui::Ui, rect: Rect, id: usize, hovered: bool) -> Option<Rect> {
         let p = ui.painter();
         let selected = self.selection.contains(&id);
         let radius = 6u8;
@@ -1580,16 +1587,28 @@ impl App {
         if rating > 0 && img.width() > 70.0 && !stars_shown {
             paint_rating(p, Pos2::new(x - 6.0, y), rating, 5.0, Color32::from_black_alpha(140));
         }
-        // a video: its length in a pill at the bottom right (the edited mark beside it)
+        // a stack: how many pictures, in a pill at the bottom right (the others beside it)
         let mut right = img.right();
+        let mut badge = None;
+        if let Some(n) = self.stack_size(id)
+            && img.width() >= 48.0
+        {
+            let corner = Pos2::new(img.right() - 6.0, img.bottom() - 6.0);
+            let over = ui.ctx().pointer_hover_pos().is_some_and(|at| Rect::from_min_max(corner - egui::vec2(48.0, 18.0), corner).contains(at));
+            let r = crate::stacks_view::paint_stack_badge(p, corner, n, self.stack_is_open(id), over);
+            right = r.left() - 4.0 + 6.0;
+            badge = Some(r);
+        }
+        // a video: its length in a pill at the bottom right (the edited mark beside it)
         if self.photos.get(id).is_some_and(|p| crate::video::is_video(&p.key)) && img.width() >= 48.0 {
-            right = paint_video_badge(p, Pos2::new(img.right() - 6.0, img.bottom() - 6.0), self.durations.get(&id).copied()) - 4.0;
+            right = paint_video_badge(p, Pos2::new(right - 6.0, img.bottom() - 6.0), self.durations.get(&id).copied()) - 4.0;
         }
         if m.is_some_and(|m| !m.edits.is_empty()) {
             let c = Pos2::new(right - 12.0, img.bottom() - 12.0);
             p.circle_filled(c, 5.0, Color32::from_rgb(80, 190, 110));
             p.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::WHITE));
         }
+        badge
     }
 
     /// The check circle (top left), the reject and pick buttons (top right) and, on hover, five

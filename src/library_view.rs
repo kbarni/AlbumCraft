@@ -298,6 +298,12 @@ impl App {
             let t = self.tray();
             self.rotate(&t, if ctrl_r { 1 } else { -1 });
         }
+        // S: open or close the selected stacks (typed, so it works on every keyboard layout)
+        let s_typed = ctx.input(|i| !i.modifiers.command && i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("s"))));
+        if s_typed && !self.selection.is_empty() {
+            let t = self.tray();
+            self.toggle_stacks(&t);
+        }
         if !self.selection.is_empty() {
             let t = self.tray();
             self.flag_rating_keys(ctx, &t);
@@ -351,6 +357,17 @@ impl App {
             }
             if ui.button(tr!("menu-immich-sign-out")).clicked() {
                 self.sign_out_immich();
+                ui.close();
+            }
+        }
+        if !self.stacks.list.is_empty() {
+            ui.separator();
+            if ui.button(tr!("menu-open-stacks")).clicked() {
+                self.set_all_stacks_open(true);
+                ui.close();
+            }
+            if ui.button(tr!("menu-close-stacks")).clicked() {
+                self.set_all_stacks_open(false);
                 ui.close();
             }
         }
@@ -768,6 +785,7 @@ impl App {
                 self.more_like_this(id);
                 ui.close();
             }
+            self.stack_menu(ui, id, &tray);
             ui.separator();
             self.flag_rating_menu(ui, &tray);
             ui.separator();
@@ -785,7 +803,7 @@ impl App {
             if let Source::Album(ai) = self.source
                 && self.album_view_only(ai).is_none()
                 && ui.button(tr!("ctx-remove-from-album")).clicked() {
-                    let keys: Vec<String> = tray.iter().map(|&t| self.photos[t].key.clone()).collect();
+                    let keys: Vec<String> = self.with_stacks(&tray).iter().map(|&t| self.photos[t].key.clone()).collect();
                     if let Some(a) = self.store.albums.get_mut(ai) {
                         a.keys.retain(|k| !keys.contains(k));
                     }
