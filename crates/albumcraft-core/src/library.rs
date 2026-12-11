@@ -296,6 +296,9 @@ pub struct Store {
     /// Exported and emailed copies carry the picture's notes (rating, caption, tags, people)
     /// in their XMP.
     pub export_notes: bool,
+    /// Exported copies keep the original's colour space and profile (Display P3, Adobe RGB…)
+    /// instead of sRGB (`export::Options.original_colours`). Emailed copies are always sRGB.
+    pub export_original_colours: bool,
     /// Written into exported and emailed copies (EXIF Artist and Copyright) when not empty.
     pub export_creator: String,
     pub export_copyright: String,
@@ -588,6 +591,7 @@ impl Store {
             copyright: self.export_copyright.trim().to_string(),
             signature: self.export_signature.shows().then(|| self.export_signature.clone()),
             notes: self.export_notes,
+            original_colours: self.export_original_colours,
         }
     }
 }
@@ -617,6 +621,7 @@ impl Default for Store {
             export_location: true,
             export_exif: true,
             export_notes: true,
+            export_original_colours: false,
             export_creator: String::new(),
             export_copyright: String::new(),
             export_signature: Default::default(),

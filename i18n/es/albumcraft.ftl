@@ -2134,6 +2134,9 @@ settings-export-notes = Incluir las notas (XMP)
 settings-export-notes-hint = La valoración, el pie, las etiquetas y las personas, en el XMP de la copia, para otros programas de fotos y sitios web. El lugar sigue el ajuste de arriba.
 export-notes = Notas (XMP)
 export-notes-hint = La valoración, el pie, las etiquetas y las personas, en el XMP de la copia.
+settings-export-original-colours = Conservar el espacio de color del original
+export-original-colours = Espacio de color original
+export-original-colours-hint = Las copias de imágenes Display P3 o Adobe RGB conservan sus colores y su perfil, para imprimir o editar en otro programa. Desactivado: cada copia es sRGB, que todas las pantallas y sitios web muestran bien. Las copias enviadas por correo son siempre sRGB.
 
 # folder_dates.rs: a folder's pictures were taken from one date to another
 folder-dates = { $first } – { $last }

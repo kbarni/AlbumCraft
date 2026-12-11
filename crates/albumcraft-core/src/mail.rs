@@ -122,7 +122,8 @@ fn attachment_stem(stem: &str) -> String {
 
 /// The small copies in `dir`, and how many pictures could not be read; None when stopped.
 fn copies(jobs: &[crate::commands::ExportJob], dir: &Path, with_location: bool, opts: &crate::export::Options, step: &dyn Fn(usize, usize) -> bool) -> Option<(Vec<PathBuf>, usize)> {
-    let opts = crate::export::Options { max_dim: MAX_DIM, quality: QUALITY, signature: None, ..opts.clone() };
+    // small sRGB copies: what every mail program and phone shows right
+    let opts = crate::export::Options { max_dim: MAX_DIM, quality: QUALITY, signature: None, original_colours: false, ..opts.clone() };
     let mut files = vec![];
     let mut failed = 0;
     for (i, job) in jobs.iter().enumerate() {

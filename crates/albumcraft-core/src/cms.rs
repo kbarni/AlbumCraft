@@ -47,9 +47,50 @@ pub fn exif_adobe_rgb(exif: &[u8]) -> bool {
     craft_metadata::compat_orientation::summarize(tiff).adobe_rgb_hint
 }
 
+std::thread_local! {
+    /// Set inside `keeping_colours`: the profile of what was read, instead of converting it.
+    static KEEPING: std::cell::RefCell<Option<Option<Vec<u8>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Read a picture with `read` (`imaging::load_source` and the like, on this thread) without
+/// turning it into sRGB, when its colours can travel with it: an RGB ICC profile other than sRGB,
+/// Adobe RGB marked in the EXIF, or a HEIF / AVIF colour description. The pixels then stay in
+/// that colour space and its profile is returned to be embedded in the copy; anything else (no
+/// profile, sRGB, gray, CMYK, HDR) is converted to sRGB as usual and None is returned.
+pub fn keeping_colours<T>(read: impl FnOnce() -> T) -> (T, Option<Vec<u8>>) {
+    let before = KEEPING.with(|k| k.replace(Some(None)));
+    let out = read();
+    let kept = KEEPING.with(|k| std::mem::replace(&mut *k.borrow_mut(), before)).flatten();
+    (out, kept)
+}
+
+/// The profile a source's colours can be kept in (see `keeping_colours`), None when it must be
+/// turned into sRGB.
+fn keepable(source: Source) -> Option<Vec<u8>> {
+    let (profile, bytes) = match source {
+        Source::Icc(b) => (Profile::parse(b).ok()?, Some(b.to_vec())),
+        Source::AdobeRgb => (Builtin::AdobeRgbCompat.profile().clone(), None),
+        Source::Cicp { linear: true, .. } => return None,
+        Source::Cicp { primaries, transfer, linear } => (craft_cms::builtin::cicp_rgb(primaries, transfer, linear)?, None),
+    };
+    if profile.color_space != ColorSpace::Rgb || profile.same_colors(Builtin::Srgb.profile()) {
+        return None;
+    }
+    // it must also work as a source (what a viewer of the copy will do with it)
+    Transform::with_options(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
+    Some(bytes.unwrap_or_else(|| profile.to_bytes().to_vec()))
+}
+
 /// The transform from a source to sRGB, None when there is nothing to do (sRGB already) or
-/// nothing that can be done. Built once per profile (a few milliseconds) and kept.
+/// nothing that can be done (or, inside `keeping_colours`, the colours are kept). Built once per
+/// profile (a few milliseconds) and kept.
 pub fn to_srgb(source: Source) -> Option<Arc<Transform>> {
+    if KEEPING.with(|k| k.borrow().is_some())
+        && let Some(p) = keepable(source)
+    {
+        KEEPING.with(|k| *k.borrow_mut() = Some(Some(p)));
+        return None;
+    }
     type Cache = HashMap<Vec<u8>, Option<Arc<Transform>>>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let key = match source {
@@ -375,6 +416,28 @@ pub(crate) mod tests {
         assert!(matches!(set_display(Some(b"nonsense")), DisplayStatus::Unusable(_)));
         assert!(!display_converts());
         set_display(None);
+    }
+
+    #[test]
+    fn colours_are_kept_only_when_they_can_travel() {
+        let p3 = p3();
+        let (t, kept) = keeping_colours(|| to_srgb(Source::Icc(&p3)));
+        assert!(t.is_none() && kept.as_deref() == Some(p3.as_slice()), "P3: kept as it is");
+        let (_, kept) = keeping_colours(|| to_srgb(Source::AdobeRgb));
+        assert!(Profile::parse(&kept.unwrap()).unwrap().same_colors(Builtin::AdobeRgbCompat.profile()));
+        let (_, kept) = keeping_colours(|| to_srgb(Source::Cicp { primaries: 12, transfer: 13, linear: false }));
+        assert!(kept.is_some(), "HEIF / AVIF Display P3");
+        // converted as usual: gray (an RGB picture can't carry it), sRGB, CMYK, HDR in linear light
+        let gray = Builtin::GrayGamma22.profile().to_bytes();
+        let (t, kept) = keeping_colours(|| to_srgb(Source::Icc(&gray)));
+        assert!(kept.is_none() && t.is_some(), "gray: turned into sRGB");
+        for s in [Source::Icc(&srgb_icc()), Source::Cicp { primaries: 9, transfer: 16, linear: true }] {
+            assert!(keeping_colours(|| to_srgb(s)).1.is_none());
+        }
+        let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+        assert!(keeping_colours(|| to_srgb(Source::Icc(&cmyk))).1.is_none());
+        // only inside: afterwards pictures are turned into sRGB again
+        assert!(to_srgb(Source::Icc(&p3)).is_some());
     }
 
     #[test]
