@@ -2284,6 +2284,163 @@ settings-faces-excluded-none = Niente è escluso. Fai clic destro su foto o su u
 settings-faces-excluded-remove-hint = Cerca di nuovo i volti qui
 movie-encode-failed = Non è stato possibile creare il filmato: { $error }
 
+## Batch rename
+ctx-batch-rename = Rinomina immagini…
+ctx-batch-rename-hint = Cerca e sostituisci testo nei nomi delle immagini scelte, con anteprima
+folder-batch-rename = Rinomina immagini…
+batch-rename-title = Rinomina immagini
+batch-rename-intro = { $n ->
+    [one] Cerca testo nel nome di un'immagine e sostituiscilo. I file con lo stesso nome (un raw e il suo JPEG) e i file XMP collegati vengono rinominati con essa.
+   *[other] Cerca testo nei nomi di { $count } immagini e sostituiscilo. I file con lo stesso nome (un raw e il suo JPEG) e i file XMP collegati vengono rinominati con esse.
+}
+batch-rename-no-files = Le immagini di esempio e quelle del server non si possono rinominare.
+batch-rename-preset = Preimpostazione:
+batch-rename-preset-none = Nessuna
+batch-rename-preset-empty = Nessuna preimpostazione salvata
+batch-rename-preset-name = Nome della preimpostazione
+batch-rename-preset-save = Salva preimpostazione
+batch-rename-preset-saved = Preimpostazione { $name } salvata
+batch-rename-preset-delete = Elimina preimpostazione
+batch-rename-find = Cerca:
+batch-rename-replace = Sostituisci con:
+batch-rename-match-case = Maiuscole/minuscole
+batch-rename-lower-ext = Estensioni in minuscolo (.JPG → .jpg)
+batch-rename-jpeg = Scrivi .jpeg come .jpg
+batch-rename-jpeg-hint = Cambia solo il nome: il file non viene convertito.
+batch-rename-will = { $n ->
+    [one] Un file da rinominare
+   *[other] { $count } file da rinominare
+}
+batch-rename-unchanged = { $n ->
+    [one] uno invariato
+   *[other] { $count } invariati
+}
+batch-rename-skipped = { $n ->
+    [one] uno non si può rinominare
+   *[other] { $count } non si possono rinominare
+}
+batch-rename-unchanged-row = invariato
+batch-rename-companion = stesso nome
+batch-rename-sidecar = file collegato
+batch-rename-case = solo maiuscole
+batch-rename-nothing = Scrivi il testo da cercare o scegli un'opzione per l'estensione.
+batch-rename-button = Rinomina
+batch-rename-confirm = { $n ->
+    [one] Rinominare un file?
+   *[other] Rinominare { $count } file?
+}
+batch-rename-confirm-safe = Nessun file viene sostituito, e puoi annullare.
+batch-rename-confirm-skipped = { $n ->
+    [one] Un file non si può rinominare e mantiene il suo nome.
+   *[other] { $count } file non si possono rinominare e mantengono il loro nome.
+}
+batch-rename-back = Indietro
+batch-rename-changed = I file sono cambiati dopo l'anteprima: controlla la nuova anteprima.
+batch-rename-done = { $n ->
+    [one] Un file rinominato
+   *[other] { $count } file rinominati
+}
+batch-rename-undone = { $n ->
+    [one] Un file ha di nuovo il vecchio nome
+   *[other] { $count } file hanno di nuovo il vecchio nome
+}
+rename-preset-no-name = Scrivi un nome per la preimpostazione.
+rename-problem-taken = Questo nome è già usato.
+rename-problem-duplicate = Un altro file riceverebbe lo stesso nome.
+rename-problem-missing = Il file non c'è più.
+rename-problem-not-local = Non è un file di questo computer.
+rename-problem-group = Resta con un file dello stesso nome che non si può rinominare.
+rename-problem-shared-sidecar = Resta: appartiene anche a un file che non viene rinominato.
+rename-problem-spaces = Un nome non può iniziare o finire con uno spazio.
+rename-problem-no-stem = Il nome sarebbe vuoto.
+rename-failed = Impossibile rinominare { $path }: { $error }
+rename-changed = { $name } è cambiato dopo l'anteprima: guarda di nuovo.
+rename-stranded = Alcuni file non sono stati rimessi a posto: { $list }. L'elenco è in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Trova e sostituisci
+batch-rename-mode-camera = Numerazione della fotocamera
+batch-camera-label = Fotocamera:
+batch-camera-none = Scegli una fotocamera
+batch-camera-edit = Modifica…
+batch-camera-new = Nuova fotocamera…
+batch-camera-no-profiles = Crea prima una fotocamera: i nomi che assegna (come DSC_####), l'inizio dei nuovi nomi e il ciclo.
+batch-camera-counter = Contatore: ciclo { $cycle }, scatto { $frame }
+batch-camera-counter-date = Contatore: ciclo { $cycle }, scatto { $frame } ({ $date })
+batch-camera-counter-none = Il contatore non è ancora impostato.
+batch-camera-learn = Leggi il contatore da queste immagini
+batch-camera-learned = Trovato: ciclo { $cycle }, scatto { $frame }. Nomi rinominati: { $renamed } · nomi della fotocamera: { $camera } · esclusi: { $other }.
+batch-camera-learned-nothing = Queste immagini non danno alcun contatore: nessuna ha un nome rinominato o una data.
+batch-camera-use-counter = Usa questo contatore
+batch-camera-counter-set = Contatore impostato: ciclo { $cycle }, scatto { $frame }.
+batch-camera-start = Ciclo della prima immagine:
+batch-camera-start-auto = Automatico
+batch-camera-start-auto-hint = Riprendi il ciclo dal contatore della fotocamera
+batch-camera-from-counter = (dal contatore)
+batch-camera-span = Le immagini vanno dal ciclo { $first } al { $last }.
+batch-camera-checked = Ho controllato il ciclo
+batch-camera-checked-counter = Ho controllato il contatore
+batch-camera-check-first = Controlla prima il ciclo.
+batch-camera-name = Nome
+batch-camera-make = Marca
+batch-camera-model = Modello
+batch-camera-serial = Numero di serie
+batch-camera-from-pictures = Dalle immagini
+batch-camera-patterns = Nomi della fotocamera
+batch-camera-patterns-hint = I nomi che assegna la fotocamera, # per ogni cifra, separati da virgole: DSC_####, _DSC####
+batch-camera-prefix = I nuovi nomi iniziano con
+batch-camera-cycle-digits = Cifre del ciclo
+batch-camera-first-cycle = Primo ciclo
+batch-camera-example = Esempio: { $from } → { $to }
+batch-camera-set-counter = Imposta il contatore:
+batch-camera-cycle = ciclo
+batch-camera-frame = scatto
+batch-camera-set = Imposta
+batch-camera-clear-counter = Cancella
+batch-camera-save = Salva fotocamera
+batch-camera-delete = Elimina fotocamera
+batch-camera-confirm-counter = Il contatore della fotocamera sarà poi al ciclo { $cycle }, scatto { $frame }.
+camera-check-pattern = Indica i nomi della fotocamera con un # per ogni cifra, come DSC_####.
+camera-check-digits = Ogni schema deve avere lo stesso numero di #.
+camera-check-cycle = Il numero del ciclo ha da 1 a 4 cifre.
+camera-check-name = Dai un nome alla fotocamera.
+camera-check-same-name = Un'altra fotocamera ha questo nome.
+camera-cycle-too-big = Il ciclo { $cycle } richiede più cifre di quante ne preveda il profilo.
+camera-doubt-no-counter = Il contatore di questa fotocamera non è ancora impostato: controlla il ciclo iniziale.
+camera-doubt-older = Alcune immagini sono più vecchie del contatore della fotocamera: controlla il ciclo iniziale.
+camera-doubt-reset = Il numero scende da { $after } a { $then }: la numerazione della fotocamera potrebbe essere stata azzerata. Controlla i cicli.
+camera-doubt-same-frame = Lo scatto { $frame } c'è due volte (copie in due cartelle, o un'altra fotocamera): entrambi ricevono lo stesso ciclo. Controllali.
+camera-doubt-bodies = Queste immagini vengono da più corpi di questo modello ({ $bodies } numeri di serie), con conteggi separati: dai un numero di serie alla fotocamera, o controlla i cicli.
+camera-doubt-no-serial = Immagini senza il numero di serie della fotocamera: { $pictures }. Controlla che vengano da questa fotocamera.
+camera-doubt-out-of-order = Immagini rinominate fuori ordine per data: { $pictures }. Controlla il contatore.
+camera-doubt-no-date = Nomi della fotocamera senza data di scatto, esclusi: { $pictures }. Il contatore potrebbe essere troppo basso.
+rename-problem-no-number = Il nome non segue lo schema della fotocamera.
+rename-problem-other-camera = Scattata con un'altra fotocamera.
+rename-problem-no-date = Nessuna data di scatto: la sua posizione nel conteggio della fotocamera non è nota.
+rename-problem-disagree = Il file raw e il suo JPEG non concordano su data, fotocamera o numero di serie.
+batch-rename-intro-camera = { $n ->
+    [one] Nomina un'immagine secondo la numerazione della sua fotocamera: un prefisso, il ciclo (quante volte il contatore della fotocamera ha fatto il giro) e il numero della fotocamera. Un raw e il suo JPEG ricevono lo stesso nome.
+   *[other] Nomina { $count } immagini secondo la numerazione della loro fotocamera: un prefisso, il ciclo (quante volte il contatore della fotocamera ha fatto il giro) e il numero della fotocamera. Un raw e il suo JPEG ricevono lo stesso nome.
+}
+rename-journal-failed = Impossibile conservare l'elenco delle rinominazioni ({ $error }): nulla è stato rinominato.
+rename-recover-unreadable = L'elenco delle rinominazioni { $path } non è leggibile: controllalo prima di eliminarlo.
+rename-recover-kept = Alcune rinominazioni interrotte non si sono potute completare senza tirare a indovinare: { $list }. L'elenco è in { $path }.
+rename-recover-missing = { $name } non è dove era stato lasciato
+rename-recover-taken = { $name } è occupato da un altro file
+rename-recover-twice = { $name } ha più nomi
+rename-undo-unknown = Questa rinominazione non è nota alla libreria (non si può più annullare).
+rename-undo-twice = Questa rinominazione è già stata annullata.
+rename-undo-undo = Un Annulla non si può annullare: rinomina di nuovo i file.
+rename-undo-changed = { $name } è cambiato dopo la rinominazione: viene lasciato com'è.
+rename-undo-gone = { $name } non è più nella libreria.
+rename-unsafe-disk = questo disco non può rinominare un file senza rischiare di sostituirne un altro ({ $error })
+rename-twice = { $name } compare due volte nell'elenco.
+rename-not-saved = I file sono stati rinominati ma la libreria non si è potuta salvare ({ $error }): AlbumCraft completa al prossimo avvio.
+batch-rename-undo-sidecars = { $n ->
+    [one] Un file XMP è stato riscritto dopo la rinominazione ({ $names }). Annulla lo riporta com'è adesso.
+   *[other] { $n } file XMP sono stati riscritti dopo la rinominazione ({ $names }). Annulla li riporta come sono adesso.
+}
+
 ## Stacks
 info-stack = Pila
 stack-open = Apri la pila

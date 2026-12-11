@@ -2292,6 +2292,163 @@ settings-faces-excluded-none = Nothing is left out. Right-click pictures or a fo
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
 
+## Batch rename
+ctx-batch-rename = Rename pictures…
+ctx-batch-rename-hint = Find and replace text in the names of the selected pictures, with a preview
+folder-batch-rename = Rename pictures…
+batch-rename-title = Rename pictures
+batch-rename-intro = { $n ->
+    [one] Find text in the name of one picture and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with it.
+   *[other] Find text in the names of { $count } pictures and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with them.
+}
+batch-rename-no-files = Sample pictures and server pictures can't be renamed.
+batch-rename-preset = Preset:
+batch-rename-preset-none = No preset
+batch-rename-preset-empty = No preset saved yet
+batch-rename-preset-name = Preset name
+batch-rename-preset-save = Save preset
+batch-rename-preset-saved = Preset { $name } saved
+batch-rename-preset-delete = Delete preset
+batch-rename-find = Find:
+batch-rename-replace = Replace with:
+batch-rename-match-case = Match case
+batch-rename-lower-ext = Lower-case extensions (.JPG → .jpg)
+batch-rename-jpeg = Write .jpeg as .jpg
+batch-rename-jpeg-hint = Only the name changes: the file is not converted.
+batch-rename-will = { $n ->
+    [one] One file to rename
+   *[other] { $count } files to rename
+}
+batch-rename-unchanged = { $n ->
+    [one] one unchanged
+   *[other] { $count } unchanged
+}
+batch-rename-skipped = { $n ->
+    [one] one can't be renamed
+   *[other] { $count } can't be renamed
+}
+batch-rename-unchanged-row = unchanged
+batch-rename-companion = same name
+batch-rename-sidecar = sidecar
+batch-rename-case = letter case only
+batch-rename-nothing = Type the text to find, or choose an extension option.
+batch-rename-button = Rename
+batch-rename-confirm = { $n ->
+    [one] Rename one file?
+   *[other] Rename { $count } files?
+}
+batch-rename-confirm-safe = No file is replaced, and you can undo it.
+batch-rename-confirm-skipped = { $n ->
+    [one] One file can't be renamed and keeps its name.
+   *[other] { $count } files can't be renamed and keep their names.
+}
+batch-rename-back = Back
+batch-rename-changed = The files changed since the preview: check the new preview.
+batch-rename-done = { $n ->
+    [one] Renamed one file
+   *[other] Renamed { $count } files
+}
+batch-rename-undone = { $n ->
+    [one] One file has its old name again
+   *[other] { $count } files have their old names again
+}
+rename-preset-no-name = Type a name for the preset.
+rename-problem-taken = That name is already taken.
+rename-problem-duplicate = Another file would get the same name.
+rename-problem-missing = The file is not there any more.
+rename-problem-not-local = Not a file on this computer.
+rename-problem-group = Stays with a file of the same name that can't be renamed.
+rename-problem-shared-sidecar = Stays: it also belongs to a file that is not renamed.
+rename-problem-spaces = A name can't start or end with a space.
+rename-problem-no-stem = The name would be empty.
+rename-failed = Could not rename { $path }: { $error }
+rename-changed = { $name } changed since the preview: look again.
+rename-stranded = Some files could not be put back: { $list }. The list is in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Find and replace
+batch-rename-mode-camera = Camera numbering
+batch-camera-label = Camera:
+batch-camera-none = Choose a camera
+batch-camera-edit = Edit…
+batch-camera-new = New camera…
+batch-camera-no-profiles = Make a camera first: the names it gives (like DSC_####), how the new names start, and the cycle.
+batch-camera-counter = Counter: cycle { $cycle }, frame { $frame }
+batch-camera-counter-date = Counter: cycle { $cycle }, frame { $frame } ({ $date })
+batch-camera-counter-none = The counter is not set yet.
+batch-camera-learn = Read the counter from these pictures
+batch-camera-learned = Found: cycle { $cycle }, frame { $frame }. Renamed names: { $renamed } · camera names: { $camera } · left out: { $other }.
+batch-camera-learned-nothing = These pictures give no counter: none has a renamed name or a date.
+batch-camera-use-counter = Use this counter
+batch-camera-counter-set = Counter set: cycle { $cycle }, frame { $frame }.
+batch-camera-start = Cycle of the first picture:
+batch-camera-start-auto = Automatic
+batch-camera-start-auto-hint = Take the cycle from the camera's counter again
+batch-camera-from-counter = (from the counter)
+batch-camera-span = The pictures go from cycle { $first } to { $last }.
+batch-camera-checked = I checked the cycle
+batch-camera-checked-counter = I checked the counter
+batch-camera-check-first = Check the cycle first.
+batch-camera-name = Name
+batch-camera-make = Make
+batch-camera-model = Model
+batch-camera-serial = Serial number
+batch-camera-from-pictures = From the pictures
+batch-camera-patterns = Camera's names
+batch-camera-patterns-hint = The names the camera gives, # for each digit, separated by commas: DSC_####, _DSC####
+batch-camera-prefix = New names start with
+batch-camera-cycle-digits = Cycle digits
+batch-camera-first-cycle = First cycle
+batch-camera-example = Example: { $from } → { $to }
+batch-camera-set-counter = Set the counter:
+batch-camera-cycle = cycle
+batch-camera-frame = frame
+batch-camera-set = Set
+batch-camera-clear-counter = Clear
+batch-camera-save = Save camera
+batch-camera-delete = Delete camera
+batch-camera-confirm-counter = The camera's counter will then be at cycle { $cycle }, frame { $frame }.
+camera-check-pattern = Give the camera's names with a # for each digit, like DSC_####.
+camera-check-digits = Every pattern needs the same number of #.
+camera-check-cycle = The cycle number has 1 to 4 digits.
+camera-check-name = Give the camera a name.
+camera-check-same-name = Another camera has that name.
+camera-cycle-too-big = Cycle { $cycle } needs more digits than the profile gives.
+camera-doubt-no-counter = This camera's counter is not set yet: check the starting cycle.
+camera-doubt-older = Some pictures are older than the camera's counter: check the starting cycle.
+camera-doubt-reset = The number falls from { $after } to { $then }: the camera's numbering may have been reset. Check the cycles.
+camera-doubt-same-frame = Frame { $frame } is there twice (copies in two folders, or another camera): both get the same cycle. Check them.
+camera-doubt-bodies = These pictures come from several camera bodies of this model ({ $bodies } serial numbers), whose counts are apart: give the camera a serial number, or check the cycles.
+camera-doubt-no-serial = Pictures that don't give the camera's serial number: { $pictures }. Check they come from this camera.
+camera-doubt-out-of-order = Renamed pictures out of order by date: { $pictures }. Check the counter.
+camera-doubt-no-date = Camera names without a date taken, left out: { $pictures }. The counter may be too low.
+rename-problem-no-number = The name doesn't follow the camera's pattern.
+rename-problem-other-camera = Taken with another camera.
+rename-problem-no-date = No date taken: its place in the camera's count is not known.
+rename-problem-disagree = The raw file and its JPEG don't agree on the date, the camera or its serial number.
+batch-rename-intro-camera = { $n ->
+    [one] Name one picture by its camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+   *[other] Name { $count } pictures by their camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+}
+rename-journal-failed = Could not keep the list of renames ({ $error }): nothing was renamed.
+rename-recover-unreadable = The list of renames { $path } can't be read: look at it before removing it.
+rename-recover-kept = Some renames stopped half way could not be finished without guessing: { $list }. The list is in { $path }.
+rename-recover-missing = { $name } is not where it was left
+rename-recover-taken = { $name } is taken by another file
+rename-recover-twice = { $name } is under several names
+rename-undo-unknown = This rename is not known to the library (it can't be undone any more).
+rename-undo-twice = This rename was undone already.
+rename-undo-undo = An Undo can't be undone: rename the files again instead.
+rename-undo-changed = { $name } changed since it was renamed: it is left as it is.
+rename-undo-gone = { $name } is not in the library any more.
+rename-unsafe-disk = this disk can't rename a file without the risk of replacing another one ({ $error })
+rename-twice = { $name } is listed twice.
+rename-not-saved = The files were renamed but the library could not be saved ({ $error }): AlbumCraft finishes it when it starts again.
+batch-rename-undo-sidecars = { $n ->
+    [one] An XMP sidecar was written since the rename ({ $names }). Undo puts it back as it is now.
+   *[other] { $n } XMP sidecars were written since the rename ({ $names }). Undo puts them back as they are now.
+}
+
 ## Stacks
 info-stack = Stack
 stack-open = Open stack

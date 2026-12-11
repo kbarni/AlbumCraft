@@ -2284,6 +2284,163 @@ settings-faces-excluded-none = No hay nada excluido. Haz clic derecho en fotos o
 settings-faces-excluded-remove-hint = Volver a buscar caras aquí
 movie-encode-failed = No se pudo hacer la película: { $error }
 
+## Batch rename
+ctx-batch-rename = Renombrar imágenes…
+ctx-batch-rename-hint = Buscar y reemplazar texto en los nombres de las imágenes elegidas, con vista previa
+folder-batch-rename = Renombrar imágenes…
+batch-rename-title = Renombrar imágenes
+batch-rename-intro = { $n ->
+    [one] Buscar texto en el nombre de una imagen y reemplazarlo. Los archivos con el mismo nombre (un raw y su JPEG) y los archivos XMP adjuntos se renombran con ella.
+   *[other] Buscar texto en los nombres de { $count } imágenes y reemplazarlo. Los archivos con el mismo nombre (un raw y su JPEG) y los archivos XMP adjuntos se renombran con ellas.
+}
+batch-rename-no-files = Las imágenes de ejemplo y las del servidor no se pueden renombrar.
+batch-rename-preset = Ajuste guardado:
+batch-rename-preset-none = Ninguno
+batch-rename-preset-empty = Aún no hay ajustes guardados
+batch-rename-preset-name = Nombre del ajuste
+batch-rename-preset-save = Guardar ajuste
+batch-rename-preset-saved = Ajuste { $name } guardado
+batch-rename-preset-delete = Eliminar ajuste
+batch-rename-find = Buscar:
+batch-rename-replace = Reemplazar por:
+batch-rename-match-case = Distinguir mayúsculas
+batch-rename-lower-ext = Extensiones en minúsculas (.JPG → .jpg)
+batch-rename-jpeg = Escribir .jpeg como .jpg
+batch-rename-jpeg-hint = Solo cambia el nombre: el archivo no se convierte.
+batch-rename-will = { $n ->
+    [one] Un archivo para renombrar
+   *[other] { $count } archivos para renombrar
+}
+batch-rename-unchanged = { $n ->
+    [one] uno sin cambios
+   *[other] { $count } sin cambios
+}
+batch-rename-skipped = { $n ->
+    [one] uno no se puede renombrar
+   *[other] { $count } no se pueden renombrar
+}
+batch-rename-unchanged-row = sin cambios
+batch-rename-companion = mismo nombre
+batch-rename-sidecar = archivo adjunto
+batch-rename-case = solo mayúsculas
+batch-rename-nothing = Escriba el texto que buscar o elija una opción de extensión.
+batch-rename-button = Renombrar
+batch-rename-confirm = { $n ->
+    [one] ¿Renombrar un archivo?
+   *[other] ¿Renombrar { $count } archivos?
+}
+batch-rename-confirm-safe = No se reemplaza ningún archivo, y puede deshacerlo.
+batch-rename-confirm-skipped = { $n ->
+    [one] Un archivo no se puede renombrar y conserva su nombre.
+   *[other] { $count } archivos no se pueden renombrar y conservan su nombre.
+}
+batch-rename-back = Atrás
+batch-rename-changed = Los archivos cambiaron desde la vista previa: revise la nueva vista previa.
+batch-rename-done = { $n ->
+    [one] Un archivo renombrado
+   *[other] { $count } archivos renombrados
+}
+batch-rename-undone = { $n ->
+    [one] Un archivo recuperó su nombre anterior
+   *[other] { $count } archivos recuperaron su nombre anterior
+}
+rename-preset-no-name = Escriba un nombre para el ajuste.
+rename-problem-taken = Ese nombre ya existe.
+rename-problem-duplicate = Otro archivo recibiría el mismo nombre.
+rename-problem-missing = El archivo ya no está.
+rename-problem-not-local = No es un archivo de este ordenador.
+rename-problem-group = Se queda con un archivo del mismo nombre que no se puede renombrar.
+rename-problem-shared-sidecar = Se queda: también pertenece a un archivo que no se renombra.
+rename-problem-spaces = Un nombre no puede empezar ni terminar con un espacio.
+rename-problem-no-stem = El nombre quedaría vacío.
+rename-failed = No se pudo renombrar { $path }: { $error }
+rename-changed = { $name } cambió desde la vista previa: vuelva a mirar.
+rename-stranded = Algunos archivos no se pudieron devolver: { $list }. La lista está en { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Buscar y reemplazar
+batch-rename-mode-camera = Numeración de la cámara
+batch-camera-label = Cámara:
+batch-camera-none = Elegir una cámara
+batch-camera-edit = Editar…
+batch-camera-new = Nueva cámara…
+batch-camera-no-profiles = Cree primero una cámara: los nombres que da (como DSC_####), cómo empiezan los nombres nuevos y el ciclo.
+batch-camera-counter = Contador: ciclo { $cycle }, foto { $frame }
+batch-camera-counter-date = Contador: ciclo { $cycle }, foto { $frame } ({ $date })
+batch-camera-counter-none = El contador aún no está definido.
+batch-camera-learn = Leer el contador de estas imágenes
+batch-camera-learned = Encontrado: ciclo { $cycle }, foto { $frame }. Nombres renombrados: { $renamed } · nombres de la cámara: { $camera } · omitidos: { $other }.
+batch-camera-learned-nothing = Estas imágenes no dan ningún contador: ninguna tiene un nombre renombrado o una fecha.
+batch-camera-use-counter = Usar este contador
+batch-camera-counter-set = Contador definido: ciclo { $cycle }, foto { $frame }.
+batch-camera-start = Ciclo de la primera imagen:
+batch-camera-start-auto = Automático
+batch-camera-start-auto-hint = Volver a tomar el ciclo del contador de la cámara
+batch-camera-from-counter = (del contador)
+batch-camera-span = Las imágenes van del ciclo { $first } al { $last }.
+batch-camera-checked = He comprobado el ciclo
+batch-camera-checked-counter = He comprobado el contador
+batch-camera-check-first = Compruebe primero el ciclo.
+batch-camera-name = Nombre
+batch-camera-make = Marca
+batch-camera-model = Modelo
+batch-camera-serial = Número de serie
+batch-camera-from-pictures = De las imágenes
+batch-camera-patterns = Nombres de la cámara
+batch-camera-patterns-hint = Los nombres que da la cámara, # por cada cifra, separados por comas: DSC_####, _DSC####
+batch-camera-prefix = Los nombres nuevos empiezan por
+batch-camera-cycle-digits = Cifras del ciclo
+batch-camera-first-cycle = Primer ciclo
+batch-camera-example = Ejemplo: { $from } → { $to }
+batch-camera-set-counter = Definir el contador:
+batch-camera-cycle = ciclo
+batch-camera-frame = foto
+batch-camera-set = Definir
+batch-camera-clear-counter = Borrar
+batch-camera-save = Guardar cámara
+batch-camera-delete = Eliminar cámara
+batch-camera-confirm-counter = El contador de la cámara quedará en el ciclo { $cycle }, foto { $frame }.
+camera-check-pattern = Indique los nombres de la cámara con un # por cada cifra, como DSC_####.
+camera-check-digits = Todos los patrones necesitan el mismo número de #.
+camera-check-cycle = El número de ciclo tiene de 1 a 4 cifras.
+camera-check-name = Dé un nombre a la cámara.
+camera-check-same-name = Otra cámara tiene ese nombre.
+camera-cycle-too-big = El ciclo { $cycle } necesita más cifras de las que da el perfil.
+camera-doubt-no-counter = El contador de esta cámara aún no está definido: compruebe el ciclo inicial.
+camera-doubt-older = Algunas imágenes son más antiguas que el contador de la cámara: compruebe el ciclo inicial.
+camera-doubt-reset = El número baja de { $after } a { $then }: puede que la numeración de la cámara se haya reiniciado. Compruebe los ciclos.
+camera-doubt-same-frame = La foto { $frame } está dos veces (copias en dos carpetas, u otra cámara): las dos reciben el mismo ciclo. Compruébelas.
+camera-doubt-bodies = Estas imágenes vienen de varios cuerpos de este modelo ({ $bodies } números de serie), con cuentas separadas: dé a la cámara un número de serie, o compruebe los ciclos.
+camera-doubt-no-serial = Imágenes sin el número de serie de la cámara: { $pictures }. Compruebe que vienen de esta cámara.
+camera-doubt-out-of-order = Imágenes renombradas fuera de orden por fecha: { $pictures }. Compruebe el contador.
+camera-doubt-no-date = Nombres de la cámara sin fecha de toma, dejados fuera: { $pictures }. El contador puede quedar demasiado bajo.
+rename-problem-no-number = El nombre no sigue el patrón de la cámara.
+rename-problem-other-camera = Tomada con otra cámara.
+rename-problem-no-date = Sin fecha de toma: no se conoce su lugar en la cuenta de la cámara.
+rename-problem-disagree = El archivo raw y su JPEG no coinciden en la fecha, la cámara o su número de serie.
+batch-rename-intro-camera = { $n ->
+    [one] Nombrar una imagen según la numeración de su cámara: un prefijo, el ciclo (cuántas veces dio la vuelta el contador de la cámara) y el número de la cámara. Un raw y su JPEG reciben el mismo nombre.
+   *[other] Nombrar { $count } imágenes según la numeración de su cámara: un prefijo, el ciclo (cuántas veces dio la vuelta el contador de la cámara) y el número de la cámara. Un raw y su JPEG reciben el mismo nombre.
+}
+rename-journal-failed = No se pudo guardar la lista de cambios de nombre ({ $error }): no se renombró nada.
+rename-recover-unreadable = La lista de cambios de nombre { $path } no se puede leer: revísela antes de borrarla.
+rename-recover-kept = Algunos cambios de nombre interrumpidos no se pudieron terminar sin adivinar: { $list }. La lista está en { $path }.
+rename-recover-missing = { $name } no está donde se dejó
+rename-recover-taken = { $name } lo ocupa otro archivo
+rename-recover-twice = { $name } tiene varios nombres
+rename-undo-unknown = La biblioteca no conoce este cambio de nombre (ya no se puede deshacer).
+rename-undo-twice = Este cambio de nombre ya se deshizo.
+rename-undo-undo = Un Deshacer no se puede deshacer: vuelva a renombrar los archivos.
+rename-undo-changed = { $name } cambió desde que se renombró: se deja como está.
+rename-undo-gone = { $name } ya no está en la biblioteca.
+rename-unsafe-disk = este disco no puede renombrar un archivo sin riesgo de reemplazar otro ({ $error })
+rename-twice = { $name } aparece dos veces en la lista.
+rename-not-saved = Los archivos se renombraron pero la biblioteca no se pudo guardar ({ $error }): AlbumCraft lo termina al volver a iniciarse.
+batch-rename-undo-sidecars = { $n ->
+    [one] Un archivo XMP se reescribió después del cambio de nombre ({ $names }). Deshacer lo devuelve tal como está ahora.
+   *[other] { $n } archivos XMP se reescribieron después del cambio de nombre ({ $names }). Deshacer los devuelve tal como están ahora.
+}
+
 ## Stacks
 info-stack = Pila
 stack-open = Abrir pila

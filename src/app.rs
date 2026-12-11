@@ -221,6 +221,9 @@ pub enum Undo {
     Folders { roots: Vec<String>, excluded: Vec<String> },
     /// Files or folders moved or renamed on disk: (old path, new path).
     Moved(Vec<(String, String)>),
+    /// A batch rename (`rename`), by its transaction in `Store.rename_log`; `accept_sidecars`
+    /// puts back XMP sidecars written since.
+    Renamed { transaction: String, accept_sidecars: bool },
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
     /// (by key) and the tag hierarchy as they were.
     Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String> },
@@ -358,6 +361,8 @@ pub enum Dialog {
     /// Rename a picture file (`folder` false, by key) or a folder (by path) on disk; `error`
     /// says why the last try failed.
     Rename { path: String, folder: bool, name: String, error: String },
+    /// Rename many pictures at once (`batch_rename_view`).
+    BatchRename(Box<crate::batch_rename_view::BatchRename>),
     /// Move pictures or a folder into another folder of the library.
     MoveTo { what: crate::file_actions::Moving, filter: String, error: String },
     /// Make a movie of the tray (`hd` = 1920×1080, else 1280×720).
@@ -807,6 +812,12 @@ impl App {
         } else {
             Store::default()
         };
+        // batch renames stopped half way (a crash, a power cut) are finished or undone first,
+        // before the folders are scanned
+        let recovered = match library::store_path() {
+            Some(path) if persist => crate::rename_tx::recover_library(&path, &store.rename_log),
+            _ => Default::default(),
+        };
         if let Ok(v) = std::env::var("ALBUMCRAFT_THEME") {
             store.theme = v;
         }
@@ -995,6 +1006,9 @@ impl App {
             if persist {
                 app.start_control();
             }
+        }
+        for text in recovered.kept {
+            app.error(text);
         }
         if let Some(text) = load_problem {
             app.dialog = Some(Dialog::Info { title: crate::i18n::tr!("dialog-library"), text });
@@ -2334,6 +2348,7 @@ impl App {
                 self.rescan();
             }
             Undo::Moved(done) => self.move_back(done),
+            Undo::Renamed { transaction, accept_sidecars } => self.undo_batch_rename(transaction, accept_sidecars),
             Undo::Dates(before) => self.undo_dates(before),
             Undo::Places(before) => self.undo_places(before),
             Undo::Faces(before) => {
@@ -3175,6 +3190,40 @@ impl crate::commands::Host for App {
     }
     fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
         self.lib.move_path(from, to)
+    }
+    fn rename_snapshot(&mut self, dirs: &[String]) -> crate::rename::Snapshot {
+        self.lib.rename_snapshot(dirs)
+    }
+    fn rename_files(&mut self, moves: &[crate::rename::Move], tx: &crate::rename_tx::Tx) -> crate::rename::Executed {
+        self.lib.rename_files(moves, tx)
+    }
+    /// None when this run saves nothing (a screenshot, a library of a newer version).
+    fn library_file(&self) -> Option<std::path::PathBuf> {
+        if self.persist { library::store_path() } else { None }
+    }
+    /// Save now and wait for it: a batch rename is over only once its record is on the disk.
+    fn commit(&mut self) -> Result<(), String> {
+        if !self.persist {
+            return Err("this library is not saved".into());
+        }
+        if let Some(result) = self.lib.take_saved(true) {
+            self.save_finished(result);
+        }
+        self.lib.save(&mut self.store, true);
+        match self.lib.take_saved(true) {
+            Some(Ok(())) => {
+                self.save_finished(Ok(()));
+                Ok(())
+            }
+            Some(Err(e)) => {
+                self.save_finished(Err(e.clone()));
+                Err(e)
+            }
+            None => Err("the library was not saved".into()),
+        }
+    }
+    fn camera_facts(&mut self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
+        self.lib.camera_facts(keys)
     }
     fn show(&mut self, id: usize) -> Result<(), String> {
         if id >= self.photos.len() {

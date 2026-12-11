@@ -101,6 +101,19 @@ pub trait Library {
     /// Move or rename a picture file or a folder on disk (`files::move_path`, never over
     /// something already there). Quick on the same disk; to another disk use `move_across`.
     fn move_path(&self, from: &str, to: &str) -> Result<(), String>;
+    /// The listings of these folders, for planning a batch rename (`rename::snapshot`).
+    fn rename_snapshot(&self, dirs: &[String]) -> crate::rename::Snapshot {
+        crate::rename::snapshot(dirs)
+    }
+    /// The camera facts of these pictures (`camera_numbers::facts`), for camera numbering.
+    fn camera_facts(&self, keys: &[String]) -> std::collections::HashMap<String, crate::camera_numbers::Facts> {
+        keys.iter().map(|k| (k.clone(), crate::camera_numbers::facts(k))).collect()
+    }
+    /// Do a batch rename on disk as the transaction `tx` (`rename::execute`: never over a
+    /// file, all or nothing, a journal first).
+    fn rename_files(&self, moves: &[crate::rename::Move], tx: &crate::rename_tx::Tx) -> crate::rename::Executed {
+        crate::rename::execute(moves, tx)
+    }
     /// `to` is on the same disk as `from` (`files::same_disk`).
     fn same_disk(&self, from: &str, to: &str) -> bool;
     /// Move files or folders to another disk (copied, checked, then the originals removed), as a

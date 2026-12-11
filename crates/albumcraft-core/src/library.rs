@@ -404,6 +404,17 @@ pub struct Store {
     /// Partial embedded reads already applied in this session.
     #[serde(skip)]
     pub xmp_recovered: HashMap<String, crate::xmp_sync::Stamp>,
+    /// Batch rename rules saved under a name (`rename`, the Batch rename dialog).
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub rename_presets: Vec<crate::rename::Preset>,
+    /// Cameras for batch renaming by camera numbering, with their counters (`camera_numbers`).
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub camera_profiles: Vec<crate::camera_numbers::Profile>,
+    /// The batch renames done and undone, oldest first (at most `rename_tx::LOG_LIMIT`): what
+    /// Undo may put back, and how a rename stopped half way is finished (`rename_tx`). Saving
+    /// the library with a transaction's record commits it.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub rename_log: Vec<crate::rename_tx::Record>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -639,6 +650,9 @@ impl Default for Store {
             refused_merges: vec![],
             hidden_groups: Default::default(),
             faces_excluded: vec![],
+            rename_presets: vec![],
+            camera_profiles: vec![],
+            rename_log: vec![],
             gallery: Default::default(),
             check_updates: true,
             immich: None,
@@ -1266,6 +1280,38 @@ impl Store {
         crate::video::sync_posters(&self.meta);
     }
 
+    /// Files were renamed on disk, (old path, new path) each, all at once: the notes of each
+    /// follow it. Unlike calling `moved` for each pair, a swap (a → b, b → a) or a cycle never
+    /// gives one picture's notes to another: every old entry is taken out before any new one is
+    /// put in. Only whole paths are matched (files, not folders).
+    pub fn renamed(&mut self, pairs: &[(String, String)]) {
+        let map: HashMap<&str, &str> = pairs.iter().filter(|(a, b)| a != b).map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        if map.is_empty() {
+            return;
+        }
+        fn rekey<V>(m: &mut HashMap<String, V>, map: &HashMap<&str, &str>) {
+            let taken: Vec<(String, V)> = map.iter().filter_map(|(from, to)| m.remove(*from).map(|v| (to.to_string(), v))).collect();
+            m.extend(taken);
+        }
+        fn relist(v: &mut [String], map: &HashMap<&str, &str>) {
+            for k in v.iter_mut() {
+                if let Some(n) = map.get(k.as_str()) {
+                    *k = n.to_string();
+                }
+            }
+        }
+        rekey(&mut self.meta, &map);
+        rekey(&mut self.xmp_seen, &map);
+        rekey(&mut self.xmp_recovered, &map);
+        for a in &mut self.albums {
+            relist(&mut a.keys, &map);
+        }
+        relist(&mut self.faces_excluded, &map);
+        relist(&mut self.unstacked, &map);
+        relist(&mut self.stack_covers, &map);
+        crate::video::sync_posters(&self.meta);
+    }
+
     /// The window's pictures (`photos`, by index) as stacks (`stacks.rs`): those whose names
     /// differ only in the extension, as the user left them. None when that is turned off.
     pub fn stacks_of(&self, photos: &[Photo]) -> crate::stacks::Stacks {
@@ -1543,6 +1589,30 @@ pub fn sample_folders() -> Vec<ScannedFolder> {
 pub fn sample_file_name(key: &str) -> String {
     let n = key.trim_start_matches(SAMPLE_PREFIX);
     format!("IMG_{:04}.JPG", 2000 + n.parse::<u32>().unwrap_or(0) * 7)
+}
+
+#[cfg(test)]
+mod renamed_tests {
+    use super::*;
+
+    /// A swap and a cycle renamed at once: each picture keeps its own notes and album places
+    /// (calling `moved` pair by pair would give one picture's notes to another).
+    #[test]
+    fn swapped_names_keep_each_pictures_notes() {
+        let mut s = Store::default();
+        let k = |n: &str| format!("/p/{n}.jpg");
+        for (i, n) in ["a", "b", "c", "d"].iter().enumerate() {
+            s.meta.entry(k(n)).or_default().rating = i as u8 + 1;
+        }
+        s.albums.push(Album { name: "x".into(), keys: vec![k("a"), k("b"), k("d")], server: false });
+        s.faces_excluded.push(k("c"));
+        // a ⇄ b, c → d → e
+        s.renamed(&[(k("a"), k("b")), (k("b"), k("a")), (k("c"), k("d")), (k("d"), k("e"))]);
+        let r = |n: &str| s.meta.get(&k(n)).map(|m| m.rating);
+        assert_eq!((r("a"), r("b"), r("c"), r("d"), r("e")), (Some(2), Some(1), None, Some(3), Some(4)));
+        assert_eq!(s.albums[0].keys, vec![k("b"), k("a"), k("e")]);
+        assert_eq!(s.faces_excluded, vec![k("d")]);
+    }
 }
 
 #[cfg(test)]
