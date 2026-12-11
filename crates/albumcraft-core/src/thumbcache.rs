@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAX_BYTES: u64 = 2 << 30;
 
 const JPEG_QUALITY: u8 = 88;
-const VERSION: u32 = 3;
+/// 4: pictures marked Adobe RGB only in their EXIF are no longer shown as sRGB.
+const VERSION: u32 = 4;
 
 /// Where the thumbnails are kept.
 pub fn cache_dir() -> Option<PathBuf> {
