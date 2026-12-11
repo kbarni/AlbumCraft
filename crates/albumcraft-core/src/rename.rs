@@ -623,7 +623,7 @@ pub struct Executed {
     pub idents: Vec<Ident>,
     /// Why it stopped (everything else was put back), when it did.
     pub error: Option<String>,
-    /// Files left under a temporary name, (where it is now, its name before). The journal that
+    /// Files not restored during rollback, (where it is now, its name before). The journal that
     /// lists them is kept, and the next start puts them back.
     pub stranded: Vec<(String, String)>,
     /// The journal kept, when something is stranded or the library could not be saved.
@@ -820,7 +820,7 @@ pub fn execute_with(moves: &[Move], tx: &Tx, step: &dyn Fn(usize, usize), rename
     // where each file is: 0 at `from`, 1 at its temporary name, 2 at `to`
     let mut at = vec![0u8; moves.len()];
     let total = moves.len() + temps.iter().filter(|t| t.is_some()).count();
-    let mut n = 0;
+    let mut applied = Vec::with_capacity(total);
     let mut error = None;
     // first out of the way, then the moves that need no temporary name, then the others home
     'work: for pass in 0..3 {
@@ -835,45 +835,42 @@ pub fn execute_with(moves: &[Move], tx: &Tx, step: &dyn Fn(usize, usize), rename
                 error = Some(fail(e, &m.from));
                 break 'work;
             }
+            applied.push((i, a, b, at[i], next));
             at[i] = next;
-            n += 1;
             crash_point();
-            step(n, total);
+            step(applied.len(), total);
         }
     }
     if let Some(e) = error {
-        // put everything back: first the new names (freeing the temporary ones' targets), then
-        // the temporary ones
-        for want in [2u8, 1] {
-            for (i, m) in moves.iter().enumerate().rev() {
-                if at[i] != want {
-                    continue;
-                }
-                let now = if want == 2 { m.to.as_str() } else { temps[i].as_deref().unwrap_or(&m.from) };
-                if rename(Path::new(now), Path::new(&m.from)).is_ok() {
-                    at[i] = 0;
-                }
+        for (i, from, to, previous, next) in applied.into_iter().rev() {
+            // If a later step for this file could not be reversed, it is still at that
+            // later location. Leave the journal to recover it by identity.
+            if at[i] == next && rename(Path::new(to), Path::new(from)).is_ok() {
+                at[i] = previous;
             }
         }
         out.error = Some(e);
-    }
-    for (i, m) in moves.iter().enumerate() {
-        match at[i] {
-            2 => {
-                out.done.push(m.clone());
-                out.idents.push(checked.idents[i]);
+        for (i, m) in moves.iter().enumerate() {
+            let residual = match at[i] {
+                1 => temps[i].as_ref(),
+                2 => Some(&m.to),
+                _ => None,
+            };
+            if let Some(now) = residual {
+                out.stranded.push((now.clone(), m.from.clone()));
             }
-            1 => out.stranded.push((temps[i].clone().unwrap_or_default(), m.from.clone())),
-            _ => {}
         }
+        if !out.stranded.is_empty() {
+            out.journal = tx.journal_path().map(|j| j.to_string_lossy().into_owned());
+        }
+        return out;
     }
-    if !out.stranded.is_empty() {
-        out.journal = tx.journal_path().map(|j| j.to_string_lossy().into_owned());
-    }
+    out.done = moves.to_vec();
+    out.idents = checked.idents;
     out
 }
 
-/// The text of what was left under temporary names, for the user.
+/// The files that could not be put back, for the user.
 pub fn stranded_text(ex: &Executed) -> Option<String> {
     if ex.stranded.is_empty() {
         return None;
@@ -882,7 +879,7 @@ pub fn stranded_text(ex: &Executed) -> Option<String> {
     Some(
         crate::msg!(
             "rename-stranded",
-            "Some files could not be put back and have a temporary name: {list}. The list is in {journal}.",
+            "Some files could not be put back: {list}. The list is in {journal}.",
             list = list.join(", "),
             journal = ex.journal.clone().unwrap_or_default()
         )
@@ -974,6 +971,7 @@ fn p(dir: &Path, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::Host;
 
     /// `execute` as one transaction without a journal (only the renames are looked at).
     fn run(moves: &[Move]) -> Executed {
@@ -1296,6 +1294,119 @@ mod tests {
         assert_eq!(std::fs::read(d.join("c.jpg")).unwrap(), b"new");
         assert_eq!(names(&d), ["a.jpg", "b.jpg", "c.jpg"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rollback_of_a_chain_puts_everything_back() {
+        let d = std::env::temp_dir().join(format!("albumcraft-review-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let k: Vec<String> = ["a.jpg", "b.jpg", "e.jpg", "f.jpg"].iter().map(|n| { std::fs::write(d.join(n), n.as_bytes()).unwrap(); p(&d, n) }).collect();
+        let mv = |a: usize, to: &str| { let e = entry_of(Path::new(&k[a])).unwrap(); Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, sidecar: false } };
+        // chains a→b→x and e→f→y; the 6th rename (the last one home) fails
+        let moves = [mv(0, "b.jpg"), mv(1, "x.jpg"), mv(2, "f.jpg"), mv(3, "y.jpg")];
+        let tx = Tx::begin(None, "").unwrap();
+        let count = std::cell::Cell::new(0);
+        let ex = execute_with(&moves, &tx, &|_, _| {}, &|a, b| {
+            count.set(count.get() + 1);
+            if count.get() == 6 { Err(std::io::Error::other("disk full")) } else { rename_no_replace(a, b) }
+        });
+        assert!(ex.done.is_empty(), "partial rename after a failure");
+    }
+
+    struct FailingRename {
+        host: crate::commands::Headless,
+        fail_at: usize,
+        block_rollback_at: Option<usize>,
+    }
+
+    impl Host for FailingRename {
+        fn store(&self) -> &crate::library::Store { &self.host.store }
+        fn store_mut(&mut self) -> &mut crate::library::Store { &mut self.host.store }
+        fn photos(&self) -> &[crate::library::Photo] { &self.host.photos }
+        fn folders(&self) -> &[crate::library::Folder] { &self.host.folders }
+        fn find(&self, key: &str) -> Option<usize> { self.host.find(key) }
+        fn rescan(&mut self) { self.host.rescan(); }
+        fn file_gps(&mut self) -> &HashMap<String, Option<crate::geo::LatLon>> { self.host.file_gps() }
+        fn library_file(&self) -> Option<PathBuf> { Some(self.host.path.clone()) }
+        fn commit(&mut self) -> Result<(), String> { self.host.save() }
+
+        fn rename_files(&mut self, moves: &[Move], tx: &Tx) -> Executed {
+            let count = std::cell::Cell::new(0);
+            execute_with(moves, tx, &|_, _| {}, &|from, to| {
+                count.set(count.get() + 1);
+                if count.get() == self.fail_at || Some(count.get()) == self.block_rollback_at {
+                    return Err(std::io::Error::other("injected failure"));
+                }
+                rename_no_replace(from, to)
+            })
+        }
+    }
+
+    fn rollback_fixture(dir: &Path, names: &[(&str, &str)], fail_at: usize) -> (FailingRename, Vec<Move>) {
+        let pics = dir.join("photos");
+        std::fs::create_dir(&pics).unwrap();
+        let mut host = crate::commands::Headless::open(dir.join("library.json")).unwrap();
+        host.store.roots.push(p(dir, "photos"));
+        let moves = names.iter().map(|(from, to)| {
+            let key = p(&pics, from);
+            std::fs::write(&key, from.as_bytes()).unwrap();
+            host.store.meta.entry(key.clone()).or_default().caption = from.to_string();
+            let e = entry_of(Path::new(&key)).unwrap();
+            Move { from: key, to: p(&pics, to), len: e.len, modified: e.modified, sidecar: from.ends_with(".xmp") }
+        }).collect();
+        host.save().unwrap();
+        (FailingRename { host, fail_at, block_rollback_at: None }, moves)
+    }
+
+    #[test]
+    fn rollback_at_every_step_restores_files_and_catalogue() {
+        for (pairs, steps) in [
+            (&[("a.jpg", "b.jpg"), ("b.jpg", "x.jpg"), ("e.jpg", "f.jpg"), ("f.jpg", "y.jpg")][..], 6),
+            (&[("a.jpg", "b.jpg"), ("b.jpg", "a.jpg")][..], 4),
+            (&[("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("c.jpg", "a.jpg")][..], 6),
+            (&[("Case.jpg", "case.jpg"), ("Case.jpg.xmp", "case.jpg.xmp")][..], 4),
+        ] {
+            for step in 1..=steps {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut h, moves) = rollback_fixture(dir.path(), pairs, step);
+                let library = std::fs::read(&h.host.path).unwrap();
+                let ex = apply(&mut h, &moves, None, &mut |_, _| panic!("must not commit"));
+                assert!(ex.error.is_some() && ex.done.is_empty() && ex.stranded.is_empty() && ex.transaction.is_none(), "step {step}: {ex:?}");
+                assert_eq!(names(&dir.path().join("photos")).len(), pairs.len());
+                for (from, _) in pairs {
+                    let key = p(&dir.path().join("photos"), from);
+                    assert_eq!(std::fs::read(&key).unwrap(), from.as_bytes());
+                    assert_eq!(h.host.store.meta[&key].caption, *from);
+                }
+                assert_eq!(std::fs::read(&h.host.path).unwrap(), library);
+                assert!(h.host.store.rename_log.is_empty());
+                assert!(names(&crate::rename_tx::journal_dir(&h.host.path)).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rollback_failure_at_final_name_keeps_uncommitted_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, moves) = rollback_fixture(dir.path(), &[("a.jpg", "b.jpg"), ("b.jpg", "x.jpg"), ("e.jpg", "f.jpg"), ("f.jpg", "y.jpg")], 6);
+        h.block_rollback_at = Some(7);
+        let path = h.host.path.clone();
+        let before = std::fs::read(&path).unwrap();
+        let ex = apply(&mut h, &moves, None, &mut |_, _| panic!("must not commit a partial rollback"));
+        assert!(ex.error.is_some() && ex.done.is_empty() && ex.transaction.is_none(), "{ex:?}");
+        assert_eq!(ex.stranded.len(), 2, "{ex:?}");
+        assert!(ex.stranded.contains(&(moves[0].to.clone(), moves[0].from.clone())));
+        assert!(ex.stranded.contains(&(moves[1].to.clone(), moves[1].from.clone())));
+        assert!(Path::new(ex.journal.as_ref().unwrap()).is_file());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let restored = crate::commands::Headless::open(path.clone()).unwrap();
+        for m in moves {
+            assert_eq!(std::fs::read(&m.from).unwrap(), crate::files::name_of(&m.from).as_bytes());
+            assert_eq!(restored.store.meta[&m.from].caption, crate::files::name_of(&m.from));
+        }
+        assert!(restored.store.rename_log.is_empty());
+        assert!(names(&crate::rename_tx::journal_dir(&path)).is_empty());
     }
 
     #[test]
