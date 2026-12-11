@@ -70,7 +70,7 @@ AlbumCraft can also show the pictures of an [Immich](https://immich.app) server,
 - **Send to Immich** (picture or folder menu, or drag onto the server's section): uploads the pictures the server doesn't have yet, with their notes, edits and albums. Pictures already there are skipped. Drag server pictures onto one of your folders to copy them there, with their notes.
 - **Works offline.** Changes made while the server can't be reached are kept on your computer and sent when it answers again.
 
-Videos on the server, servers that sign in only through OAuth and several servers at once are not supported yet. Moving, renaming and opening in another program are for local files only.
+Servers that sign in only through OAuth and several servers at once are not supported yet. Moving, renaming and opening in another program are for local files only.
 
 ## Use it from an AI agent (MCP)
 
