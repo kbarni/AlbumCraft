@@ -448,9 +448,9 @@ impl App {
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(&mut self.filter.hide_rejects, tr!("bar-hide-rejects"));
+                            ui.checkbox(&mut self.filter.hide_rejects, tr!("bar-hide-rejects")).on_hover_text(tr!("bar-hide-rejects-hint"));
                             self.people_filter_menu(ui);
-                            if ui.button(tr!("menu-trash-rejects")).clicked() {
+                            if ui.button(tr!("menu-trash-rejects")).on_hover_text(tr!("menu-trash-rejects-hint")).clicked() {
                                 self.ask_trash_rejects();
                                 ui.close();
                             }
@@ -493,7 +493,9 @@ impl App {
                         ui.menu_button(RichText::new(icons::MENU).size(17.0), |ui| {
                             ui.set_min_width(190.0);
                             self.app_menu_items(ui);
-                        });
+                        })
+                        .response
+                        .on_hover_text(tr!("app-menu-hint"));
                     });
                 });
                 ui.add_space(8.0);
@@ -514,7 +516,7 @@ impl App {
                         self.list_pick = None;
                     }
                     let counts = self.sidebar_counts();
-                    let r = nav_row(ui, "", &tr!("nav-picks"), Some(counts.picks), self.source == Source::Picks);
+                    let r = nav_row(ui, "", &tr!("nav-picks"), Some(counts.picks), self.source == Source::Picks).on_hover_text(tr!("nav-picks-hint"));
                     paint_flag(ui.painter(), Pos2::new(r.rect.left() + 18.0, r.rect.center().y), 7.0, t().pick, t().pick);
                     if r.clicked() {
                         self.source = Source::Picks;
@@ -1603,7 +1605,7 @@ impl App {
         }
         let c = img.left_top() + egui::vec2(18.0, 18.0);
         let check_r = Rect::from_center_size(c, Vec2::splat(30.0));
-        let check = ui.interact(check_r, egui::Id::new(("chk", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let check = ui.interact(check_r, egui::Id::new(("chk", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("tile-select-hint"));
         let p = ui.painter();
         if selected {
             p.circle_filled(c, 10.0, t().accent);
@@ -1652,7 +1654,8 @@ impl App {
                 let c = base + egui::vec2(i as f32 * step, 0.0);
                 let cell = ui
                     .interact(Rect::from_center_size(c, egui::vec2(step, 24.0)), egui::Id::new(("star", id, i)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr!("stars-hint"));
                 let n = i + 1;
                 let lit = hover_n.map_or(n <= current, |h| i <= h);
                 let fill = if lit { t().star } else { Color32::from_black_alpha(60) };
