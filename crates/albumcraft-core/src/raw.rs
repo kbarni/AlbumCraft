@@ -77,7 +77,9 @@ pub fn preview_scaled(path: &str, max_dim: u32) -> Option<image::RgbaImage> {
     let data = read_file(path)?;
     let &(off, _, _) = candidates(&data).first()?;
     let stream = data.get(off..)?;
-    let head = crate::imaging::jpeg_head_of(stream)?;
+    let mut head = crate::imaging::jpeg_head_of(stream)?;
+    // a preview with no colour mark of its own is in the camera's colour space
+    head.adobe_rgb |= head.icc.is_none() && crate::cms::exif_adobe_rgb(&data);
     let turn = raw_orientation(&data).map(orientation_number).unwrap_or(head.orientation);
     crate::imaging::decode_jpeg_scaled(stream, &head, max_dim, turn)
 }
@@ -104,10 +106,13 @@ pub fn preview(path: &str) -> Option<DynamicImage> {
         let Ok(mut dec) = image::codecs::jpeg::JpegDecoder::new(Cursor::new(stream)) else { continue };
         let own = dec.orientation().unwrap_or(Orientation::NoTransforms);
         let icc = dec.icc_profile().ok().flatten();
+        // a preview with no colour mark of its own is in the camera's colour space
+        let adobe_rgb = icc.is_none()
+            && (dec.exif_metadata().ok().flatten().is_some_and(|e| crate::cms::exif_adobe_rgb(&e)) || crate::cms::exif_adobe_rgb(&data));
         if let Ok(mut img) = DynamicImage::from_decoder(dec) {
             img.apply_orientation(orientation.unwrap_or(own));
-            if let Some(t) = icc.as_deref().and_then(|p| crate::cms::to_srgb(crate::cms::Source::Icc(p))) {
-                // some cameras write the preview in Adobe RGB, with its profile
+            if let Some(t) = crate::cms::source_of(icc.as_deref(), adobe_rgb).and_then(crate::cms::to_srgb) {
+                // some cameras write the preview in Adobe RGB, with its profile or only in the EXIF
                 let mut rgba = img.to_rgba8();
                 crate::cms::convert_rgba8(&mut rgba, &t);
                 return Some(DynamicImage::ImageRgba8(rgba));

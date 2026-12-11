@@ -6,7 +6,10 @@
 //! features and every copy made from the picture then show the right colours. Exported JPEGs
 //! say so with an sRGB profile (`srgb_icc`).
 //!
-//! Left as they are: pictures without a profile (taken as sRGB), sRGB ones, and profiles that
+//! A picture with no profile whose EXIF marks it Adobe RGB (ColorSpace "uncalibrated" with the
+//! interoperability index `R03`, as cameras set to Adobe RGB write it) is read as Adobe RGB.
+//!
+//! Left as they are: pictures without a profile or such a mark (taken as sRGB), sRGB ones, and profiles that
 //! can't apply to the decoded RGB samples (CMYK, Lab, broken ones). Gray profiles are applied to
 //! the gray samples, spread over R, G and B.
 
@@ -23,6 +26,25 @@ pub enum Source<'a> {
     /// An ITU-T H.273 colour description (HEIF / AVIF `nclx`): colour primaries and transfer
     /// characteristics. `linear`: the samples were already decoded to linear light (PQ, HLG).
     Cicp { primaries: u16, transfer: u16, linear: bool },
+    /// Adobe RGB (1998), marked only in the EXIF (see `exif_adobe_rgb`).
+    AdobeRgb,
+}
+
+/// A picture's colours: its ICC profile, else Adobe RGB when `adobe_rgb` (its EXIF says so),
+/// else None (sRGB). The profile wins over the EXIF mark.
+pub fn source_of(icc: Option<&[u8]>, adobe_rgb: bool) -> Option<Source<'_>> {
+    match icc {
+        Some(p) => Some(Source::Icc(p)),
+        None if adobe_rgb => Some(Source::AdobeRgb),
+        None => None,
+    }
+}
+
+/// Whether an EXIF block (TIFF data, with or without the `Exif\0\0` prefix) marks the picture
+/// Adobe RGB: ColorSpace 0xFFFF (uncalibrated) and InteropIndex `R03` (DCF's Adobe RGB option).
+pub fn exif_adobe_rgb(exif: &[u8]) -> bool {
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+    craft_metadata::compat_orientation::summarize(tiff).adobe_rgb_hint
 }
 
 /// The transform from a source to sRGB, None when there is nothing to do (sRGB already) or
@@ -33,6 +55,7 @@ pub fn to_srgb(source: Source) -> Option<Arc<Transform>> {
     let key = match source {
         Source::Icc(bytes) => bytes.to_vec(),
         Source::Cicp { primaries, transfer, linear } => [b"cicp".as_slice(), &primaries.to_be_bytes(), &transfer.to_be_bytes(), &[linear as u8]].concat(),
+        Source::AdobeRgb => b"exif-adobe-rgb".to_vec(),
     };
     let cache = CACHE.get_or_init(Default::default);
     if let Some(t) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
@@ -58,6 +81,7 @@ fn build(source: Source) -> Option<Transform> {
             }
         }
         Source::Cicp { primaries, transfer, linear } => craft_cms::builtin::cicp_rgb(primaries, transfer, linear)?,
+        Source::AdobeRgb => Builtin::AdobeRgbCompat.profile().clone(),
     };
     let srgb = Builtin::Srgb.profile();
     if profile.same_colors(srgb) {
@@ -130,7 +154,7 @@ pub fn icc_from_jpeg_chunks(chunks: &[Vec<u8>]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn p3() -> Vec<u8> {
@@ -169,6 +193,60 @@ mod tests {
         let mut d = vec![40000u16, 20000, 10000, 65535];
         rgb16_to_srgb(&mut d, 4, Some(Source::Icc(&p3())));
         assert!(d[0] > 42000 && d[3] == 65535, "{d:?}");
+    }
+
+    /// A little-endian EXIF block (TIFF data) as a camera set to Adobe RGB writes it: ColorSpace
+    /// `color_space` in the Exif directory and, when `interop` is given, an interoperability
+    /// directory with that InteropIndex.
+    pub(crate) fn exif_marked(color_space: u16, interop: Option<&[u8; 4]>) -> Vec<u8> {
+        let entry = |tag: u16, typ: u16, count: u32, value: [u8; 4]| [&tag.to_le_bytes()[..], &typ.to_le_bytes(), &count.to_le_bytes(), &value].concat();
+        let mut b = b"II\x2a\0\x08\0\0\0".to_vec();
+        // IFD0 at 8: the Exif directory's place (26)
+        b.extend(1u16.to_le_bytes());
+        b.extend(entry(0x8769, 4, 1, 26u32.to_le_bytes()));
+        b.extend(0u32.to_le_bytes());
+        // the Exif directory at 26: ColorSpace, then the interoperability directory's place (56)
+        let n = 1 + interop.is_some() as u16;
+        b.extend(n.to_le_bytes());
+        let cs = color_space.to_le_bytes();
+        b.extend(entry(0xA001, 3, 1, [cs[0], cs[1], 0, 0]));
+        if interop.is_some() {
+            b.extend(entry(0xA005, 4, 1, 56u32.to_le_bytes()));
+        }
+        b.extend(0u32.to_le_bytes());
+        if let Some(index) = interop {
+            assert_eq!(b.len(), 56);
+            b.extend(1u16.to_le_bytes());
+            b.extend(entry(0x0001, 2, 4, *index));
+            b.extend(0u32.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn adobe_rgb_is_read_from_the_exif_mark() {
+        let adobe = exif_marked(0xFFFF, Some(b"R03\0"));
+        assert!(exif_adobe_rgb(&adobe));
+        assert!(exif_adobe_rgb(&[b"Exif\0\0".as_slice(), &adobe].concat()), "with the JPEG segment's prefix");
+        assert!(!exif_adobe_rgb(&exif_marked(1, Some(b"R03\0"))), "ColorSpace sRGB");
+        assert!(!exif_adobe_rgb(&exif_marked(0xFFFF, Some(b"R98\0"))), "sRGB's interoperability index");
+        assert!(!exif_adobe_rgb(&exif_marked(0xFFFF, None)), "uncalibrated alone says nothing");
+        assert!(!exif_adobe_rgb(b"II*\0"), "a cut block");
+        // the embedded profile wins over the mark
+        let p3 = p3();
+        assert!(matches!(source_of(Some(&p3), true), Some(Source::Icc(_))));
+        assert!(matches!(source_of(None, true), Some(Source::AdobeRgb)));
+        assert!(source_of(None, false).is_none());
+    }
+
+    #[test]
+    fn adobe_rgb_greens_are_turned_into_srgb() {
+        // Adobe RGB's green is far beyond sRGB's: a mid green loses its red (below 0, clipped), gray stays gray
+        let mut img = RgbaImage::from_raw(2, 1, vec![60, 180, 60, 255, 128, 128, 128, 255]).unwrap();
+        rgba8_to_srgb(&mut img, Some(Source::AdobeRgb));
+        let (g, gray) = (&img.as_raw()[..4], &img.as_raw()[4..]);
+        assert!(g[0] < 10 && g[1].abs_diff(181) <= 2 && g[2].abs_diff(42) <= 3, "{g:?}");
+        assert!(gray[0].abs_diff(128) <= 1 && gray[0] == gray[1] && gray[1] == gray[2], "{gray:?}");
     }
 
     #[test]
