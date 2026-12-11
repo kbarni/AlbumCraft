@@ -448,9 +448,9 @@ impl App {
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(&mut self.filter.hide_rejects, tr!("bar-hide-rejects"));
+                            ui.checkbox(&mut self.filter.hide_rejects, tr!("bar-hide-rejects")).on_hover_text(tr!("bar-hide-rejects-hint"));
                             self.people_filter_menu(ui);
-                            if ui.button(tr!("menu-trash-rejects")).clicked() {
+                            if ui.button(tr!("menu-trash-rejects")).on_hover_text(tr!("menu-trash-rejects-hint")).clicked() {
                                 self.ask_trash_rejects();
                                 ui.close();
                             }
@@ -493,7 +493,9 @@ impl App {
                         ui.menu_button(RichText::new(icons::MENU).size(17.0), |ui| {
                             ui.set_min_width(190.0);
                             self.app_menu_items(ui);
-                        });
+                        })
+                        .response
+                        .on_hover_text(tr!("app-menu-hint"));
                     });
                 });
                 ui.add_space(8.0);
@@ -514,7 +516,7 @@ impl App {
                         self.list_pick = None;
                     }
                     let counts = self.sidebar_counts();
-                    let r = nav_row(ui, "", &tr!("nav-picks"), Some(counts.picks), self.source == Source::Picks);
+                    let r = nav_row(ui, "", &tr!("nav-picks"), Some(counts.picks), self.source == Source::Picks).on_hover_text(tr!("nav-picks-hint"));
                     paint_flag(ui.painter(), Pos2::new(r.rect.left() + 18.0, r.rect.center().y), 7.0, t().pick, t().pick);
                     if r.clicked() {
                         self.source = Source::Picks;
@@ -1315,9 +1317,15 @@ impl App {
                                     resp.dnd_set_drag_payload(DraggedPictures(ids));
                                 }
                                 let hovered = resp.contains_pointer();
-                                self.paint_tile(ui, rect, id, hovered);
+                                let badge = self.paint_tile(ui, rect, id, hovered);
                                 let action = self.tile_buttons(ui, rect, id, hovered);
-                                if action == TileAction::Check {
+                                let stack_clicked = badge.is_some_and(|b| {
+                                    let tip = if self.stack_is_open(id) { tr!("stack-close") } else { tr!("stack-open") };
+                                    ui.interact(b, egui::Id::new(("stack", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+                                });
+                                if stack_clicked {
+                                    self.toggle_stacks(&[id]);
+                                } else if action == TileAction::Check {
                                     let mut m = ui.input(|i| i.modifiers);
                                     m.command = true;
                                     m.shift = false;
@@ -1522,7 +1530,8 @@ impl App {
         inner.response
     }
 
-    fn paint_tile(&self, ui: &egui::Ui, rect: Rect, id: usize, hovered: bool) {
+    /// Draws a tile; returns its stack badge (to click), when it is a stack's.
+    fn paint_tile(&self, ui: &egui::Ui, rect: Rect, id: usize, hovered: bool) -> Option<Rect> {
         let p = ui.painter();
         let selected = self.selection.contains(&id);
         let radius = 6u8;
@@ -1580,16 +1589,28 @@ impl App {
         if rating > 0 && img.width() > 70.0 && !stars_shown {
             paint_rating(p, Pos2::new(x - 6.0, y), rating, 5.0, Color32::from_black_alpha(140));
         }
-        // a video: its length in a pill at the bottom right (the edited mark beside it)
+        // a stack: how many pictures, in a pill at the bottom right (the others beside it)
         let mut right = img.right();
+        let mut badge = None;
+        if let Some(n) = self.stack_size(id)
+            && img.width() >= 48.0
+        {
+            let corner = Pos2::new(img.right() - 6.0, img.bottom() - 6.0);
+            let over = ui.ctx().pointer_hover_pos().is_some_and(|at| Rect::from_min_max(corner - egui::vec2(48.0, 18.0), corner).contains(at));
+            let r = crate::stacks_view::paint_stack_badge(p, corner, n, self.stack_is_open(id), over);
+            right = r.left() - 4.0 + 6.0;
+            badge = Some(r);
+        }
+        // a video: its length in a pill at the bottom right (the edited mark beside it)
         if self.photos.get(id).is_some_and(|p| crate::video::is_video(&p.key)) && img.width() >= 48.0 {
-            right = paint_video_badge(p, Pos2::new(img.right() - 6.0, img.bottom() - 6.0), self.durations.get(&id).copied()) - 4.0;
+            right = paint_video_badge(p, Pos2::new(right - 6.0, img.bottom() - 6.0), self.durations.get(&id).copied()) - 4.0;
         }
         if m.is_some_and(|m| !m.edits.is_empty()) {
             let c = Pos2::new(right - 12.0, img.bottom() - 12.0);
             p.circle_filled(c, 5.0, Color32::from_rgb(80, 190, 110));
             p.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::WHITE));
         }
+        badge
     }
 
     /// The check circle (top left), the reject and pick buttons (top right) and, on hover, five
@@ -1603,7 +1624,7 @@ impl App {
         }
         let c = img.left_top() + egui::vec2(18.0, 18.0);
         let check_r = Rect::from_center_size(c, Vec2::splat(30.0));
-        let check = ui.interact(check_r, egui::Id::new(("chk", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let check = ui.interact(check_r, egui::Id::new(("chk", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("tile-select-hint"));
         let p = ui.painter();
         if selected {
             p.circle_filled(c, 10.0, t().accent);
@@ -1652,7 +1673,8 @@ impl App {
                 let c = base + egui::vec2(i as f32 * step, 0.0);
                 let cell = ui
                     .interact(Rect::from_center_size(c, egui::vec2(step, 24.0)), egui::Id::new(("star", id, i)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr!("stars-hint"));
                 let n = i + 1;
                 let lit = hover_n.map_or(n <= current, |h| i <= h);
                 let fill = if lit { t().star } else { Color32::from_black_alpha(60) };

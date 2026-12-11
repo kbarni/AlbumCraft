@@ -135,6 +135,32 @@ impl App {
         }
     }
 
+    /// A stacked picture: its stack's files (by extension), the one shown marked; a click shows
+    /// another one in the editor (it joins the pictures the editor steps through).
+    fn info_stack(&mut self, ui: &mut egui::Ui, id: usize) {
+        let Some(members) = self.stacks.members(id).map(<[usize]>::to_vec) else { return };
+        let mut go = None;
+        ui.horizontal_top(|ui| {
+            name_cell(ui, &tr!("info-stack"));
+            ui.horizontal_wrapped(|ui| {
+                for m in members {
+                    let Some(p) = self.photos.get(m) else { continue };
+                    let ext = std::path::Path::new(&p.key).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+                    if ui.selectable_label(m == id, RichText::new(ext).size(12.0)).on_hover_text(p.name.as_str()).clicked() && m != id {
+                        go = Some(m);
+                    }
+                }
+            });
+        });
+        if let Some(m) = go {
+            if !self.edit.list.contains(&m) {
+                let at = self.edit.list.iter().position(|&x| x == id).map_or(self.edit.list.len(), |i| i + 1);
+                self.edit.list.insert(at, m);
+            }
+            self.set_edit_photo(m);
+        }
+    }
+
     fn info_properties(&mut self, ui: &mut egui::Ui, id: usize) {
         if !self.info_section(ui, "properties", &tr!("info-properties"), true) {
             return;
@@ -194,6 +220,7 @@ impl App {
         }
         row(ui, &tr!("info-text-found"), self.server_people.texts.get(&p.key).cloned());
         row(ui, &tr!("info-file"), Some([format, Some(fmt_bytes(p.bytes))].into_iter().flatten().collect::<Vec<_>>().join(" · ")));
+        self.info_stack(ui, id);
         if let Some(c) = c {
             let focal = c.focal_mm.map(|f| match c.focal_35mm {
                 Some(e) if e as f64 != f.round() => tr!("info-focal-35", f = num(f, 1), e = e),

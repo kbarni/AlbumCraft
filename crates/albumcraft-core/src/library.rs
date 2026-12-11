@@ -329,6 +329,16 @@ pub struct Store {
     /// The date scrubber beside the grid is hidden (its button at the top right of the grid).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scrubber_hidden: bool,
+    /// Pictures whose names differ only in the extension (a raw file and its JPEG) are not
+    /// shown as one stack (`stacks.rs`; Settings › Folders).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_stacks: bool,
+    /// Stacks the user took apart: a stack with any of these pictures is not made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unstacked: Vec<String>,
+    /// Pictures the user made the cover of their stack.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stack_covers: Vec<String>,
     /// The editor's Edit tab opens on its sliders (Advanced) rather than the one-click fixes.
     pub edit_advanced: bool,
     /// The editor's histogram shows the red, green and blue curves rather than luminance.
@@ -608,6 +618,9 @@ impl Default for Store {
             hot_folder_on: false,
             hot_folder_show: false,
             scrubber_hidden: false,
+            no_auto_stacks: false,
+            unstacked: vec![],
+            stack_covers: vec![],
             edit_advanced: false,
             hist_rgb: false,
             steps_h: 0.0,
@@ -1248,7 +1261,19 @@ impl Store {
         relist(&mut self.excluded, &new_path);
         relist(&mut self.faces_excluded, &new_path);
         relist(&mut self.imported_ini, &new_path);
+        relist(&mut self.unstacked, &new_path);
+        relist(&mut self.stack_covers, &new_path);
         crate::video::sync_posters(&self.meta);
+    }
+
+    /// The window's pictures (`photos`, by index) as stacks (`stacks.rs`): those whose names
+    /// differ only in the extension, as the user left them. None when that is turned off.
+    pub fn stacks_of(&self, photos: &[Photo]) -> crate::stacks::Stacks {
+        if self.no_auto_stacks {
+            return Default::default();
+        }
+        let choices = crate::stacks::Choices { unstacked: &self.unstacked, covers: &self.stack_covers };
+        crate::stacks::Stacks::new(crate::stacks::by_name(photos.iter().enumerate().map(|(id, p)| (id, p.key.as_str())), choices))
     }
 
     /// The entry of `faces_excluded` that keeps this picture or folder out of face detection:
@@ -1430,19 +1455,22 @@ pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bo
 
 /// The pictures in `dir` and its folders (four levels down at most, left-out ones passed over):
 /// path, size, date modified. For watching a folder: cheaper than a scan, nothing sorted.
-pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)> {
-    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) {
-        if depth > 4 || is_excluded(dir, excluded) {
-            return;
-        }
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+pub fn picture_files(dir: &Path, excluded: &[String]) -> std::io::Result<Vec<(String, u64, i64)>> {
+    picture_files_with_metadata(dir, excluded, &std::fs::DirEntry::metadata)
+}
+
+fn picture_files_with_metadata(dir: &Path, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>) -> std::io::Result<Vec<(String, u64, i64)>> {
+    fn walk(entries: std::fs::ReadDir, depth: usize, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>, out: &mut Vec<(String, u64, i64)>) {
+        for entry in entries.flatten() {
             let path = entry.path();
             if is_skipped_name(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            let Ok(md) = entry.metadata() else { continue };
+            let Ok(md) = metadata(&entry) else { continue };
             if md.is_dir() {
-                walk(&path, depth + 1, excluded, out);
+                if depth < 4 && !is_excluded(&path, excluded) && let Ok(entries) = std::fs::read_dir(&path) {
+                    walk(entries, depth + 1, excluded, metadata, out);
+                }
             } else if is_picture_file(&path, &md) {
                 let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 out.push((path.to_string_lossy().into_owned(), md.len(), modified));
@@ -1450,8 +1478,10 @@ pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)>
         }
     }
     let mut out = vec![];
-    walk(dir, 0, excluded, &mut out);
-    out
+    if !is_excluded(dir, excluded) {
+        walk(std::fs::read_dir(dir)?, 0, excluded, metadata, &mut out);
+    }
+    Ok(out)
 }
 
 /// What watching a folder found since the last look (`Watch::look`).
@@ -1466,9 +1496,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Look at the files now: the new (or changed) ones that have stopped changing. The files
-    /// there at the first look are not new.
-    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Vec<String> {
+    /// Request a refresh for a removal or for files that have stopped changing. The result
+    /// lists the new (or changed) files to announce. The first look only seeds the watcher.
+    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Option<Vec<String>> {
         let mut new = vec![];
         let mut growing = HashMap::new();
         let mut known = HashMap::new();
@@ -1480,14 +1510,23 @@ impl Watch {
                 new.push(path.clone());
                 known.insert(path, now);
             } else {
+                if let Some(previous) = self.known.get(&path) {
+                    known.insert(path.clone(), *previous);
+                }
                 growing.insert(path, now);
             }
         }
+        let removed = self.known.keys().any(|path| !known.contains_key(path));
         self.started = true;
         self.known = known;
         self.growing = growing;
         new.sort();
-        new
+        (removed || !new.is_empty()).then_some(new)
+    }
+
+    /// A scan triggered by a removal can overlap new files that are still growing.
+    pub fn is_growing_new(&self, path: &str) -> bool {
+        self.growing.contains_key(path) && !self.known.contains_key(path)
     }
 }
 
@@ -2065,15 +2104,89 @@ mod ini_tests {
     fn watch_reports_new_files_once_they_stop_growing() {
         let f = |p: &str, size: u64| (p.to_string(), size, 100);
         let mut w = Watch::default();
-        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_none());
         // b.jpg is being written
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_empty());
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), vec!["/hot/b.jpg"]);
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_none());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), Some(vec!["/hot/b.jpg".into()]));
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
         // written again in place
-        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), vec!["/hot/a.jpg"]);
+        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), Some(vec!["/hot/a.jpg".into()]));
+    }
+
+    #[test]
+    fn watch_reports_removals_without_announcing_a_growing_file() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(vec![("old.jpg".into(), 5, 10)]), None);
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec![]));
+        assert!(watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec!["shot.jpg".into()]));
+        assert!(!watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![]), Some(vec![]));
+        assert_eq!(watch.look(vec![]), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hot_folder_skips_an_unreadable_subdirectory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = dir.path().join("unreadable");
+        let old = dir.path().join("old.jpg");
+        let new = dir.path().join("new.jpg");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = std::fs::read_dir(&hidden).err().map(|e| e.kind());
+        let mut watch = Watch::default();
+        let first = picture_files(dir.path(), &[]);
+        std::fs::remove_file(old).unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        let second = picture_files(dir.path(), &[]);
+        let third = picture_files(dir.path(), &[]);
+        let root_error = picture_files(&hidden, &[]).unwrap_err().kind();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied, Some(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(root_error, std::io::ErrorKind::PermissionDenied);
+        assert_eq!(watch.look(first.unwrap()), None);
+        assert_eq!(watch.look(second.unwrap()), Some(vec![]));
+        assert_eq!(watch.look(third.unwrap()), Some(vec![new.to_string_lossy().into_owned()]));
+    }
+
+    #[test]
+    fn hot_folder_skips_a_file_deleted_before_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.jpg");
+        let kept = dir.path().join("kept.jpg");
+        std::fs::write(&gone, b"gone").unwrap();
+        std::fs::write(&kept, b"kept").unwrap();
+        let found = picture_files_with_metadata(dir.path(), &[], &|entry| {
+            if entry.path() == gone {
+                std::fs::remove_file(&gone)?;
+            }
+            // on Windows `DirEntry::metadata` answers from the listing, even for a file gone since
+            std::fs::metadata(entry.path())
+        }).unwrap();
+        assert!(!gone.exists());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, kept.to_string_lossy());
+    }
+
+    #[test]
+    fn hot_folder_keeps_its_observation_when_the_root_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("watched");
+        let unplugged = dir.path().join("unplugged");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("old.jpg"), b"old").unwrap();
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
+        std::fs::rename(&root, &unplugged).unwrap();
+        assert_eq!(picture_files(&root, &[]).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::rename(&unplugged, &root).unwrap();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
     }
 
     #[test]

@@ -608,8 +608,8 @@ empty-add-hint = Die Fotos eines Ordners dort anzeigen, wo sie liegen, ohne sie 
 folder-play-hint = Diesen Ordner als Diashow abspielen
 folder-edit-hint = Bildunterschrift und Beschreibung ändern
 folder-map-hint = Diesen Ordner auf der Karte anzeigen
-tile-pick-hint = Als Favorit markieren (P)
-tile-reject-hint = Ablehnen (X)
+tile-pick-hint = Als Favorit markieren (P): dieses Foto als eines der besten kennzeichnen. Favoriten in der Seitenleiste zeigt sie alle.
+tile-reject-hint = Ablehnen (X): dieses Foto als unerwünscht kennzeichnen. Nichts wird gelöscht: Es wird abgeblendet, der Filter kann es ausblenden, und über das Menü können Sie abgelehnte Fotos in den Papierkorb legen, wenn Sie es wünschen. Erneut X hebt es auf.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -702,8 +702,17 @@ output-movie = Film
 output-movie-tip = Einen Film erstellen
 
 bar-clear-hint = Auswahl aufheben (Esc)
-bar-pick-hint = Als Favorit markieren / Favorit entfernen (P)
-bar-reject-hint = Ablehnen / Ablehnung aufheben (X)
+bar-pick-hint = Als Favorit markieren / Favorit entfernen (P): die Fotos als die besten kennzeichnen. Favoriten in der Seitenleiste zeigt sie alle.
+bar-reject-hint = Ablehnen / Ablehnung aufheben (X): die Fotos als unerwünscht kennzeichnen. Nichts wird gelöscht: Sie werden abgeblendet, der Filter kann sie ausblenden, und über das Menü können Sie abgelehnte Fotos in den Papierkorb legen, wenn Sie es wünschen. U entfernt die Markierung als Favorit oder abgelehnt.
+stars-hint = Bewertung von 1 bis 5 Sternen (Tasten 1–5; 0 entfernt sie). Ein Klick auf die aktuelle Bewertung entfernt sie.
+tile-select-hint = Dieses Foto auswählen (Strg+Klick auf Fotos fügt zur Auswahl hinzu, Umschalt+Klick wählt einen Bereich, Strg+A wählt alles)
+nav-picks-hint = Die Fotos, die Sie mit der Fahne als Favorit markiert haben (P)
+bar-hide-rejects-hint = Als abgelehnt markierte Fotos (X) nicht anzeigen. Sie werden nicht gelöscht.
+bar-to-album-hint = Diese Fotos einem Album oder einem neuen Album hinzufügen. Sie können sie auch auf ein Album in der Seitenleiste ziehen.
+bar-tag-pictures-hint = Stichwörter und Personen: diesen Fotos hinzufügen oder entfernen
+app-menu-hint = Menü: Bibliotheksordner, Stichwörter, abgelehnte Fotos, Einstellungen (Strg+,) und mehr
+edit-back-hint = Zurück zur Bibliothek (Esc)
+edit-redo-hint = Die rückgängig gemachte Änderung wiederherstellen (Strg+Umschalt+Z oder Strg+Y)
 bar-rotate-left = Nach links drehen (Strg+[)
 bar-rotate-right = Nach rechts drehen (Strg+])
 bar-location = Ort festlegen: wo diese Fotos aufgenommen wurden, auf einer Karte
@@ -942,8 +951,8 @@ edit-original = Original
 edit-original-hint = Gedrückt halten, um das Foto ohne Ihre Bearbeitungen zu sehen (oder O gedrückt halten)
 edit-slideshow = Diashow
 edit-fullscreen-hint = Vollbild (F11): ab diesem Foto eines nach dem anderen, mit Musik
-edit-next = Nächstes Foto
-edit-previous = Vorheriges Foto
+edit-next = Nächstes Foto (→)
+edit-previous = Vorheriges Foto (←)
 edit-position = { $n } von { $total }
 edit-tab-edit = Bearbeiten
 edit-tab-presets = Voreinstellungen
@@ -2288,3 +2297,25 @@ immich-write-retry = Unterbrochene Änderung wiederholen
 immich-leave-failed = Der Immich-Server bleibt angezeigt: Seine Notizen und ausstehenden Änderungen konnten nicht gespeichert werden, daher wurde nichts geschlossen und nichts ging verloren. { $error }
 immich-write-discard = Ausstehende Änderung verwerfen
 immich-write-permission-changed = Einige ausstehende Änderungen konnten nicht gesendet werden, weil sich die Zugriffsrechte in Immich geändert haben.
+
+## Stacks
+info-stack = Stapel
+stack-open = Stapel öffnen
+stack-close = Stapel schließen
+stack-make-cover = Oben auf den Stapel legen
+stack-unstack = Stapel auflösen
+stack-unstack-hint = Diese Bilder wieder einzeln zeigen
+stack-unstacked = { $n ->
+    [one] Stapel aufgelöst
+   *[other] { $n } Stapel aufgelöst
+}
+stack-cover-set = { $name } liegt jetzt oben auf seinem Stapel
+rename-stack-too = { $n ->
+    [one] Das andere Bild seines Stapels bekommt denselben Namen.
+   *[other] Die { $n } anderen Bilder seines Stapels bekommen denselben Namen.
+}
+menu-open-stacks = Alle Stapel öffnen
+menu-close-stacks = Alle Stapel schließen
+settings-stacks = Stapel
+settings-stacks-by-name = Bilder stapeln, die sich nur in der Endung unterscheiden
+settings-stacks-by-name-hint = Eine RAW-Datei und ihr JPEG (DSC_0001.NEF und DSC_0001.JPG) oder ein Foto und sein Live-Photo-Video werden als ein Bild mit einer Anzahl gezeigt. Das JPEG liegt oben.

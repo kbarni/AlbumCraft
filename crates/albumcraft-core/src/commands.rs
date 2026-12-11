@@ -339,7 +339,7 @@ pub fn specs() -> Vec<Spec> {
         },
         Spec {
             name: "search_photos",
-            description: "Find pictures. All filters are optional and combine. Words in `query` must all appear in the file or folder name, caption, tags, people or place (the name set for it, or the nearest city, its region and country).",
+            description: "Find pictures. All filters are optional and combine. Words in `query` must all appear in the file or folder name, caption, tags, people or place (the name set for it, or the nearest city, its region and country). Each picture lists its `stack` (pictures whose names differ only in the extension, such as a raw file and its JPEG, the one shown on top first), or null.",
             schema: || {
                 json!({ "type": "object", "properties": {
                     "query": { "type": "string" },
@@ -502,7 +502,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "trash_rejected",
-            description: "Move the files of rejected pictures (flag \"reject\") to the system's trash: they are removed from their folders, and the user can get them back from the trash until it is emptied. Only rejected pictures are moved. Ask the user first, then call with confirm: true. Without `keys`, every rejected picture of the library.",
+            description: "Move the files of rejected pictures (flag \"reject\") to the system's trash: they are removed from their folders, and the user can get them back from the trash until it is emptied. Only rejected pictures are moved, with the rest of the stack of a rejected one shown on top of its stack (its raw file, its Live Photo video; see `stack` in search_photos). Ask the user first, then call with confirm: true. Without `keys`, every rejected picture of the library.",
             schema: || json!({ "type": "object", "properties": {
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "Rejected pictures to move (default: all rejected pictures)" },
                 "confirm": { "type": "boolean", "description": "Must be true: the user agreed to move these files to the trash" }
@@ -1031,7 +1031,28 @@ fn summary(host: &dyn Host, id: usize) -> Value {
         })).collect::<Vec<_>>()),
         "edits": m.map(|m| m.edits.len()).unwrap_or(0),
         "date_taken_set": m.and_then(|m| m.taken).map(|d| d.to_iso()),
+        "stack": stack_of(host, id),
     })
+}
+
+/// The pictures of this picture's stack (`stacks.rs`), the one shown on top first; null when
+/// it is in none. Only its folder is looked at: a stack is in one folder.
+fn stack_of(host: &dyn Host, id: usize) -> Value {
+    let photos = host.photos();
+    stack_ids(host, id).map(|s| json!(s.iter().filter_map(|&i| photos.get(i)).map(|p| p.key.as_str()).collect::<Vec<_>>())).unwrap_or(Value::Null)
+}
+
+/// The ids of this picture's stack, the cover first (`stack_of`).
+fn stack_ids(host: &dyn Host, id: usize) -> Option<Vec<usize>> {
+    let store = host.store();
+    if store.no_auto_stacks {
+        return None;
+    }
+    let photos = host.photos();
+    let folder = photos.get(id).and_then(|p| host.folders().get(p.folder))?;
+    let choices = crate::stacks::Choices { unstacked: &store.unstacked, covers: &store.stack_covers };
+    let pictures = folder.photos.iter().filter_map(|&i| Some((i, photos.get(i)?.key.as_str())));
+    crate::stacks::by_name(pictures, choices).into_iter().find(|s| s.contains(&id))
 }
 
 fn iso(ts: i64) -> String {
@@ -2097,6 +2118,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             if chosen.is_empty() {
                 return Err("no picture is rejected".into());
             }
+            // a rejected stack's cover takes its stack
+            let mut chosen: Vec<usize> = chosen.iter().flat_map(|&id| stack_ids(host, id).filter(|s| s[0] == id).unwrap_or_else(|| vec![id])).collect();
+            chosen.sort_unstable();
+            chosen.dedup();
             let files: Vec<String> = chosen.iter().map(|&id| host.photos()[id].key.clone()).collect();
             let done = library::trash_files(&files, &|_, _| true);
             host.rescan();
@@ -2717,6 +2742,22 @@ mod tests {
         use crate::geotag::Zone::{Fixed, Pictures};
         assert_eq!(["pictures", "UTC", "+02:00", "UTC-03:30", "+0530", "+2", "−05:00"].map(parse_zone), [Some(Pictures), Some(Fixed(0)), Some(Fixed(120)), Some(Fixed(-210)), Some(Fixed(330)), Some(Fixed(120)), Some(Fixed(-300))]);
         assert_eq!(["+15:00", "02:00", "+1:75"].map(parse_zone), [None, None, None]);
+    }
+
+    #[test]
+    fn pictures_differing_only_in_extension_are_one_stack() {
+        let (dir, mut h, keys) = fixture("stacks");
+        let png = keys[0].replace("beach.jpg", "BEACH.png");
+        std::fs::copy(&keys[2], &png).unwrap();
+        h.rescan();
+        let stack = |h: &mut Headless, key: &str| call(h, "get_photo", json!({ "key": key })).unwrap()["stack"].clone();
+        // the JPEG on top, compared ignoring case
+        assert_eq!(stack(&mut h, &png), json!([keys[0], png]));
+        assert_eq!(stack(&mut h, &keys[1]), Value::Null);
+        // turned off in Settings
+        h.store.no_auto_stacks = true;
+        assert_eq!(stack(&mut h, &keys[0]), Value::Null);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

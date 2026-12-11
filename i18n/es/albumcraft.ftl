@@ -608,8 +608,8 @@ empty-add-hint = Mostrar las fotos de una carpeta donde están, sin copiarlas
 folder-play-hint = Reproducir esta carpeta como presentación
 folder-edit-hint = Cambiar la leyenda y la descripción
 folder-map-hint = Mostrar esta carpeta en el mapa
-tile-pick-hint = Elegir (P)
-tile-reject-hint = Rechazar (X)
+tile-pick-hint = Elegir (P): marcar esta foto como una de las mejores. Elegidas, en la barra lateral, las muestra todas.
+tile-reject-hint = Rechazar (X): marcar esta foto como una que no quiere. No se borra nada: se atenúa, el filtro puede ocultarla y el menú puede mover las fotos rechazadas a la papelera cuando usted lo decida. X otra vez lo deshace.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -702,8 +702,17 @@ output-movie = Película
 output-movie-tip = Crear una película
 
 bar-clear-hint = Quitar la selección (Esc)
-bar-pick-hint = Elegir / dejar de elegir (P)
-bar-reject-hint = Rechazar / dejar de rechazar (X)
+bar-pick-hint = Elegir / dejar de elegir (P): marcar las fotos como las mejores. Elegidas, en la barra lateral, las muestra todas.
+bar-reject-hint = Rechazar / dejar de rechazar (X): marcar las fotos como unas que no quiere. No se borra nada: se atenúan, el filtro puede ocultarlas y el menú puede mover las fotos rechazadas a la papelera cuando usted lo decida. U quita la marca de elegida o rechazada.
+stars-hint = Valoración de 1 a 5 estrellas (teclas 1–5; 0 la quita). Un clic en la valoración actual la quita.
+tile-select-hint = Seleccionar esta foto (Ctrl+clic en fotos añade a la selección, Mayús+clic selecciona un intervalo, Ctrl+A selecciona todo)
+nav-picks-hint = Las fotos que eligió con la bandera (P)
+bar-hide-rejects-hint = No mostrar las fotos marcadas como rechazadas (X). No se borran.
+bar-to-album-hint = Añadir estas fotos a un álbum o a uno nuevo. También puede arrastrarlas a un álbum de la barra lateral.
+bar-tag-pictures-hint = Etiquetas y personas: añadirlas a estas fotos o quitarlas
+app-menu-hint = Menú: carpetas de la biblioteca, etiquetas, fotos rechazadas, ajustes (Ctrl+,) y más
+edit-back-hint = Volver a la biblioteca (Esc)
+edit-redo-hint = Recuperar el cambio deshecho (Ctrl+Mayús+Z o Ctrl+Y)
 bar-rotate-left = Girar a la izquierda (Ctrl+[)
 bar-rotate-right = Girar a la derecha (Ctrl+])
 bar-location = Definir el lugar: dónde se tomaron estas fotos, en un mapa
@@ -942,8 +951,8 @@ edit-original = Original
 edit-original-hint = Mantener pulsado para ver la foto sin sus retoques (o mantener O)
 edit-slideshow = Presentación
 edit-fullscreen-hint = Pantalla completa (F11): desde esta foto, una tras otra, con música
-edit-next = Foto siguiente
-edit-previous = Foto anterior
+edit-next = Foto siguiente (→)
+edit-previous = Foto anterior (←)
 edit-position = { $n } de { $total }
 edit-tab-edit = Editar
 edit-tab-presets = Ajustes preestablecidos
@@ -2288,3 +2297,25 @@ immich-write-retry = Reintentar el cambio interrumpido
 immich-leave-failed = El servidor Immich sigue mostrándose: sus notas y cambios pendientes no se pudieron guardar, así que no se cerró ni se perdió nada. { $error }
 immich-write-discard = Descartar el cambio pendiente
 immich-write-permission-changed = Algunos cambios pendientes no se pudieron enviar porque el acceso cambió en Immich.
+
+## Stacks
+info-stack = Pila
+stack-open = Abrir pila
+stack-close = Cerrar pila
+stack-make-cover = Poner encima de la pila
+stack-unstack = Deshacer la pila
+stack-unstack-hint = Volver a mostrar estas fotos por separado
+stack-unstacked = { $n ->
+    [one] Pila deshecha
+   *[other] { $n } pilas deshechas
+}
+stack-cover-set = { $name } está ahora encima de su pila
+rename-stack-too = { $n ->
+    [one] La otra foto de su pila recibe el mismo nombre.
+   *[other] Las { $n } otras fotos de su pila reciben el mismo nombre.
+}
+menu-open-stacks = Abrir todas las pilas
+menu-close-stacks = Cerrar todas las pilas
+settings-stacks = Pilas
+settings-stacks-by-name = Apilar las fotos que solo difieren en la extensión
+settings-stacks-by-name-hint = Un archivo RAW y su JPEG (DSC_0001.NEF y DSC_0001.JPG), o una foto y su vídeo Live Photo, se muestran como una sola foto con un número. El JPEG se muestra encima.

@@ -61,6 +61,8 @@ impl App {
         }
         let key = p.key.clone();
         let keys: Vec<String> = tray.iter().filter_map(|&t| self.photos.get(t)).filter(|p| !p.is_sample()).map(|p| p.key.clone()).collect();
+        // moved whole: a stack's pictures stay together
+        let all_keys: Vec<String> = self.with_stacks(tray).iter().filter_map(|&t| self.photos.get(t)).filter(|p| !p.is_sample()).map(|p| p.key.clone()).collect();
         if self.store.immich.is_some() {
             ui.separator();
             if ui.button(format!("{} {}", icons::WEB, tr!("ctx-send-immich"))).on_hover_text(tr!("ctx-send-immich-hint")).clicked() {
@@ -95,7 +97,7 @@ impl App {
             ui.close();
         }
         if ui.button(tr!("ctx-move")).clicked() {
-            self.dialog = Some(Dialog::MoveTo { what: Moving::Pictures(keys.clone()), filter: String::new(), error: String::new() });
+            self.dialog = Some(Dialog::MoveTo { what: Moving::Pictures(all_keys), filter: String::new(), error: String::new() });
             ui.close();
         }
         if ui.button(tr!("ctx-trash")).clicked() {
@@ -259,6 +261,8 @@ impl App {
 
     /// Ask before moving these pictures to the trash.
     pub fn ask_trash(&mut self, ids: &[usize]) {
+        // a stack goes to the trash whole
+        let ids = &self.with_stacks(ids);
         let pics: Vec<&crate::library::Photo> = ids.iter().filter_map(|&id| self.photos.get(id)).filter(|p| !p.is_sample()).collect();
         if pics.is_empty() {
             self.toast(tr!("trash-samples"));
@@ -422,6 +426,16 @@ impl App {
         if let Some(ext) = &ext {
             ui.label(RichText::new(tr!("rename-keeps-ext", ext = ext.as_str())).weak());
         }
+        // a stacked picture: its stack is renamed with it, so it stays one stack
+        let stack: Vec<String> = if folder {
+            vec![]
+        } else {
+            self.key_index.get(path).and_then(|&id| self.stacks.members(id)).map(|m| m.iter().filter_map(|&i| self.photos.get(i)).map(|p| p.key.clone()).filter(|k| k != path).collect()).unwrap_or_default()
+        };
+        if !stack.is_empty() {
+            let n = stack.len();
+            ui.label(RichText::new(tr!("rename-stack-too", n = n)).weak());
+        }
         if !error.is_empty() {
             ui.colored_label(crate::theme::t().reject, error.as_str());
         }
@@ -429,8 +443,24 @@ impl App {
         let mut close = false;
         ui.horizontal(|ui| {
             if ui.button(tr!("rename-button")).clicked() || enter {
-                let to = if folder { crate::files::renamed_folder(path, name) } else { crate::files::renamed_file(path, name) };
-                match to.and_then(|to| self.move_files(vec![(path.to_string(), to)], true)) {
+                let pairs: Result<Vec<(String, String)>, String> = if folder {
+                    crate::files::renamed_folder(path, name).map(|to| vec![(path.to_string(), to)])
+                } else {
+                    // "b.jpg" typed for a.jpg names a.nef "b.nef", not "b.jpg.nef"
+                    let typed = Path::new(name.as_str());
+                    let own_ext = Path::new(path).extension().zip(typed.extension()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+                    let stem = if own_ext { typed.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { name.clone() };
+                    crate::files::renamed_file(path, name)
+                        .map(|to| vec![(path.to_string(), to)])
+                        .and_then(|mut v| {
+                            for from in &stack {
+                                let to = crate::files::renamed_file(from, &stem)?;
+                                v.push((from.clone(), to));
+                            }
+                            Ok(v)
+                        })
+                };
+                match pairs.and_then(|pairs| self.move_files(pairs, true)) {
                     Ok(()) => close = true,
                     Err(e) => *error = e,
                 }

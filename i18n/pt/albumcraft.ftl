@@ -608,8 +608,8 @@ empty-add-hint = Mostrar as fotos de uma pasta onde elas estão, sem copiá-las
 folder-play-hint = Reproduzir esta pasta como apresentação
 folder-edit-hint = Alterar a legenda e a descrição
 folder-map-hint = Mostrar esta pasta no mapa
-tile-pick-hint = Escolher (P)
-tile-reject-hint = Rejeitar (X)
+tile-pick-hint = Escolher (P): marcar esta foto como uma das melhores. Escolhidas, na barra lateral, mostra todas elas.
+tile-reject-hint = Rejeitar (X): marcar esta foto como uma que você não quer. Nada é apagado: ela fica esmaecida, o filtro pode ocultá-la e o menu pode mover as fotos rejeitadas para a lixeira quando você decidir. X de novo desfaz.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -702,8 +702,17 @@ output-movie = Filme
 output-movie-tip = Criar um filme
 
 bar-clear-hint = Limpar a seleção (Esc)
-bar-pick-hint = Escolher / desfazer a escolha (P)
-bar-reject-hint = Rejeitar / desfazer a rejeição (X)
+bar-pick-hint = Escolher / desfazer a escolha (P): marcar as fotos como as melhores. Escolhidas, na barra lateral, mostra todas elas.
+bar-reject-hint = Rejeitar / desfazer a rejeição (X): marcar as fotos como fotos que você não quer. Nada é apagado: elas ficam esmaecidas, o filtro pode ocultá-las e o menu pode mover as fotos rejeitadas para a lixeira quando você decidir. U tira a marca de escolhida ou rejeitada.
+stars-hint = Classificação de 1 a 5 estrelas (teclas 1–5; 0 a remove). Um clique na classificação atual a remove.
+tile-select-hint = Selecionar esta foto (Ctrl+clique em fotos adiciona à seleção, Shift+clique seleciona um intervalo, Ctrl+A seleciona tudo)
+nav-picks-hint = As fotos que você escolheu com a bandeira (P)
+bar-hide-rejects-hint = Não mostrar as fotos marcadas como rejeitadas (X). Elas não são apagadas.
+bar-to-album-hint = Adicionar estas fotos a um álbum ou a um novo. Você também pode arrastá-las para um álbum na barra lateral.
+bar-tag-pictures-hint = Tags e pessoas: adicioná-las a estas fotos ou removê-las
+app-menu-hint = Menu: pastas da biblioteca, tags, fotos rejeitadas, configurações (Ctrl+,) e mais
+edit-back-hint = Voltar para a biblioteca (Esc)
+edit-redo-hint = Refazer a alteração desfeita (Ctrl+Shift+Z ou Ctrl+Y)
 bar-rotate-left = Girar para a esquerda (Ctrl+[)
 bar-rotate-right = Girar para a direita (Ctrl+])
 bar-location = Definir o local: onde essas fotos foram tiradas, em um mapa
@@ -942,8 +951,8 @@ edit-original = Original
 edit-original-hint = Mantenha pressionado para ver a foto sem as suas edições (ou mantenha pressionado O)
 edit-slideshow = Apresentação
 edit-fullscreen-hint = Tela cheia (F11): a partir desta foto, uma após a outra, com música
-edit-next = Próxima foto
-edit-previous = Foto anterior
+edit-next = Próxima foto (→)
+edit-previous = Foto anterior (←)
 edit-position = { $n } de { $total }
 edit-tab-edit = Editar
 edit-tab-presets = Predefinições
@@ -2288,3 +2297,25 @@ immich-write-retry = Tentar de novo a alteração interrompida
 immich-leave-failed = O servidor Immich continua visível: as suas notas e alterações pendentes não puderam ser guardadas, por isso nada foi fechado nem perdido. { $error }
 immich-write-discard = Descartar a alteração pendente
 immich-write-permission-changed = Algumas alterações pendentes não puderam ser enviadas porque o acesso mudou no Immich.
+
+## Stacks
+info-stack = Pilha
+stack-open = Abrir pilha
+stack-close = Fechar pilha
+stack-make-cover = Pôr no topo da pilha
+stack-unstack = Desfazer a pilha
+stack-unstack-hint = Mostrar estas fotos separadamente de novo
+stack-unstacked = { $n ->
+    [one] Pilha desfeita
+   *[other] { $n } pilhas desfeitas
+}
+stack-cover-set = { $name } está agora no topo da sua pilha
+rename-stack-too = { $n ->
+    [one] A outra foto da sua pilha recebe o mesmo nome.
+   *[other] As outras { $n } fotos da sua pilha recebem o mesmo nome.
+}
+menu-open-stacks = Abrir todas as pilhas
+menu-close-stacks = Fechar todas as pilhas
+settings-stacks = Pilhas
+settings-stacks-by-name = Empilhar as fotos que só diferem na extensão
+settings-stacks-by-name-hint = Um ficheiro RAW e o seu JPEG (DSC_0001.NEF e DSC_0001.JPG), ou uma foto e o seu vídeo Live Photo, são mostrados como uma só foto com um número. O JPEG é mostrado no topo.
