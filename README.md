@@ -107,7 +107,14 @@ sudo dnf copr enable zvegelj/apps
 sudo dnf install albumcraft
 ```
 
-The repository follows stable upstream releases. Updates are available through normal DNF upgrades. Unlike the standalone release packages, these builds use Fedora's system FFmpeg, ONNX Runtime and libheif libraries. HEIC decoding requires an installed HEVC decoder plugin.
+The repository follows stable upstream releases. Updates are available through normal DNF upgrades. These packages are built and maintained outside this project: report packaging problems to the COPR's maintainer, and check that a problem also happens with an official release package before reporting it here.
+
+Unlike the standalone release packages, these builds use Fedora's system FFmpeg, ONNX Runtime and libheif libraries. Fedora leaves the HEVC (H.265) codec out of those libraries, so iPhone HEIC photos and HEVC videos don't open until you add it from [RPM Fusion](https://rpmfusion.org/Configuration) (enable its *free* repository first):
+
+```sh
+sudo dnf install libheif-freeworld                    # HEIC photos
+sudo dnf swap ffmpeg-free ffmpeg --allowerasing       # HEVC and other videos
+```
 
 ## Build from source
 
