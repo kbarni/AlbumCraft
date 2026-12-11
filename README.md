@@ -98,6 +98,17 @@ The builds are not signed. On macOS, right-click the app and choose *Open* the f
 
 AlbumCraft checks for new releases when it starts. RPM installations use DNF to apply updates.
 
+### Fedora (community COPR)
+
+Community-maintained x86_64 Fedora packages are available from the [zvegelj/apps COPR repository](https://copr.fedorainfracloud.org/coprs/zvegelj/apps/):
+
+```sh
+sudo dnf copr enable zvegelj/apps
+sudo dnf install albumcraft
+```
+
+The repository follows stable upstream releases. Updates are available through normal DNF upgrades. Unlike the standalone release packages, these builds use Fedora's system FFmpeg, ONNX Runtime and libheif libraries. HEIC decoding requires an installed HEVC decoder plugin.
+
 ## Build from source
 
 You need a recent stable Rust (the toolchain file selects `stable`).
