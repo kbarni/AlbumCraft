@@ -21,7 +21,7 @@ pub fn cover_rank(key: &str) -> u8 {
         "jpg" | "jpeg" | "jpe" => 0,
         e if crate::heif::HEIC_EXTENSIONS.contains(&e) || crate::heif::AVIF_EXTENSIONS.contains(&e) => 1,
         e if crate::raw::RAW_EXTENSIONS.contains(&e) => 3,
-        e if crate::video::is_video_extension(e) => 4,
+        e if crate::video::VIDEO_EXTENSIONS.contains(&e) => 4,
         _ => 2,
     }
 }
