@@ -48,6 +48,7 @@ pub mod rename_tx;
 pub mod immich;
 pub mod slides;
 pub mod smart_search;
+pub mod stacks;
 pub mod tag_proposals;
 pub mod tags;
 pub mod taken;

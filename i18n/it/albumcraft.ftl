@@ -608,8 +608,8 @@ empty-add-hint = Mostra le foto di una cartella dove si trovano, senza copiarle
 folder-play-hint = Riproduci questa cartella come presentazione
 folder-edit-hint = Modifica didascalia e descrizione
 folder-map-hint = Mostra questa cartella sulla mappa
-tile-pick-hint = Scegli (P)
-tile-reject-hint = Scarta (X)
+tile-pick-hint = Scegli (P): segna questa foto come una delle migliori. Scelte, nella barra laterale, le mostra tutte.
+tile-reject-hint = Scarta (X): segna questa foto come una che non vuoi. Non si elimina niente: viene attenuata, il filtro può nasconderla e il menu può spostare nel cestino le foto scartate quando lo decidi tu. Di nuovo X annulla.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -702,8 +702,17 @@ output-movie = Filmato
 output-movie-tip = Crea un filmato
 
 bar-clear-hint = Annulla la selezione (Esc)
-bar-pick-hint = Scegli / rimuovi dalle scelte (P)
-bar-reject-hint = Scarta / non scartare più (X)
+bar-pick-hint = Scegli / rimuovi dalle scelte (P): segna le foto come le migliori. Scelte, nella barra laterale, le mostra tutte.
+bar-reject-hint = Scarta / non scartare più (X): segna le foto come foto che non vuoi. Non si elimina niente: vengono attenuate, il filtro può nasconderle e il menu può spostare nel cestino le foto scartate quando lo decidi tu. U toglie il segno di scelta o scartata.
+stars-hint = Valutazione da 1 a 5 stelle (tasti 1–5; 0 la toglie). Un clic sulla valutazione attuale la toglie.
+tile-select-hint = Seleziona questa foto (Ctrl+clic sulle foto aggiunge alla selezione, Maiusc+clic seleziona un intervallo, Ctrl+A seleziona tutto)
+nav-picks-hint = Le foto che hai scelto con la bandierina (P)
+bar-hide-rejects-hint = Non mostrare le foto segnate come scartate (X). Non vengono eliminate.
+bar-to-album-hint = Aggiungi queste foto a un album o a uno nuovo. Puoi anche trascinarle su un album nella barra laterale.
+bar-tag-pictures-hint = Tag e persone: aggiungili a queste foto o toglili
+app-menu-hint = Menu: cartelle della libreria, tag, foto scartate, impostazioni (Ctrl+,) e altro
+edit-back-hint = Torna alla libreria (Esc)
+edit-redo-hint = Ripristina la modifica annullata (Ctrl+Maiusc+Z o Ctrl+Y)
 bar-rotate-left = Ruota a sinistra (Ctrl+[)
 bar-rotate-right = Ruota a destra (Ctrl+])
 bar-location = Imposta il luogo: dove sono state scattate queste foto, su una mappa
@@ -942,8 +951,8 @@ edit-original = Originale
 edit-original-hint = Tieni premuto per vedere la foto senza le tue modifiche (o tieni premuto O)
 edit-slideshow = Presentazione
 edit-fullscreen-hint = Schermo intero (F11): da questa foto, una dopo l'altra, con musica
-edit-next = Foto successiva
-edit-previous = Foto precedente
+edit-next = Foto successiva (→)
+edit-previous = Foto precedente (←)
 edit-position = { $n } di { $total }
 edit-tab-edit = Modifica
 edit-tab-presets = Preimpostazioni
@@ -2365,3 +2374,25 @@ batch-rename-undo-sidecars = { $n ->
     [one] Un file XMP è stato riscritto dopo la rinominazione ({ $names }). Annulla lo riporta com'è adesso.
    *[other] { $n } file XMP sono stati riscritti dopo la rinominazione ({ $names }). Annulla li riporta come sono adesso.
 }
+
+## Stacks
+info-stack = Pila
+stack-open = Apri la pila
+stack-close = Chiudi la pila
+stack-make-cover = Metti in cima alla pila
+stack-unstack = Disfa la pila
+stack-unstack-hint = Mostra di nuovo queste foto separatamente
+stack-unstacked = { $n ->
+    [one] Pila disfatta
+   *[other] { $n } pile disfatte
+}
+stack-cover-set = { $name } è ora in cima alla sua pila
+rename-stack-too = { $n ->
+    [one] L'altra foto della sua pila riceve lo stesso nome.
+   *[other] Le altre { $n } foto della sua pila ricevono lo stesso nome.
+}
+menu-open-stacks = Apri tutte le pile
+menu-close-stacks = Chiudi tutte le pile
+settings-stacks = Pile
+settings-stacks-by-name = Impila le foto che differiscono solo per l'estensione
+settings-stacks-by-name-hint = Un file RAW e il suo JPEG (DSC_0001.NEF e DSC_0001.JPG), o una foto e il suo video Live Photo, sono mostrati come una sola foto con un numero. Il JPEG è mostrato in cima.

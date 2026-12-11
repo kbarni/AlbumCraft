@@ -106,6 +106,8 @@ pub struct Asset {
     pub local_date_time: Option<String>,
     pub file_created_at: Option<String>,
     pub file_modified_at: Option<String>,
+    /// When the server took it in (an external library: when it was found).
+    pub created_at: Option<String>,
     /// `IMAGE`, `VIDEO`, `AUDIO`, `OTHER`.
     #[serde(rename = "type")]
     pub kind: String,
@@ -337,6 +339,9 @@ pub struct Mirror {
     #[serde(skip)]
     in_albums: std::sync::OnceLock<BTreeSet<String>>,
     pub edits: BTreeMap<String, Edit>,
+    /// Where the files of external libraries are on the server, by picture id (not in the
+    /// stream: read by library, `Engine::read_paths`).
+    pub paths: BTreeMap<String, String>,
     /// (asset id, key) → value: AlbumCraft keeps its edit recipe under `albumcraft.edits`.
     pub metadata: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     /// Tag id → tag, and tag id → its pictures (from the tag calls, not the stream).
@@ -386,6 +391,7 @@ impl Mirror {
                 self.plain_dims.remove(&id);
                 self.exif.remove(&id);
                 self.metadata.remove(&id);
+                self.paths.remove(&id);
                 self.ocr.retain(|_, o| o.asset_id != id);
             }),
             "AssetOcrV1" => parse::<Ocr>(d).filter(|o| !o.id.is_empty()).map(|o| {

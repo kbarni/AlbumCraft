@@ -30,6 +30,7 @@ use crate::library::{Album, Done, Flag, ScannedFolder};
 pub mod copy;
 pub mod edits;
 pub mod people;
+mod stream;
 pub mod send;
 mod write;
 pub use write::{local_text, path_of as tag_path, Op};
@@ -340,6 +341,10 @@ pub struct Engine {
     poke: AtomicBool,
     /// The server refused to send the text it read in pictures (a version before OCR).
     no_ocr: AtomicBool,
+    /// Parts of server videos read lately (shared by every reader of them).
+    chunks: Arc<stream::Chunks>,
+    /// Pictures of external libraries whose file was asked for this run (not asked again).
+    paths_asked: Mutex<BTreeSet<String>>,
     data: Option<PathBuf>,
     cache: Option<PathBuf>,
     /// One original downloaded at a time per picture.
@@ -391,6 +396,8 @@ impl Engine {
             status: Mutex::new(status),
             poke: AtomicBool::new(true),
             no_ocr: AtomicBool::new(false),
+            paths_asked: Mutex::new(BTreeSet::new()),
+            chunks: Arc::new(stream::Chunks::default()),
             data,
             downloading: Mutex::new(BTreeSet::new()),
             queue: Mutex::new(queue),
@@ -447,6 +454,7 @@ impl Engine {
         let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
         let mut months: BTreeMap<String, Vec<(String, i64, u64)>> = BTreeMap::new();
         let mut known = vec![];
+        let tops = library_tops(&m);
         for a in m.assets.values().filter(|a| shown(&m, a)) {
             let exif = m.exif.get(&a.id);
             let taken = taken_of(a);
@@ -456,7 +464,11 @@ impl Engine {
             known.push((key.clone(), crate::catalogue::Details { dims: dims_of(a, exif, m.plain_dims.get(&a.id).copied()), taken, secs: None }));
             // the account's pictures and its partners' shown in its timeline: by month; others'
             // (an album shared with it, a partner kept out of the timeline): one folder each
-            let folder = if m.mine(a) || m.partner(&a.owner_id) == Some(true) {
+            let file_folder = a.library_id.as_ref().zip(m.paths.get(&a.id)).and_then(|(lib, path)| external_folder(tops.get(lib.as_str())?, path));
+            let folder = if let Some(f) = file_folder.filter(|_| m.mine(a)) {
+                // a file of an external library: its folder on the server
+                format!("{}/{f}", self.root())
+            } else if m.mine(a) || m.partner(&a.owner_id) == Some(true) {
                 format!("{}/{month}", self.root())
             } else {
                 format!("{}/{SHARED_FOLDER}{}", self.root(), folder_safe(&m.user_name(&a.owner_id).unwrap_or_else(|| a.owner_id.chars().take(8).collect())))
@@ -788,6 +800,71 @@ impl Engine {
         Ok(changed)
     }
 
+    /// Where the files of external libraries are (`Mirror.paths`): asked for the pictures of
+    /// the account's that have none yet, by library, only those added since the oldest of them
+    /// (all of a library when one has no date). Returns whether any was found.
+    pub fn read_paths(&self, stop: &AtomicBool) -> Result<bool, api::Error> {
+        let wanted: BTreeMap<String, Option<String>> = {
+            let m = self.mirror.read().unwrap_or_else(PoisonError::into_inner);
+            let asked = self.paths_asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut w: BTreeMap<String, Option<String>> = BTreeMap::new();
+            for a in m.assets.values().filter(|a| m.mine(a) && shown(&m, a) && !m.paths.contains_key(&a.id) && !asked.contains(&a.id)) {
+                let Some(lib) = &a.library_id else { continue };
+                let since = a.created_at.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| (t - chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                match w.get_mut(lib) {
+                    Some(s) => {
+                        *s = match (s.take(), since) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            _ => None,
+                        }
+                    }
+                    None => {
+                        w.insert(lib.clone(), since);
+                    }
+                }
+            }
+            w
+        };
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        let mut found = vec![];
+        for (lib, since) in &wanted {
+            for archived in [false, true] {
+                let mut page = 1;
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(api::Error::Stopped);
+                    }
+                    let (files, more) = self.client.library_files(lib, since.as_deref(), archived, page)?;
+                    found.extend(files);
+                    if !more || page >= 1000 {
+                        break;
+                    }
+                    page += 1;
+                    std::thread::sleep(TAG_PAUSE);
+                }
+            }
+        }
+        let mut m = self.mirror.write().unwrap_or_else(PoisonError::into_inner);
+        let mut changed = false;
+        for (id, path) in found {
+            if m.assets.contains_key(&id) && m.paths.get(&id) != Some(&path) {
+                m.paths.insert(id, path);
+                changed = true;
+            }
+        }
+        // what the server didn't say is not asked for again before the next start
+        let mut asked = self.paths_asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.extend(m.assets.values().filter(|a| a.library_id.as_ref().is_some_and(|l| wanted.contains_key(l)) && !m.paths.contains_key(&a.id)).map(|a| a.id.clone()));
+        drop(asked);
+        drop(m);
+        if changed {
+            self.save_mirror().map_err(api::Error::Invalid)?;
+        }
+        Ok(changed)
+    }
+
     /// The tags of pictures that just arrived (sent from this computer, uploaded by a phone):
     /// one request each; past `NEW_TAGS_MAX` the whole reading of the tags is made due instead.
     fn read_new_tags(&self, ids: &[String], stop: &AtomicBool) {
@@ -915,6 +992,12 @@ impl Engine {
                     }
                     let waiting = self.waiting();
                     self.set_status(|s| s.waiting = waiting);
+                    if ok {
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read_paths(&stop))).unwrap_or(Ok(false));
+                        if matches!(r, Ok(true)) {
+                            self.send_state(&*send);
+                        }
+                    }
                     if ok && self.tags_due() {
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read_tags(&stop))).unwrap_or(Ok(false));
                         if matches!(r, Ok(true)) {
@@ -1068,8 +1151,16 @@ impl crate::remote::Source for Engine {
         Some(crate::catalogue::Details { dims: self.plain_dims(&a.id), taken: taken_of(&a), secs })
     }
 
-    fn local_file(&self, key: &str) -> Option<PathBuf> {
-        self.original(key)
+    fn stream(&self, key: &str) -> Option<Box<dyn crate::remote::ReadSeek>> {
+        let (a, _) = self.asset(key)?;
+        // already downloaded: the file here
+        if let Some(path) = self.cache.as_ref().map(|c| c.join("originals").join(&a.id).join(key.rsplit('/').next().unwrap_or_default()))
+            && path.is_file()
+        {
+            return std::fs::File::open(path).ok().map(|f| Box::new(f) as Box<dyn crate::remote::ReadSeek>);
+        }
+        let first = self.chunks.get(&self.client, &a.id, 0).ok()?;
+        Some(Box::new(stream::RemoteFile::new(self.client.clone(), a.id.clone(), first.1, self.chunks.clone())))
     }
 
     fn camera(&self, key: &str) -> Option<crate::exifinfo::CameraInfo> {
@@ -1142,6 +1233,45 @@ fn shown(m: &Mirror, a: &Asset) -> bool {
 /// The folder of pictures someone shares with the account starts with this, then their name
 /// (`immich://<connection>/@Ann`).
 pub const SHARED_FOLDER: &str = "@";
+
+/// The folder of an external library's files starts with this, then the library's top
+/// folder's name (`immich://<connection>/#Photos/2019/Trip`).
+pub const FILES_FOLDER: &str = "#";
+
+/// Each external library's top folder: the folder all its known files are under.
+fn library_tops(m: &Mirror) -> HashMap<&str, String> {
+    let mut tops: HashMap<&str, String> = HashMap::new();
+    for (id, path) in &m.paths {
+        let Some(lib) = m.assets.get(id).and_then(|a| a.library_id.as_deref()) else { continue };
+        let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        match tops.get_mut(lib) {
+            Some(top) => {
+                // the longest common folder
+                while !(dir == top.as_str() || dir.starts_with(&format!("{top}/"))) && !top.is_empty() {
+                    let up = top.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+                    *top = up;
+                }
+            }
+            None => {
+                tops.insert(lib, dir.to_string());
+            }
+        }
+    }
+    tops
+}
+
+/// A file's folder as AlbumCraft names it: the top folder's name, then the folders under it.
+fn external_folder(top: &str, path: &str) -> Option<String> {
+    let dir = path.rsplit_once('/')?.0;
+    let below = dir.strip_prefix(top)?.trim_start_matches('/');
+    let name = top.rsplit('/').find(|p| !p.is_empty()).unwrap_or("files");
+    let mut out = format!("{FILES_FOLDER}{}", folder_safe(name));
+    for part in below.split('/').filter(|p| !p.is_empty()) {
+        out.push('/');
+        out.push_str(&folder_safe(part));
+    }
+    Some(out)
+}
 
 /// A name as one part of a folder path.
 fn folder_safe(name: &str) -> String {
@@ -1639,6 +1769,32 @@ mod tests {
         // the partner stops sharing
         e.mirror.write().unwrap_or_else(PoisonError::into_inner).apply(line("PartnerDeleteV1", serde_json::json!({"sharedById": "pat", "sharedWithId": "me"})));
         assert_eq!(e.shared().pictures.len(), 1);
+    }
+
+    #[test]
+    fn external_library_files_are_in_their_folders() {
+        const LIB: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
+        const E1: &str = "6c27e4ea-29d7-451e-b777-3191930cda3b";
+        const E2: &str = "7c27e4ea-29d7-451e-b777-3191930cda3b";
+        const E3: &str = "8c27e4ea-29d7-451e-b777-3191930cda3b";
+        let e = filled();
+        {
+            let mut m = e.mirror.write().unwrap_or_else(PoisonError::into_inner);
+            for (id, name) in [(E1, "a.jpg"), (E2, "b.jpg"), (E3, "c.jpg")] {
+                m.apply(line("AssetV2", serde_json::json!({"id": id, "type": "IMAGE", "visibility": "timeline", "originalFileName": name, "libraryId": LIB, "localDateTime": "2019-07-01T10:00:00.000Z"})));
+            }
+            m.paths.insert(E1.into(), "/mnt/photos/2019/Trip/a.jpg".into());
+            m.paths.insert(E2.into(), "/mnt/photos/2019-07/b.jpg".into());
+        }
+        let (folders, _) = e.folders();
+        let folder_of = |id: &str| folders.iter().find(|(_, list)| list.iter().any(|(k, _, _)| k.contains(id))).map(|(p, _)| p.strip_prefix(&format!("{}/", e.root())).unwrap_or_default().to_string());
+        assert_eq!(folder_of(E1).as_deref(), Some("#photos/2019/Trip"));
+        assert_eq!(folder_of(E2).as_deref(), Some("#photos/2019-07"));
+        assert_eq!(folder_of(E3).as_deref(), Some("2019-07"), "no path known yet: by month");
+        assert_eq!(folder_of(ID).as_deref(), Some("2025-03"), "uploaded pictures stay by month");
+        assert_eq!(external_folder("/mnt/photos", "/mnt/photos/x.jpg").as_deref(), Some("#photos"));
+        assert_eq!(external_folder("", "/x.jpg").as_deref(), Some("#files"));
+        assert_eq!(external_folder("/mnt/photos", "/elsewhere/x.jpg"), None);
     }
 
     #[test]

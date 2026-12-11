@@ -608,8 +608,8 @@ empty-add-hint = Afficher les photos d'un dossier là où elles sont, sans les c
 folder-play-hint = Lire ce dossier en diaporama
 folder-edit-hint = Modifier la légende et la description
 folder-map-hint = Afficher ce dossier sur la carte
-tile-pick-hint = Choisir (P)
-tile-reject-hint = Rejeter (X)
+tile-pick-hint = Choisir (P) : marquer cette photo comme l’une des meilleures. Choisies, dans la barre latérale, les montre toutes.
+tile-reject-hint = Rejeter (X) : marquer cette photo comme une photo dont vous ne voulez pas. Rien n’est supprimé : elle est grisée, le filtre peut la masquer et le menu peut mettre les photos rejetées à la corbeille quand vous le décidez. X à nouveau annule.
 
 ## Library: menus, bars, tray (src/library_view.rs)
 
@@ -702,8 +702,17 @@ output-movie = Film
 output-movie-tip = Créer un film
 
 bar-clear-hint = Effacer la sélection (Échap)
-bar-pick-hint = Choisir / ne plus choisir (P)
-bar-reject-hint = Rejeter / ne plus rejeter (X)
+bar-pick-hint = Choisir / ne plus choisir (P) : marquer les photos comme les meilleures. Choisies, dans la barre latérale, les montre toutes.
+bar-reject-hint = Rejeter / ne plus rejeter (X) : marquer les photos comme des photos dont vous ne voulez pas. Rien n’est supprimé : elles sont grisées, le filtre peut les masquer et le menu peut mettre les photos rejetées à la corbeille quand vous le décidez. U enlève la marque choisie ou rejetée.
+stars-hint = Note de 1 à 5 étoiles (touches 1 à 5 ; 0 l’enlève). Un clic sur la note actuelle l’enlève.
+tile-select-hint = Sélectionner cette photo (Ctrl+clic sur des photos ajoute à la sélection, Maj+clic sélectionne une suite, Ctrl+A sélectionne tout)
+nav-picks-hint = Les photos que vous avez choisies avec le drapeau (P)
+bar-hide-rejects-hint = Ne pas montrer les photos marquées comme rejetées (X). Elles ne sont pas supprimées.
+bar-to-album-hint = Ajouter ces photos à un album, ou à un nouvel album. Vous pouvez aussi les glisser sur un album de la barre latérale.
+bar-tag-pictures-hint = Mots-clés et personnes : les ajouter à ces photos ou les enlever
+app-menu-hint = Menu : dossiers de la bibliothèque, mots-clés, photos rejetées, paramètres (Ctrl+,) et plus
+edit-back-hint = Retour à la bibliothèque (Échap)
+edit-redo-hint = Rétablir la modification annulée (Ctrl+Maj+Z ou Ctrl+Y)
 bar-rotate-left = Pivoter à gauche (Ctrl+[)
 bar-rotate-right = Pivoter à droite (Ctrl+])
 bar-location = Définir le lieu : où ces photos ont été prises, sur une carte
@@ -942,8 +951,8 @@ edit-original = Original
 edit-original-hint = Maintenir pour voir la photo sans vos retouches (ou maintenir O)
 edit-slideshow = Diaporama
 edit-fullscreen-hint = Plein écran (F11) : à partir de cette photo, l'une après l'autre, avec de la musique
-edit-next = Photo suivante
-edit-previous = Photo précédente
+edit-next = Photo suivante (→)
+edit-previous = Photo précédente (←)
 edit-position = { $n } sur { $total }
 edit-tab-edit = Retouche
 edit-tab-presets = Préréglages
@@ -2365,3 +2374,25 @@ batch-rename-undo-sidecars = { $n ->
     [one] Un fichier XMP a été réécrit depuis le renommage ({ $names }). Annuler le remet tel qu'il est maintenant.
    *[other] { $n } fichiers XMP ont été réécrits depuis le renommage ({ $names }). Annuler les remet tels qu'ils sont maintenant.
 }
+
+## Stacks
+info-stack = Pile
+stack-open = Ouvrir la pile
+stack-close = Fermer la pile
+stack-make-cover = Mettre en haut de la pile
+stack-unstack = Défaire la pile
+stack-unstack-hint = Afficher de nouveau ces photos séparément
+stack-unstacked = { $n ->
+    [one] Pile défaite
+   *[other] { $n } piles défaites
+}
+stack-cover-set = { $name } est maintenant en haut de sa pile
+rename-stack-too = { $n ->
+    [one] L'autre photo de sa pile prend le même nom.
+   *[other] Les { $n } autres photos de sa pile prennent le même nom.
+}
+menu-open-stacks = Ouvrir toutes les piles
+menu-close-stacks = Fermer toutes les piles
+settings-stacks = Piles
+settings-stacks-by-name = Empiler les photos dont seule l'extension diffère
+settings-stacks-by-name-hint = Un fichier RAW et son JPEG (DSC_0001.NEF et DSC_0001.JPG), ou une photo et sa vidéo Live Photo, sont affichés comme une seule photo avec un nombre. Le JPEG est affiché en haut.
