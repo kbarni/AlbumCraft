@@ -202,7 +202,7 @@ pub struct VideoFrame {
     pub pts: f64,
     pub width: u32,
     pub height: u32,
-    /// RGBA, `width * 4` bytes a row.
+    /// RGBA, `width * 4` bytes a row, in the monitor's colours (`cms::display_rgba8`).
     pub rgba: Vec<u8>,
 }
 
@@ -618,6 +618,7 @@ mod with_ffmpeg {
                     }
                 }
                 if buf.len() == row * h as usize {
+                    crate::cms::display_rgba8(&mut buf);
                     pending.push_back(VideoFrame { generation, pts, width: w, height: h, rgba: buf });
                 }
             }

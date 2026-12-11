@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::i18n::{self, tr};
 use crate::icons;
-use crate::library::{BarStyle, Cache, ScrollMode, fmt_bytes};
+use crate::library::{BarStyle, Cache, MonitorProfile, ScrollMode, fmt_bytes};
 use crate::theme::{Mode, t};
 use eframe::egui::{self, RichText};
 
@@ -182,6 +182,8 @@ impl App {
         }
         note(ui, &tr!("settings-style-note"));
 
+        self.settings_monitor(ui);
+
         group(ui, &tr!("settings-bar"));
         let b = &mut self.store.bar_style;
         let mut changed = ui.radio_value(b, BarStyle::Compact, tr!("settings-bar-compact")).changed();
@@ -206,6 +208,71 @@ impl App {
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// Settings › Interface › Monitor colour profile (monitor.rs).
+    fn settings_monitor(&mut self, ui: &mut egui::Ui) {
+        group(ui, &tr!("settings-monitor"));
+        let current = self.store.monitor_profile.clone();
+        let mut choice = current.clone();
+        ui.radio_value(&mut choice, MonitorProfile::System, tr!("settings-monitor-system"));
+        ui.radio_value(&mut choice, MonitorProfile::Off, tr!("settings-monitor-off"));
+        let mut pick = false;
+        ui.horizontal(|ui| {
+            let file = matches!(current, MonitorProfile::File(_));
+            // the file is set once one is picked
+            if ui.radio(file, tr!("settings-monitor-file")).clicked() && !file {
+                pick = true;
+            }
+            pick |= ui.button(tr!("settings-monitor-choose")).clicked();
+        });
+        if let MonitorProfile::File(path) = &current {
+            ui.add(egui::Label::new(RichText::new(path).size(12.0).weak()).truncate());
+        }
+        if pick {
+            let dialog = craft_dialogs::FileDialog::open().title(tr!("settings-monitor-pick-title")).filter(tr!("settings-monitor-filter"), &["icc", "icm", "ICC", "ICM"]);
+            self.ask_file(dialog, crate::file_dialogs::FileJob::MonitorProfile);
+        }
+        if choice != current {
+            self.set_monitor_profile(choice);
+        }
+
+        // what the setting gives
+        let state = &self.monitor;
+        let text = match &state.status {
+            _ if state.reading() => tr!("settings-monitor-reading"),
+            None => String::new(),
+            Some(s) => {
+                use crate::cms::DisplayStatus as D;
+                match (&s.display, &s.problem) {
+                    (D::Converted(name), _) => tr!("settings-monitor-converted", name = name),
+                    (D::SameAsSrgb(name), _) => tr!("settings-monitor-same", name = name),
+                    (D::Unusable(why), _) => tr!("settings-monitor-unusable", why = why),
+                    (D::Srgb, Some(why)) => tr!("settings-monitor-problem", why = why),
+                    (D::Srgb, None) if current == MonitorProfile::System && !crate::monitor::system_applies() => tr!("settings-monitor-macos"),
+                    (D::Srgb, None) if current == MonitorProfile::System => tr!("settings-monitor-none"),
+                    (D::Srgb, None) => String::new(),
+                }
+            }
+        };
+        let from = state.status.as_ref().and_then(|s| s.from.clone()).filter(|_| !state.reading() && current == MonitorProfile::System);
+        if !text.is_empty() {
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if let Some(from) = from {
+            ui.add(egui::Label::new(RichText::new(tr!("settings-monitor-from", from = from)).size(12.0).weak()).truncate());
+        }
+        if current == MonitorProfile::System && ui.add_enabled(!self.monitor.reading(), egui::Button::new(tr!("settings-monitor-again"))).on_hover_text(tr!("settings-monitor-again-hint")).clicked() {
+            self.apply_monitor_profile();
+        }
+        note(ui, &tr!("settings-monitor-note"));
+    }
+
+    /// Show pictures through another monitor profile setting, saved.
+    pub fn set_monitor_profile(&mut self, setting: MonitorProfile) {
+        self.store.monitor_profile = setting;
+        self.dirty = true;
+        self.apply_monitor_profile();
     }
 
     fn settings_folders(&mut self, ui: &mut egui::Ui) {

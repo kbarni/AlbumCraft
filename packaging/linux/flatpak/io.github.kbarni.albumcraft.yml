@@ -32,6 +32,10 @@ finish-args:
   - --share=network
   # Printing: IPP straight to the CUPS socket (src/print_cups.rs); no CUPS programs are needed.
   - --socket=cups
+  # The monitor's colour profile from colord (src/monitor.rs). Profiles in the home folder
+  # (~/.local/share/icc, where GNOME keeps the ones it makes) can then be read; those in the
+  # system's folders cannot, and Settings says so.
+  - --system-talk-name=org.freedesktop.ColorManager
 modules:
   - name: albumcraft
     buildsystem: simple

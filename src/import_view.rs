@@ -7,7 +7,7 @@
 #![allow(deprecated)] // egui::Id::new, as used elsewhere in this crate
 
 use crate::i18n::tr;
-use crate::app::{to_color_image, App, Dialog, TraySet, View};
+use crate::app::{picture_image, App, Dialog, TraySet, View};
 use crate::icons;
 use crate::import::{self, Candidate};
 use crate::library::{fmt_bytes, fmt_date, fmt_time, Job, BIG_DIM, THUMB_DIM};
@@ -210,13 +210,13 @@ impl App {
             (BIG_DIM, Some(img)) => {
                 let current = st.current.and_then(|c| st.items.get(c)).map(|c| c.path.as_str());
                 if current == Some(key.as_str()) {
-                    let tex = self.ctx.load_texture("import-preview", to_color_image(&img), TextureOptions::LINEAR);
+                    let tex = self.ctx.load_texture("import-preview", picture_image(&img), TextureOptions::LINEAR);
                     st.preview = Some((key, tex));
                 }
             }
             (BIG_DIM, None) => {}
             (_, Some(img)) => {
-                let tex = self.ctx.load_texture(format!("import:{key}"), to_color_image(&img), TextureOptions::LINEAR);
+                let tex = self.ctx.load_texture(format!("import:{key}"), picture_image(&img), TextureOptions::LINEAR);
                 st.thumbs.insert(key, (tex, now));
             }
             (_, None) => {

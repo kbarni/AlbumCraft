@@ -2305,3 +2305,23 @@ menu-close-stacks = Alle Stapel schließen
 settings-stacks = Stapel
 settings-stacks-by-name = Bilder stapeln, die sich nur in der Endung unterscheiden
 settings-stacks-by-name-hint = Eine RAW-Datei und ihr JPEG (DSC_0001.NEF und DSC_0001.JPG) oder ein Foto und sein Live-Photo-Video werden als ein Bild mit einer Anzahl gezeigt. Das JPEG liegt oben.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Farbprofil des Bildschirms
+settings-monitor-system = Das Profil des Systems für diesen Bildschirm
+settings-monitor-off = Keins (Bilder als sRGB zeigen)
+settings-monitor-file = Eine Profildatei
+settings-monitor-choose = Datei wählen…
+settings-monitor-pick-title = Farbprofil des Bildschirms
+settings-monitor-filter = ICC-Profile
+settings-monitor-reading = Profil wird gelesen…
+settings-monitor-converted = Bilder werden über „{ $name }“ gezeigt.
+settings-monitor-same = „{ $name }“ beschreibt sRGB: Bilder werden unverändert gezeigt.
+settings-monitor-unusable = Dieses Profil ist nicht verwendbar ({ $why }): Bilder werden als sRGB gezeigt.
+settings-monitor-problem = Das Profil konnte nicht gelesen werden: { $why }
+settings-monitor-none = Das System gibt kein Profil an: Bilder werden als sRGB gezeigt.
+settings-monitor-macos = macOS zeigt jedes Fenster bereits über das Profil des Bildschirms.
+settings-monitor-from = Aus { $from }
+settings-monitor-again = Neu lesen
+settings-monitor-again-hint = Nach einer Änderung des Bildschirmprofils in den Systemeinstellungen
+settings-monitor-note = Auf einem Bildschirm mit großem Farbraum wirken Bilder ohne sein Profil zu gesättigt. Das Profil des Hauptbildschirms gilt für alle Bildschirme.

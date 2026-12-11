@@ -2313,3 +2313,23 @@ menu-close-stacks = Close all stacks
 settings-stacks = Stacks
 settings-stacks-by-name = Stack pictures that differ only in their extension
 settings-stacks-by-name-hint = A raw file and its JPEG (DSC_0001.NEF and DSC_0001.JPG), or a photo and its Live Photo video, are shown as one picture with a count. The JPEG is shown on top.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Monitor colour profile
+settings-monitor-system = The system's profile for this monitor
+settings-monitor-off = None (show pictures as sRGB)
+settings-monitor-file = A profile file
+settings-monitor-choose = Choose file…
+settings-monitor-pick-title = Monitor colour profile
+settings-monitor-filter = ICC profiles
+settings-monitor-reading = Reading the profile…
+settings-monitor-converted = Pictures are shown through “{ $name }”.
+settings-monitor-same = “{ $name }” describes sRGB: pictures are shown as they are.
+settings-monitor-unusable = This profile can't be used ({ $why }): pictures are shown as sRGB.
+settings-monitor-problem = The profile could not be read: { $why }
+settings-monitor-none = The system gives no profile: pictures are shown as sRGB.
+settings-monitor-macos = macOS already shows every window through the display's profile.
+settings-monitor-from = From { $from }
+settings-monitor-again = Read again
+settings-monitor-again-hint = After changing the monitor's profile in the system's settings
+settings-monitor-note = On a wide-gamut screen, pictures look too saturated without the monitor's profile. The main display's profile is used on every monitor.

@@ -155,6 +155,20 @@ pub enum Sort {
     Rating,
 }
 
+/// Which colour profile pictures are shown through (`cms::set_display`).
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorProfile {
+    /// The one the system gives the monitor, where AlbumCraft must apply it itself (Windows,
+    /// Linux); on macOS the system already shows the window's colours through it.
+    #[default]
+    System,
+    /// None: pictures are shown as sRGB.
+    Off,
+    /// An ICC profile file chosen by the user.
+    File(String),
+}
+
 /// The bar at the bottom of the library.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -310,6 +324,9 @@ pub struct Store {
     /// The bar at the bottom of the library: compact or the tray.
     #[serde(deserialize_with = "or_default")]
     pub bar_style: BarStyle,
+    /// The colour profile pictures are shown through (Settings › Interface).
+    #[serde(deserialize_with = "or_default")]
+    pub monitor_profile: MonitorProfile,
     /// How the library's scroll bar works: the handle's position or its distance from the middle.
     #[serde(deserialize_with = "or_default")]
     pub scroll_mode: ScrollMode,
@@ -612,6 +629,7 @@ impl Default for Store {
             contact_sheet: Default::default(),
             sort: Sort::Name,
             bar_style: BarStyle::Compact,
+            monitor_profile: MonitorProfile::System,
             scroll_mode: ScrollMode::Speed,
             timeline_oldest_first: false,
             hot_folder: String::new(),
@@ -2369,8 +2387,13 @@ impl Job {
             Job::Zoom { id, key, ops } => {
                 let src = imaging::load_source(&key, ZOOM_DIM);
                 let unedited_width = src.as_ref().map(|s| s.width()).unwrap_or(0);
-                let img = src.map(|s| imaging::apply_all(&s, &ops));
-                Done::Zoom { id, key, ops, img, unedited_width }
+                let display = crate::cms::display_generation();
+                let mut img = src.map(|s| imaging::apply_all(&s, &ops));
+                // up to 25 MP: turned into the monitor's colours here, not on the window's thread
+                if let Some(i) = img.as_mut() {
+                    crate::cms::display_rgba8(i);
+                }
+                Done::Zoom { id, key, ops, img, unedited_width, display }
             }
             Job::File { key, dim } => {
                 let img = if dim == THUMB_DIM { cached_thumbnail(&key, dim) } else { imaging::load_source(&key, dim) };
@@ -2390,7 +2413,7 @@ impl Job {
         match self {
             Job::Thumb { id, key, dim } => Done::Thumb { id: *id, key: key.clone(), dim: *dim, img: None },
             Job::Big { id, key } => Done::Big { id: *id, key: key.clone(), img: None },
-            Job::Zoom { id, key, ops } => Done::Zoom { id: *id, key: key.clone(), ops: ops.clone(), img: None, unedited_width: 0 },
+            Job::Zoom { id, key, ops } => Done::Zoom { id: *id, key: key.clone(), ops: ops.clone(), img: None, unedited_width: 0, display: 0 },
             Job::File { key, dim } => Done::File { key: key.clone(), dim: *dim, img: None },
             Job::Dims(batch) => Done::Dims(batch.iter().map(|(id, key)| (*id, key.clone(), Default::default())).collect()),
             // the analysis catches its own failures; should one get through, nothing to tell
@@ -2614,7 +2637,9 @@ pub enum Done {
     Thumb { id: usize, key: String, dim: u32, img: Option<RgbaImage> },
     Big { id: usize, key: String, img: Option<RgbaImage> },
     /// `unedited_width` is the width of the loaded picture before edits (to know its scale).
-    Zoom { id: usize, key: String, ops: Vec<EditOp>, img: Option<RgbaImage>, unedited_width: u32 },
+    /// `img` is in the monitor's colours (`cms::display_rgba8`) as they were at `display`
+    /// (`cms::display_generation`).
+    Zoom { id: usize, key: String, ops: Vec<EditOp>, img: Option<RgbaImage>, unedited_width: u32, display: u64 },
     /// Scanned folders, whether the scan stopped at SCAN_LIMIT, and the `.picasa.ini` notes read
     /// in folders not brought in before (by folder path).
     Scan(Vec<ScannedFolder>, bool, Vec<(String, IniFolder)>),
