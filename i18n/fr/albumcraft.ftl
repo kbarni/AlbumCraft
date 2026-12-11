@@ -2328,3 +2328,12 @@ settings-monitor-from = Depuis { $from }
 settings-monitor-again = Relire
 settings-monitor-again-hint = Après avoir changé le profil de l'écran dans les réglages du système
 settings-monitor-note = Sur un écran à gamut étendu, les images paraissent trop saturées sans le profil de l'écran. Le profil de l'écran principal sert pour tous les écrans.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Couleurs : ajustées par CUPS au profil du pilote « { $name } » (perceptif).
+print-colours-none = Couleurs : envoyées en sRGB (le pilote de cette imprimante n'a pas de profil de couleur).
+print-colours-unknown = Couleurs : le profil du pilote n'a pas pu être lu ({ $why }).
+print-colours-hint = { $n ->
+    [one] Le pilote a un profil de couleur.
+   *[other] Le pilote a { $n } profils de couleur ; CUPS utilise celui du type de papier et de la qualité réglés pour cette imprimante dans les paramètres du système.
+}

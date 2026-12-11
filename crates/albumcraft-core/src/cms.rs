@@ -266,6 +266,11 @@ pub fn display_rgba8(pixels: &mut [u8]) {
     }
 }
 
+/// The sRGB profile in ICC version 2, for the PDFs AlbumCraft writes (PDF 1.4 reads only v2).
+pub fn srgb_icc_v2() -> Vec<u8> {
+    craft_cms::builtin::srgb_v2()
+}
+
 /// The sRGB profile, to tag the JPEGs AlbumCraft writes.
 pub fn srgb_icc() -> Vec<u8> {
     Builtin::Srgb.profile().to_bytes().to_vec()

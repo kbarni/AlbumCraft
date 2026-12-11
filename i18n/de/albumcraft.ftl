@@ -2328,3 +2328,12 @@ settings-monitor-from = Aus { $from }
 settings-monitor-again = Neu lesen
 settings-monitor-again-hint = Nach einer Änderung des Bildschirmprofils in den Systemeinstellungen
 settings-monitor-note = Auf einem Bildschirm mit großem Farbraum wirken Bilder ohne sein Profil zu gesättigt. Das Profil des Hauptbildschirms gilt für alle Bildschirme.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Farben: von CUPS an das Treiberprofil „{ $name }“ angepasst (wahrnehmungsorientiert).
+print-colours-none = Farben: als sRGB gesendet (der Treiber dieses Druckers hat kein Farbprofil).
+print-colours-unknown = Farben: das Treiberprofil konnte nicht gelesen werden ({ $why }).
+print-colours-hint = { $n ->
+    [one] Der Treiber hat ein Farbprofil.
+   *[other] Der Treiber hat { $n } Farbprofile; CUPS verwendet das für die Papiersorte und Qualität, die in den Systemeinstellungen für diesen Drucker gewählt sind.
+}

@@ -340,8 +340,11 @@ pub fn pdf_of_pages(pages: &[(Vec<u8>, u32, u32)], paper: &Paper) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = vec![];
     let n = pages.len();
-    // objects: 1 catalog, 2 pages, then per page: page, content, image
+    // objects: 1 catalog, 2 pages, then per page: page, content, image; last the sRGB profile
+    // the pictures are in (they are turned into sRGB as they are read): a printer driver or
+    // viewer converts from it to its own colours
     let page_obj = |i: usize| 3 + i * 3;
+    let icc_obj = 3 + n * 3;
     let obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]| {
         offsets.push(out.len());
         out.extend_from_slice(format!("{} 0 obj\n", offsets.len()).as_bytes());
@@ -360,11 +363,17 @@ pub fn pdf_of_pages(pages: &[(Vec<u8>, u32, u32)], paper: &Paper) -> Vec<u8> {
         );
         let draw = format!("q {aw:.2} 0 0 {ah:.2} {ax:.2} {ay:.2} cm /Im0 Do Q");
         obj(&mut out, &mut offsets, format!("<< /Length {} >>\nstream\n{draw}\nendstream", draw.len()).as_bytes());
-        let mut body = format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
+        let mut body = format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace [/ICCBased {icc_obj} 0 R] /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
         body.extend_from_slice(jpeg);
         body.extend_from_slice(b"\nendstream");
         obj(&mut out, &mut offsets, &body);
     }
+    // ICC v2: what PDF 1.4 readers know
+    let icc = crate::cms::srgb_icc_v2();
+    let mut body = format!("<< /N 3 /Alternate /DeviceRGB /Length {} >>\nstream\n", icc.len()).into_bytes();
+    body.extend_from_slice(&icc);
+    body.extend_from_slice(b"\nendstream");
+    obj(&mut out, &mut offsets, &body);
     let xref = out.len();
     out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
     for o in &offsets {
@@ -377,6 +386,27 @@ pub fn pdf_of_pages(pages: &[(Vec<u8>, u32, u32)], paper: &Paper) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_pictures_say_they_are_srgb() {
+        let rgb = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50]));
+        let mut jpeg = vec![];
+        rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)).unwrap();
+        let pdf = pdf_of_pages(&[(jpeg.clone(), 8, 8), (jpeg, 8, 8)], &Paper::a4());
+        let text = String::from_utf8_lossy(&pdf);
+        // two pages: objects 3..=8, the profile is object 9, used by both pictures
+        assert_eq!(text.matches("/ColorSpace [/ICCBased 9 0 R]").count(), 2);
+        let head = b"\n9 0 obj\n<< /N 3 /Alternate /DeviceRGB";
+        let at = pdf.windows(head.len()).position(|w| w == head).expect("the profile object");
+        let icc = crate::cms::srgb_icc_v2();
+        let start = pdf[at..].windows(7).position(|w| w == b"stream\n").unwrap() + at + 7;
+        let p = craft_cms::Profile::parse(&pdf[start..start + icc.len()]).unwrap();
+        assert!(p.same_colors(craft_cms::Builtin::Srgb.profile()));
+        assert_eq!(pdf[start + 8], 2, "ICC version 2, for PDF 1.4");
+        if let Ok(dir) = std::env::var("ALBUMCRAFT_PDF_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("srgb-pages.pdf"), &pdf).unwrap();
+        }
+    }
 
     #[test]
     fn layouts_fill_a4() {

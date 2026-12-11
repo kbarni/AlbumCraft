@@ -2336,3 +2336,12 @@ settings-monitor-from = From { $from }
 settings-monitor-again = Read again
 settings-monitor-again-hint = After changing the monitor's profile in the system's settings
 settings-monitor-note = On a wide-gamut screen, pictures look too saturated without the monitor's profile. The main display's profile is used on every monitor.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Colours: fitted by CUPS to the driver's profile “{ $name }” (perceptual).
+print-colours-none = Colours: sent as sRGB (this printer's driver has no colour profile).
+print-colours-unknown = Colours: the driver's profile could not be read ({ $why }).
+print-colours-hint = { $n ->
+    [one] The driver has one colour profile.
+   *[other] The driver has { $n } colour profiles; CUPS uses the one for the paper type and quality set for this printer in the system's settings.
+}

@@ -91,6 +91,15 @@ pub fn paper(p: &PrinterChoice) -> Option<Paper> {
     Some(Paper { sheet_w: w, sheet_h: h, area_x: margin, area_y: margin, area_w: w - 2.0 * margin, area_h: h - 2.0 * margin, dpi: m.dpi.unwrap_or(300).clamp(72, 2400) })
 }
 
+/// How CUPS fits the pictures' colours into the printer's: perceptual (the whole picture
+/// squeezed in, its gradations kept), with the driver's profile, which CUPS's filters apply
+/// themselves (cups-filters: from colord's `cups-<queue>` device, for the job's colour model,
+/// paper type and resolution). AlbumCraft sends sRGB and never converts to the printer itself:
+/// the profile would be applied twice. See `colord::printer_profiles`.
+fn rendering_intent() -> (String, String) {
+    ("print-rendering-intent".into(), "perceptual".into())
+}
+
 pub fn setup_dialog(_: &PrinterChoice) -> Option<PrinterChoice> {
     None
 }
@@ -104,7 +113,7 @@ pub fn submit(p: &PrinterChoice, title: &str, pdf: &[u8]) -> Result<(), String> 
                 title: title.to_string(),
                 // the PDF is already the sheet's size: never scaled to the driver's paper
                 scaling: craft_print::Scaling::Exact,
-                options: p.media.iter().map(|m| ("media".to_string(), m.clone())).collect(),
+                options: p.media.iter().map(|m| ("media".to_string(), m.clone())).chain([rendering_intent()]).collect(),
                 ..Default::default()
             };
             craft_print::submit(pdf, &job).map(|_| ()).map_err(|e| e.to_string())
@@ -305,6 +314,8 @@ mod ipp {
             r.attr(craft_ipp::TAG_KEYWORD, "media", m.as_bytes());
         }
         r.attr(craft_ipp::TAG_KEYWORD, "print-scaling", b"none");
+        let (intent, value) = super::rendering_intent();
+        r.attr(craft_ipp::TAG_KEYWORD, &intent, value.as_bytes());
         let mut body = r.end();
         body.extend_from_slice(pdf);
         body
@@ -598,6 +609,7 @@ mod tests {
         assert_eq!(get("printer-uri").as_deref(), Some("ipp://localhost/printers/Office%20Jet"));
         assert_eq!(get("media").as_deref(), Some("na_index-4x6_4x6in"));
         assert_eq!(get("print-scaling").as_deref(), Some("none"));
+        assert_eq!(get("print-rendering-intent").as_deref(), Some("perceptual"));
         assert_eq!(get("document-format").as_deref(), Some("application/pdf"));
         assert_eq!(get("job-name").as_deref(), Some("AlbumCraft pictures"));
         assert_eq!(document, pdf);
