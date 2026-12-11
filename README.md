@@ -60,6 +60,18 @@ Every edit is non-destructive: it is stored in the library and applied when a pi
 - **Web gallery**: a self-contained folder with an `index.html`, ready to open or upload anywhere. Choose from eight themes and a grid, column or justified layout. The animated lightbox supports swipe and zoom.
 - **Slideshow movie**: an MP4 at 720p or 1080p, with looping music, made inside AlbumCraft with the bundled FFmpeg libraries, so nothing else needs to be installed.
 
+## Immich
+
+AlbumCraft can also show the pictures of an [Immich](https://immich.app) server, next to the ones on your computer. Choose *☰ → Connect to Immich…*, enter the server's address, your email and your password.
+
+- **Side by side.** The server gets its own section in the sidebar, *Immich – your name*, with all its pictures, its albums and its months by year. *All pictures* and the Timeline show both libraries. Hide or show the server's pictures from the menu at any time.
+- **The same tools.** Server pictures are culled, rated, captioned, tagged, dated, placed, edited, exported and shared like local ones. Ratings, favourites (= picks), captions, tags, dates, places, albums, people's names and trash are sent back to the server, so the Immich apps show them too, and changes made in Immich come back to AlbumCraft. Rejected pictures get the tag `albumcraft/rejected`.
+- **Edits** are kept on the server with the picture, so another AlbumCraft finds them. Crops and turns are also given to Immich as its own edits. *Publish edited version to Immich* uploads the picture as you edited it, stacked on the original.
+- **Send to Immich** (picture or folder menu, or drag onto the server's section): uploads the pictures the server doesn't have yet, with their notes, edits and albums. Pictures already there are skipped. Drag server pictures onto one of your folders to copy them there, with their notes.
+- **Works offline.** Changes made while the server can't be reached are kept on your computer and sent when it answers again.
+
+Videos on the server, servers that sign in only through OAuth and several servers at once are not supported yet. Moving, renaming and opening in another program are for local files only.
+
 ## Use it from an AI agent (MCP)
 
 `albumcraft --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Its 54 tools let an agent do almost anything the window does:
@@ -148,6 +160,7 @@ Video support links a build of the FFmpeg libraries for playback and movie expor
 - **Thumbnails**: a cache in the user cache folder (`AlbumCraft/thumbs`), kept under 2 GB. Safe to delete.
 - **Map tiles** (online maps only): a cache in the user cache folder (`AlbumCraft/tiles`), kept under 500 MB. Safe to delete.
 - **GPS positions** read from your pictures: `AlbumCraft/gps.json` in the same folder. Safe to delete.
+- **Immich** (when connected): the server's notes, the changes waiting to be sent and the sign-in token, in `AlbumCraft/immich` in the user data folder. The token is readable only by you; your password is never stored. *Sign out of Immich* removes the token. Previews and originals downloaded from the server are cached in `AlbumCraft/immich` in the user cache folder (originals kept under 2 GB). Safe to delete.
 - **Crash reports**: `crash.log` next to the library.
 
 ## Privacy
@@ -156,6 +169,7 @@ AlbumCraft makes no network connections except these:
 
 - **Updates.** When it starts, AlbumCraft asks GitHub whether there is a newer release. Nothing else is sent. When there is one, it offers to download and install it, or to open the release page. Nothing is installed unless you say so. Turn the check off in *Settings → Interface → Updates*, or check by hand from the menu.
 - **AI packs.** The packs for smart search and for faces are downloaded from the project's own releases, only when you ask for one in *Settings → AI features*. Pictures and search text never leave your computer.
+- **Immich**, if you connect to a server: AlbumCraft talks only to that server. Local pictures are sent to it only when you choose *Send to Immich* or drag them there.
 - **Online maps**, if you turn them on. AlbumCraft asks once, at the first start; change it later in *Settings → Maps*. Then, and only while you use the map, it downloads map pictures from OpenStreetMap and sends the places you search for to OpenStreetMap's search service. Your pictures and their locations are never sent. Without online maps, the map and place search use the built-in world map and city list.
 
 **Faces.** Finding and grouping the people in your pictures is off until you say yes (AlbumCraft asks once; change it in *Settings → AI features*). It happens on your computer only. A face is described by a list of numbers (a "vector"); these are biometric data, so they are kept only in the analysis folder (`AlbumCraft/analysis` in the user data folder), never in the library file, XMP sidecars, exported or emailed copies, web galleries or what the MCP server returns. What goes into the library file is what you decided: the names, the boxes you corrected or drew, and the pictures you said are not a person. Small pictures of faces shown in the window are kept in the thumbnail cache (`AlbumCraft/thumbs/faces`). *Settings → AI features → Delete all face data* (or the `delete_face_data` command) removes the faces found, their vectors, the groups and those small pictures, and turns faces off; your names and corrections stay.
