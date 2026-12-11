@@ -49,7 +49,8 @@ dav1d-COPYING); they may be replaced with other builds of the same versions.
 
 AlbumCraft builds include ONNX Runtime (Copyright Microsoft Corporation, MIT License), linked in
 through the ort crate (pyke.io, MIT OR Apache-2.0), to run the networks of the optional AI
-features. The Linux packages carry it as Microsoft's own library file (libonnxruntime.so) with
+features. The Linux and Windows packages carry it as Microsoft's own library file (libonnxruntime.so,
+onnxruntime.dll) with
 its licence and third-party notices (LICENSE-ONNXRuntime, ThirdPartyNotices-ONNXRuntime.txt). No network is distributed with AlbumCraft: each is downloaded when the user asks, and
 its licence is shown before.
 

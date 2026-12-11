@@ -201,12 +201,13 @@ jobs:
           $exe = Join-Path $env:ProgramFiles 'AlbumCraft\albumcraft.exe'
           if (-not (Test-Path $exe)) { throw "$exe is missing" }
           if (-not (Get-ChildItem (Split-Path $exe) -Filter 'avcodec-*.dll')) { throw 'the FFmpeg DLLs are missing' }
+          if (-not (Test-Path (Join-Path (Split-Path $exe) 'onnxruntime.dll'))) { throw 'onnxruntime.dll (the AI features) is missing' }
           $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\AlbumCraft.lnk'
           if (-not (Test-Path $lnk)) { throw "$lnk is missing" }
           $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
           if (Test-Path $exe) { throw "$exe is still there after uninstalling" }
-          Write-Output 'ok: installed, found the exe, the FFmpeg DLLs and the shortcut, uninstalled'
+          Write-Output 'ok: installed, found the exe, the FFmpeg DLLs, onnxruntime.dll and the shortcut, uninstalled'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
