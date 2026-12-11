@@ -309,6 +309,40 @@ impl LocalLibrary {
         LocalLibrary { pool, tx, wake, analysis, grouping: Arc::new(std::sync::atomic::AtomicU8::new(IDLE)), next_grouping: Default::default(), saving: None, saved: None, watching: Default::default() }
     }
 
+    fn start_watching(&self, folder: Option<String>, excluded: Vec<String>, ready: impl FnOnce() + Send + 'static) {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let Ok(mut watching) = self.watching.lock() else { return };
+        if let Some(stop) = watching.take() {
+            stop.store(true, Relaxed);
+        }
+        let Some(folder) = folder else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        *watching = Some(stop.clone());
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let mut watch = library::Watch::default();
+            let mut ready = Some(ready);
+            let dir = Path::new(&folder);
+            while !stop.load(Relaxed) {
+                // a disk taken out: wait for it, without taking its pictures for new ones after
+                if let Ok(files) = library::picture_files(dir, &excluded) {
+                    let new = watch.look(files);
+                    if let Some(ready) = ready.take() { ready(); }
+                    if let Some(new) = new {
+                        let (mut found, _) = library::scan_roots_except(std::slice::from_ref(&folder), &excluded, library::SCAN_LIMIT);
+                        for (_, pictures) in &mut found {
+                            pictures.retain(|(key, _, _)| !watch.is_growing_new(key));
+                        }
+                        if !stop.load(Relaxed) {
+                            send(Done::HotFolder { folder: folder.clone(), found, new });
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+        });
+    }
+
     /// Sends an answer to the window and wakes it; for use on any thread.
     fn sender(&self) -> impl Fn(Done) + Send + 'static {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -439,34 +473,7 @@ impl Library for LocalLibrary {
     }
 
     fn watch_folder(&self, folder: Option<String>, excluded: Vec<String>) {
-        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-        let Ok(mut watching) = self.watching.lock() else { return };
-        if let Some(stop) = watching.take() {
-            stop.store(true, Relaxed);
-        }
-        let Some(folder) = folder else { return };
-        let stop = Arc::new(AtomicBool::new(false));
-        *watching = Some(stop.clone());
-        let send = self.sender();
-        std::thread::spawn(move || {
-            let mut watch = library::Watch::default();
-            let dir = Path::new(&folder);
-            while !stop.load(Relaxed) {
-                // a disk taken out: wait for it, without taking its pictures for new ones after
-                if let Ok(files) = library::picture_files(dir, &excluded)
-                    && let Some(new) = watch.look(files)
-                {
-                    let (mut found, _) = library::scan_roots_except(std::slice::from_ref(&folder), &excluded, library::SCAN_LIMIT);
-                    for (_, pictures) in &mut found {
-                        pictures.retain(|(key, _, _)| !watch.is_growing_new(key));
-                    }
-                    if !stop.load(Relaxed) {
-                        send(Done::HotFolder { folder: folder.clone(), found, new });
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-            }
-        });
+        self.start_watching(folder, excluded, || {});
     }
 
     fn cached(&self, roots: Vec<String>, excluded: Vec<String>) {
@@ -921,8 +928,9 @@ mod tests {
         let root = path.to_string_lossy().into_owned();
         std::fs::write(path.join("old.jpg"), b"x").unwrap();
         let (lib, rx) = local();
-        lib.watch_folder(Some(root.clone()), vec![]);
-        std::thread::sleep(Duration::from_millis(500));
+        let (ready, seeded) = std::sync::mpsc::channel();
+        lib.start_watching(Some(root.clone()), vec![], move || { let _ = ready.send(()); });
+        seeded.recv_timeout(Duration::from_secs(10)).unwrap();
         // written in two steps, like a camera program
         let new = path.join("shot.jpg");
         std::fs::write(&new, b"half").unwrap();
@@ -952,18 +960,14 @@ mod tests {
         std::fs::write(&original, b"old").unwrap();
         std::fs::write(&retained, b"retained").unwrap();
         let (lib, rx) = local();
-        lib.watch_folder(Some(dir.to_string_lossy().into_owned()), vec![]);
-        // Confirm that the watcher has seeded its initial file list before deleting.
-        // The extra file will have been observed on two polls when this event arrives.
-        std::thread::sleep(Duration::from_millis(1700));
-        let trigger = dir.join("trigger.jpg");
-        std::fs::write(&trigger, b"trigger").unwrap();
-        assert!(matches!(next(&rx), Done::HotFolder { new, .. } if new.iter().any(|key| key.ends_with("trigger.jpg"))));
+        let (ready, seeded) = std::sync::mpsc::channel();
+        lib.start_watching(Some(dir.to_string_lossy().into_owned()), vec![], move || { let _ = ready.send(()); });
+        seeded.recv_timeout(Duration::from_secs(10)).unwrap();
         std::fs::remove_file(original).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Done::HotFolder { found, new, .. }) => {
                 assert!(new.is_empty());
-                assert_eq!(found.iter().map(|(_, files)| files.len()).sum::<usize>(), 2);
+                assert_eq!(found.iter().map(|(_, files)| files.len()).sum::<usize>(), 1);
             }
             other => panic!("expected a deletion refresh, got {}", if other.is_err() { "none" } else { "another event" }),
         }

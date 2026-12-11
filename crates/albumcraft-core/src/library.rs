@@ -1431,28 +1431,31 @@ pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bo
 /// The pictures in `dir` and its folders (four levels down at most, left-out ones passed over):
 /// path, size, date modified. For watching a folder: cheaper than a scan, nothing sorted.
 pub fn picture_files(dir: &Path, excluded: &[String]) -> std::io::Result<Vec<(String, u64, i64)>> {
-    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) -> std::io::Result<()> {
-        if depth > 4 || is_excluded(dir, excluded) {
-            return Ok(());
-        }
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
+    picture_files_with_metadata(dir, excluded, &std::fs::DirEntry::metadata)
+}
+
+fn picture_files_with_metadata(dir: &Path, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>) -> std::io::Result<Vec<(String, u64, i64)>> {
+    fn walk(entries: std::fs::ReadDir, depth: usize, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>, out: &mut Vec<(String, u64, i64)>) {
+        for entry in entries.flatten() {
             let path = entry.path();
             if is_skipped_name(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            let md = entry.metadata()?;
+            let Ok(md) = metadata(&entry) else { continue };
             if md.is_dir() {
-                walk(&path, depth + 1, excluded, out)?;
+                if depth < 4 && !is_excluded(&path, excluded) && let Ok(entries) = std::fs::read_dir(&path) {
+                    walk(entries, depth + 1, excluded, metadata, out);
+                }
             } else if is_picture_file(&path, &md) {
                 let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 out.push((path.to_string_lossy().into_owned(), md.len(), modified));
             }
         }
-        Ok(())
     }
     let mut out = vec![];
-    walk(dir, 0, excluded, &mut out)?;
+    if !is_excluded(dir, excluded) {
+        walk(std::fs::read_dir(dir)?, 0, excluded, metadata, &mut out);
+    }
     Ok(out)
 }
 
@@ -2097,6 +2100,67 @@ mod ini_tests {
         assert!(!watch.is_growing_new("shot.jpg"));
         assert_eq!(watch.look(vec![]), Some(vec![]));
         assert_eq!(watch.look(vec![]), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hot_folder_skips_an_unreadable_subdirectory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = dir.path().join("unreadable");
+        let old = dir.path().join("old.jpg");
+        let new = dir.path().join("new.jpg");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = std::fs::read_dir(&hidden).err().map(|e| e.kind());
+        let mut watch = Watch::default();
+        let first = picture_files(dir.path(), &[]);
+        std::fs::remove_file(old).unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        let second = picture_files(dir.path(), &[]);
+        let third = picture_files(dir.path(), &[]);
+        let root_error = picture_files(&hidden, &[]).unwrap_err().kind();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied, Some(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(root_error, std::io::ErrorKind::PermissionDenied);
+        assert_eq!(watch.look(first.unwrap()), None);
+        assert_eq!(watch.look(second.unwrap()), Some(vec![]));
+        assert_eq!(watch.look(third.unwrap()), Some(vec![new.to_string_lossy().into_owned()]));
+    }
+
+    #[test]
+    fn hot_folder_skips_a_file_deleted_before_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.jpg");
+        let kept = dir.path().join("kept.jpg");
+        std::fs::write(&gone, b"gone").unwrap();
+        std::fs::write(&kept, b"kept").unwrap();
+        let found = picture_files_with_metadata(dir.path(), &[], &|entry| {
+            if entry.path() == gone {
+                std::fs::remove_file(&gone)?;
+            }
+            entry.metadata()
+        }).unwrap();
+        assert!(!gone.exists());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, kept.to_string_lossy());
+    }
+
+    #[test]
+    fn hot_folder_keeps_its_observation_when_the_root_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("watched");
+        let unplugged = dir.path().join("unplugged");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("old.jpg"), b"old").unwrap();
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
+        std::fs::rename(&root, &unplugged).unwrap();
+        assert_eq!(picture_files(&root, &[]).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::rename(&unplugged, &root).unwrap();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
     }
 
     #[test]
