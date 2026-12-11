@@ -2274,3 +2274,25 @@ settings-faces-excluded = Esclusi dal rilevamento dei volti
 settings-faces-excluded-none = Niente è escluso. Fai clic destro su foto o su una cartella per escluderle (quadri, schermate di giochi).
 settings-faces-excluded-remove-hint = Cerca di nuovo i volti qui
 movie-encode-failed = Non è stato possibile creare il filmato: { $error }
+
+## Stacks
+info-stack = Pila
+stack-open = Apri la pila
+stack-close = Chiudi la pila
+stack-make-cover = Metti in cima alla pila
+stack-unstack = Disfa la pila
+stack-unstack-hint = Mostra di nuovo queste foto separatamente
+stack-unstacked = { $n ->
+    [one] Pila disfatta
+   *[other] { $n } pile disfatte
+}
+stack-cover-set = { $name } è ora in cima alla sua pila
+rename-stack-too = { $n ->
+    [one] L'altra foto della sua pila riceve lo stesso nome.
+   *[other] Le altre { $n } foto della sua pila ricevono lo stesso nome.
+}
+menu-open-stacks = Apri tutte le pile
+menu-close-stacks = Chiudi tutte le pile
+settings-stacks = Pile
+settings-stacks-by-name = Impila le foto che differiscono solo per l'estensione
+settings-stacks-by-name-hint = Un file RAW e il suo JPEG (DSC_0001.NEF e DSC_0001.JPG), o una foto e il suo video Live Photo, sono mostrati come una sola foto con un numero. Il JPEG è mostrato in cima.

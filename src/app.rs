@@ -89,7 +89,7 @@ pub type TagCounts = Arc<Vec<(String, usize)>>;
 /// What `App::date_counts` depends on: the library, the dates, the source, the search, the filter
 /// without its dates.
 type DateCountsKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter);
-type ListKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter, library::Sort, u64, (u64, usize), bool);
+type ListKey = (u64, u64, Source, String, Vec<SearchTerm>, Filter, library::Sort, u64, (u64, usize), bool, u64);
 
 /// A word chosen from the search suggestions: matches exactly (any letter case), where typed text
 /// matches anywhere.
@@ -232,6 +232,8 @@ pub enum Undo {
     Faces(Vec<(String, Vec<crate::faces::FaceNote>)>),
     /// Names of face groups and merges as they were (`faces_view`).
     People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)> },
+    /// The user's stack choices as they were (`Store.unstacked`, `Store.stack_covers`).
+    Stacks { unstacked: Vec<String>, covers: Vec<String> },
 }
 
 /// Background work the user watches: see `App::start_task`.
@@ -573,6 +575,12 @@ pub struct App {
     pub copied_edits: Option<Vec<EditOp>>,
     /// Bumped whenever the library or its notes may have changed: invalidates `list_cache`.
     pub list_rev: u64,
+    /// The pictures shown together as one tile (`stacks.rs`), made again by `rebuild_stacks`.
+    pub stacks: crate::stacks::Stacks,
+    /// Stacks shown open, by their cover's key (not saved).
+    pub open_stacks: HashSet<String>,
+    /// Bumped when `stacks` or `open_stacks` change: the grid's list is made again.
+    pub stacks_rev: u64,
     /// `groups()` for (list_rev, source, search, filter).
     list_cache: std::cell::RefCell<Option<(ListKey, Rc<Vec<Group>>)>>,
     /// `date_counts()` for what it was made for.
@@ -830,6 +838,9 @@ impl App {
             ffmpeg: None,
             icon_tex: None,
             control: None,
+            stacks: Default::default(),
+            open_stacks: HashSet::new(),
+            stacks_rev: 0,
             list_cache: Default::default(),
             date_counts_cache: Default::default(),
             hay_cache: Default::default(),
@@ -1096,6 +1107,7 @@ impl App {
             }
             self.folders.push(Folder { path, name, date, photos: ids });
         }
+        self.rebuild_stacks();
         self.keep_across_scan(&old_photos, &old_folders);
         if !samples {
             self.import_picasa_ini(inis);
@@ -1444,13 +1456,20 @@ impl App {
         let sort = self.store.sort;
         // the folders' order follows the dates taken too
         let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline | Source::Server) { self.taken_rev } else { 0 };
-        let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown), self.store.timeline_oldest_first);
+        let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown), self.store.timeline_oldest_first, self.stacks_rev);
         if let Some((k, groups)) = cache.as_ref()
             && *k == key {
                 return groups.clone();
             }
         let mut groups = self.build_groups();
         self.sort_groups(&mut groups);
+        // a closed stack is one tile
+        if !self.stacks.list.is_empty() {
+            let open = |cover: usize| self.photos.get(cover).is_some_and(|p| self.open_stacks.contains(&p.key));
+            for (_, ids) in &mut groups {
+                *ids = self.stacks.collapse(ids, &open);
+            }
+        }
         let groups = Rc::new(groups);
         *cache = Some((key, groups.clone()));
         groups
@@ -2295,6 +2314,11 @@ impl App {
                     self.rescan();
                 }
             }
+            Undo::Stacks { unstacked, covers } => {
+                self.store.unstacked = unstacked;
+                self.store.stack_covers = covers;
+                self.stacks_changed();
+            }
             Undo::Excluded(path) => {
                 let before = self.store.excluded.len();
                 self.store.excluded.retain(|e| *e != path);
@@ -2374,7 +2398,8 @@ impl App {
         if self.refuse_view_only(idx) {
             return;
         }
-        let mut keys: Vec<String> = ids.iter().map(|&id| self.photos[id].key.clone()).collect();
+        // a stack goes into the album whole
+        let mut keys: Vec<String> = self.with_stacks(ids).iter().map(|&id| self.photos[id].key.clone()).collect();
         // a server album holds only the server's pictures
         let server = self.store.albums.get(idx).is_some_and(|a| a.server);
         let before = keys.len();
@@ -2404,7 +2429,13 @@ impl App {
 
     /// Ask whether to move the library's rejected pictures to the trash.
     pub fn ask_trash_rejects(&mut self) {
-        let rejects: Vec<&Photo> = self.photos.iter().enumerate().filter(|(id, p)| !p.is_sample() && self.flag(*id) == Flag::Reject).map(|(_, p)| p).collect();
+        // a rejected stack (its cover rejected, as a closed tile is) goes whole
+        let ids: Vec<usize> = (0..self.photos.len()).filter(|&id| !self.photos[id].is_sample() && self.flag(id) == Flag::Reject).collect();
+        let covers: Vec<usize> = ids.iter().copied().filter(|&id| self.stacks.members(id).is_some_and(|m| m[0] == id)).collect();
+        let mut ids = [ids, self.with_stacks(&covers)].concat();
+        ids.sort_unstable();
+        ids.dedup();
+        let rejects: Vec<&Photo> = ids.iter().filter_map(|&id| self.photos.get(id)).collect();
         if rejects.is_empty() {
             self.toast(if self.using_samples { crate::i18n::tr!("trash-samples") } else { crate::i18n::tr!("trash-no-rejects") });
             return;
@@ -2426,7 +2457,8 @@ impl App {
     /// Send these pictures of this computer to the Immich server signed in to, with their
     /// notes, in the background; how many were given to send.
     pub fn send_to_immich(&mut self, ids: &[usize]) -> usize {
-        self.send_to_immich_into(ids, None)
+        let ids = self.with_stacks(ids);
+        self.send_to_immich_into(&ids, None)
     }
 
     /// `send_to_immich`, the pictures also put in the server's album `album` (by name).
@@ -2503,6 +2535,7 @@ impl App {
         if album.is_some_and(|i| self.refuse_view_only(i)) {
             return;
         }
+        let ids = self.with_stacks(ids);
         let (server, local): (Vec<usize>, Vec<usize>) = ids.iter().partition(|&&id| self.photos.get(id).is_some_and(|p| crate::remote::is_remote(&p.key)));
         if let Some(i) = album
             && !server.is_empty()

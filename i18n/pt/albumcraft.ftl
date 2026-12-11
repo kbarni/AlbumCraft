@@ -2274,3 +2274,25 @@ settings-faces-excluded = Excluídos da detecção de rostos
 settings-faces-excluded-none = Nada está excluído. Clique com o botão direito em fotos ou em uma pasta para excluí-las (pinturas, capturas de tela de jogos).
 settings-faces-excluded-remove-hint = Procurar rostos aqui de novo
 movie-encode-failed = Não foi possível fazer o filme: { $error }
+
+## Stacks
+info-stack = Pilha
+stack-open = Abrir pilha
+stack-close = Fechar pilha
+stack-make-cover = Pôr no topo da pilha
+stack-unstack = Desfazer a pilha
+stack-unstack-hint = Mostrar estas fotos separadamente de novo
+stack-unstacked = { $n ->
+    [one] Pilha desfeita
+   *[other] { $n } pilhas desfeitas
+}
+stack-cover-set = { $name } está agora no topo da sua pilha
+rename-stack-too = { $n ->
+    [one] A outra foto da sua pilha recebe o mesmo nome.
+   *[other] As outras { $n } fotos da sua pilha recebem o mesmo nome.
+}
+menu-open-stacks = Abrir todas as pilhas
+menu-close-stacks = Fechar todas as pilhas
+settings-stacks = Pilhas
+settings-stacks-by-name = Empilhar as fotos que só diferem na extensão
+settings-stacks-by-name-hint = Um ficheiro RAW e o seu JPEG (DSC_0001.NEF e DSC_0001.JPG), ou uma foto e o seu vídeo Live Photo, são mostrados como uma só foto com um número. O JPEG é mostrado no topo.

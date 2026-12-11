@@ -2274,3 +2274,25 @@ settings-faces-excluded = Von der Gesichtserkennung ausgenommen
 settings-faces-excluded-none = Nichts ist ausgenommen. Klicken Sie mit der rechten Maustaste auf Bilder oder einen Ordner, um sie auszunehmen (Gemälde, Screenshots von Spielen).
 settings-faces-excluded-remove-hint = Hier wieder nach Gesichtern suchen
 movie-encode-failed = Der Film konnte nicht erstellt werden: { $error }
+
+## Stacks
+info-stack = Stapel
+stack-open = Stapel öffnen
+stack-close = Stapel schließen
+stack-make-cover = Oben auf den Stapel legen
+stack-unstack = Stapel auflösen
+stack-unstack-hint = Diese Bilder wieder einzeln zeigen
+stack-unstacked = { $n ->
+    [one] Stapel aufgelöst
+   *[other] { $n } Stapel aufgelöst
+}
+stack-cover-set = { $name } liegt jetzt oben auf seinem Stapel
+rename-stack-too = { $n ->
+    [one] Das andere Bild seines Stapels bekommt denselben Namen.
+   *[other] Die { $n } anderen Bilder seines Stapels bekommen denselben Namen.
+}
+menu-open-stacks = Alle Stapel öffnen
+menu-close-stacks = Alle Stapel schließen
+settings-stacks = Stapel
+settings-stacks-by-name = Bilder stapeln, die sich nur in der Endung unterscheiden
+settings-stacks-by-name-hint = Eine RAW-Datei und ihr JPEG (DSC_0001.NEF und DSC_0001.JPG) oder ein Foto und sein Live-Photo-Video werden als ein Bild mit einer Anzahl gezeigt. Das JPEG liegt oben.
