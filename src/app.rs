@@ -2585,6 +2585,8 @@ impl App {
         // full size, good quality, with the camera information; never a signature
         let mut opts = self.store.export_options(0, 92);
         opts.signature = None;
+        // a version to look at in Immich's apps: sRGB, which every screen shows right
+        opts.original_colours = false;
         self.lib.publish_edited(task, jobs, opts, self.store.export_location);
         ids.len()
     }

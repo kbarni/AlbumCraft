@@ -53,6 +53,10 @@ pub struct Options {
     pub signature: Option<Signature>,
     /// Put the picture's notes (rating, caption, tags, people) in the copy's XMP.
     pub notes: bool,
+    /// Keep the original's colour space (Display P3, Adobe RGB…) with its profile, instead of
+    /// turning the copy into sRGB (`cms::keeping_colours`). For printing and further editing;
+    /// copies for the web, mail and galleries stay sRGB.
+    pub original_colours: bool,
 }
 
 /// What a copy carries besides the picture: the position for its EXIF and XMP, and the notes
@@ -112,7 +116,9 @@ pub fn sign(img: RgbaImage, sig: &Signature, logo: Option<&RgbaImage>) -> RgbaIm
 /// Never overwrites a file, and removes its own half-written file when something fails.
 pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Options, carried: &Carried, logo: Option<&RgbaImage>) -> Result<PathBuf, String> {
     let gps = carried.gps;
-    let src = imaging::load_source(key, opts.max_dim).ok_or_else(|| crate::msg!("export-unreadable", "the picture could not be read"))?;
+    let (src, profile) = if opts.original_colours { crate::cms::keeping_colours(|| imaging::load_source(key, opts.max_dim)) } else { (imaging::load_source(key, opts.max_dim), None) };
+    let src = src.ok_or_else(|| crate::msg!("export-unreadable", "the picture could not be read"))?;
+    // the edits and the signature work on the pixels as they are, in that colour space
     let mut img = imaging::apply_all(&src, edits);
     if let Some(sig) = &opts.signature {
         img = sign(img, sig, logo);
@@ -121,8 +127,9 @@ pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Op
     // encoded before the file is made, so that a failure leaves nothing behind
     let mut jpeg = vec![];
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, opts.quality.clamp(1, 100));
-    // the pictures are turned into sRGB as they are read (`cms`): the copy says so
-    let _ = image::ImageEncoder::set_icc_profile(&mut encoder, crate::cms::srgb_icc());
+    // the pictures are turned into sRGB as they are read (`cms`), unless their own colours were
+    // kept: the copy says which
+    let _ = image::ImageEncoder::set_icc_profile(&mut encoder, profile.clone().unwrap_or_else(crate::cms::srgb_icc));
     rgb.write_with_encoder(encoder).map_err(|e| e.to_string())?;
     let mut ifd0 = if opts.camera_info { crate::exifinfo::exif_to_keep(key) } else { craft_tiff::IfdBuilder::new() };
     for (tag, text) in [(craft_tiff::tags::ARTIST, &opts.creator), (craft_tiff::tags::COPYRIGHT, &opts.copyright)] {
@@ -133,6 +140,13 @@ pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Op
     }
     if let Some(d) = &carried.notes.date {
         set_exif_date(&mut ifd0, d);
+    }
+    // a ColorSpace copied from the original must agree with the profile: 1 = sRGB, else
+    // "uncalibrated" (the interoperability directory, Adobe RGB's other mark, is never copied)
+    if let Some(exif) = ifd0.children.get_mut(&craft_tiff::tags::EXIF_IFD)
+        && exif.entries.contains_key(&EXIF_COLOR_SPACE)
+    {
+        exif.set(EXIF_COLOR_SPACE, craft_tiff::Value::Short(vec![if profile.is_some() { 0xFFFF } else { 1 }]));
     }
     if let Some(at) = gps {
         ifd0.set_child(craft_tiff::tags::GPS_IFD, crate::geo::exif_gps_ifd(at));
@@ -168,6 +182,9 @@ pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Op
 /// digitized (a year or a month alone as its first day, which EXIF needs; the XMP says how
 /// much is known), without the camera's time zone and fractions of a second, which were about
 /// the other date.
+/// EXIF ColorSpace (in the Exif directory).
+const EXIF_COLOR_SPACE: u16 = 0xA001;
+
 fn set_exif_date(ifd0: &mut craft_tiff::IfdBuilder, d: &craft_metadata::DateTime) {
     use craft_tiff::{Value, tags};
     let exif = ifd0.children.entry(tags::EXIF_IFD).or_default();
@@ -195,7 +212,7 @@ mod tests {
         let original = dir.join("original.jpg");
         crate::exifinfo::write_demo_jpeg(&original).unwrap();
         let key = original.to_string_lossy().to_string();
-        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false };
+        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false, original_colours: false };
         let out = export_one(&key, &[], &dir, "credited", &opts, &Carried::default(), None).unwrap();
         let m = crate::filemeta::exif(&out).unwrap();
         let (artist, copyright, model) = (m.artist, m.copyright, m.model);
@@ -342,5 +359,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let icc = craft_cms::Profile::parse(&head.icc.expect("an ICC profile")).unwrap();
         assert!(icc.same_colors(craft_cms::Builtin::Srgb.profile()));
+    }
+
+    /// A flat JPEG of `rgb`, with an embedded `icc` profile and an `exif` block when given.
+    fn flat_jpeg(path: &Path, rgb: [u8; 3], icc: Option<Vec<u8>>, exif: Option<Vec<u8>>) {
+        let mut jpeg = vec![];
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+        if let Some(p) = icc {
+            image::ImageEncoder::set_icc_profile(&mut enc, p).unwrap();
+        }
+        image::RgbImage::from_pixel(32, 24, image::Rgb(rgb)).write_with_encoder(enc).unwrap();
+        let file = match exif {
+            Some(e) => crate::filemeta::jpeg_with_exif(&jpeg, &e).unwrap(),
+            None => jpeg,
+        };
+        std::fs::write(path, file).unwrap();
+    }
+
+    /// The copy's profile, its middle pixel and its EXIF ColorSpace.
+    fn colours_of(out: &Path) -> (craft_cms::Profile, image::Rgba<u8>, Option<u16>) {
+        let key = out.to_string_lossy();
+        let head = crate::imaging::jpeg_head(&key).unwrap();
+        let icc = craft_cms::Profile::parse(head.icc.as_deref().expect("an ICC profile")).unwrap();
+        let cs = head.exif.as_deref().and_then(craft_metadata::edit::exif_color_space);
+        // the pixels as stored: decoded without any conversion
+        let img = image::open(out).unwrap().to_rgba8();
+        (icc, *img.get_pixel(16, 12), cs)
+    }
+
+    #[test]
+    fn copies_can_keep_the_original_colour_space() {
+        use craft_cms::Builtin;
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p3, adobe, plain) = (dir.join("p3.jpg"), dir.join("adobe.jpg"), dir.join("plain.jpg"));
+        flat_jpeg(&p3, [200, 120, 60], Some(Builtin::DisplayP3.profile().to_bytes().to_vec()), None);
+        flat_jpeg(&adobe, [60, 180, 60], None, Some(crate::cms::tests::exif_marked(0xFFFF, Some(b"R03\0"))));
+        flat_jpeg(&plain, [60, 180, 60], None, None);
+        let keep = Options { original_colours: true, ..small() };
+        let copy = |src: &Path, name: &str, opts: &Options| colours_of(&export_one(&src.to_string_lossy(), &[], &dir, name, opts, &Carried::default(), None).unwrap());
+
+        // Display P3: the same pixels and the P3 profile; else turned into sRGB
+        let (icc, px, _) = copy(&p3, "p3-kept", &keep);
+        assert!(icc.same_colors(Builtin::DisplayP3.profile()));
+        assert!(px[0].abs_diff(200) <= 4 && px[1].abs_diff(120) <= 4 && px[2].abs_diff(60) <= 4, "{px:?}");
+        let (icc, px, _) = copy(&p3, "p3-srgb", &small());
+        assert!(icc.same_colors(Builtin::Srgb.profile()));
+        assert!(px[0] > 210, "{px:?}");
+
+        // Adobe RGB marked only in the EXIF: the copy gets the profile, and its copied ColorSpace
+        // agrees with it either way
+        let (icc, px, cs) = copy(&adobe, "adobe-kept", &keep);
+        assert!(icc.same_colors(Builtin::AdobeRgbCompat.profile()));
+        assert!(px[0].abs_diff(60) <= 4 && px[1].abs_diff(180) <= 4, "{px:?}");
+        assert_eq!(cs, Some(0xFFFF));
+        let (icc, px, cs) = copy(&adobe, "adobe-srgb", &small());
+        assert!(icc.same_colors(Builtin::Srgb.profile()));
+        assert!(px[0] < 15, "{px:?}");
+        assert_eq!(cs, Some(1), "an sRGB copy says sRGB");
+
+        // no profile: sRGB whatever the setting
+        let (icc, px, _) = copy(&plain, "plain-kept", &keep);
+        assert!(icc.same_colors(Builtin::Srgb.profile()));
+        assert!(px[0].abs_diff(60) <= 4, "{px:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

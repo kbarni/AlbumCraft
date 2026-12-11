@@ -488,6 +488,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
                     "quality": { "type": "integer", "minimum": 50, "maximum": 100, "default": 90, "required": false },
                     "include_location": { "type": "boolean", "description": "Write the picture's location (GPS) into the copy; default: the setting of the Export window", "required": false },
                     "include_notes": { "type": "boolean", "description": "Put the picture's rating, caption, tags and people in the copy's XMP; default: the setting of the Export window", "required": false },
+                    "keep_colour_space": { "type": "boolean", "description": "Keep the original's colour space and profile (Display P3, Adobe RGB...) instead of converting the copy to sRGB; pictures without such a profile are sRGB either way. Default: the setting of the Export window", "required": false },
                     "include_camera_info": { "type": "boolean", "description": "Copy the original's camera information (EXIF: camera, lens, exposure, date taken; not the location) into the copy; default: the setting of the Export window", "required": false },
                     "creator": { "type": "string", "description": "The creator's name written into the copy (EXIF Artist); default: the one set in Settings", "required": false },
                     "copyright": { "type": "string", "description": "The copyright notice written into the copy (EXIF Copyright); default: the one set in Settings", "required": false }
@@ -2060,6 +2061,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 copyright: opt_str(args, "copyright").unwrap_or(&store.export_copyright).to_string(),
                 signature: None,
                 notes: opt_bool(args, "include_notes")?.unwrap_or(store.export_notes),
+                original_colours: opt_bool(args, "keep_colour_space")?.unwrap_or(store.export_original_colours),
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
             Ok(Outcome::Later(Box::new(move || {
