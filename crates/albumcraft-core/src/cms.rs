@@ -125,6 +125,106 @@ pub fn linear_rgba_f32_to_srgb(data: &mut [f32], primaries: u16) {
     }
 }
 
+/// What `set_display` made of a monitor profile.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisplayStatus {
+    /// No profile: pictures are shown as sRGB.
+    Srgb,
+    /// The profile describes sRGB (or near enough): nothing to convert. Its description.
+    SameAsSrgb(String),
+    /// Pictures are converted to this profile. Its description.
+    Converted(String),
+    /// The profile can't be used (not a profile, not RGB, not usable as a destination): shown as sRGB.
+    Unusable(String),
+}
+
+struct Display {
+    transform: Option<Arc<Transform>>,
+    /// Counts the changes of `transform`, so work started before one can be told apart.
+    generation: u64,
+}
+
+fn display() -> &'static std::sync::RwLock<Display> {
+    static DISPLAY: OnceLock<std::sync::RwLock<Display>> = OnceLock::new();
+    DISPLAY.get_or_init(|| std::sync::RwLock::new(Display { transform: None, generation: 0 }))
+}
+
+/// Show pictures through this monitor profile (None: as sRGB): `display_rgba8` then turns sRGB
+/// pixels into the monitor's colours. Relative colorimetric with black point compensation,
+/// like the conversions on reading.
+pub fn set_display(icc: Option<&[u8]>) -> DisplayStatus {
+    let (transform, status) = match icc {
+        None => (None, DisplayStatus::Srgb),
+        Some(bytes) => match display_transform(bytes) {
+            Ok((t, name)) => {
+                let status = if t.is_some() { DisplayStatus::Converted(name) } else { DisplayStatus::SameAsSrgb(name) };
+                (t.map(Arc::new), status)
+            }
+            Err(why) => (None, DisplayStatus::Unusable(why)),
+        },
+    };
+    let mut d = display().write().unwrap_or_else(PoisonError::into_inner);
+    let same = match (&d.transform, &transform) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    };
+    if !same {
+        d.transform = transform;
+        d.generation += 1;
+    }
+    status
+}
+
+/// What `set_display` would make of a profile (None: no profile), without using it.
+pub fn display_status(icc: Option<&[u8]>) -> DisplayStatus {
+    match icc.map(display_transform) {
+        None => DisplayStatus::Srgb,
+        Some(Ok((Some(_), name))) => DisplayStatus::Converted(name),
+        Some(Ok((None, name))) => DisplayStatus::SameAsSrgb(name),
+        Some(Err(why)) => DisplayStatus::Unusable(why),
+    }
+}
+
+/// The transform from sRGB to a monitor profile (None: the profile is sRGB) and its description.
+fn display_transform(bytes: &[u8]) -> Result<(Option<Transform>, String), String> {
+    let p = Profile::parse(bytes).map_err(|e| format!("not a colour profile ({e})"))?;
+    let name = if p.description.trim().is_empty() { "unnamed profile".to_string() } else { p.description.trim().to_string() };
+    if p.color_space != ColorSpace::Rgb {
+        return Err(format!("{name}: not an RGB profile"));
+    }
+    let srgb = Builtin::Srgb.profile();
+    if p.same_colors(srgb) {
+        return Ok((None, name));
+    }
+    let t = Transform::with_options(srgb, &p, TransformOptions::default()).map_err(|e| format!("{name}: {e}"))?;
+    Ok((Some(t), name))
+}
+
+/// Changes of the monitor profile so far (see `set_display`).
+pub fn display_generation() -> u64 {
+    display().read().unwrap_or_else(PoisonError::into_inner).generation
+}
+
+/// Whether pictures are converted for the monitor at all.
+pub fn display_converts() -> bool {
+    display().read().unwrap_or_else(PoisonError::into_inner).transform.is_some()
+}
+
+/// Turn sRGB RGBA pixels (unmultiplied alpha, kept) into the monitor's colours in place; nothing
+/// when no monitor profile is in use. About 6 ns a pixel: big pictures belong off the window's
+/// thread.
+pub fn display_rgba8(pixels: &mut [u8]) {
+    let Some(t) = display().read().unwrap_or_else(PoisonError::into_inner).transform.clone() else { return };
+    // in parts, through a small copy (the transform reads and writes different buffers)
+    let mut src = vec![0u8; pixels.len().min(4 * 65536)];
+    for part in pixels.chunks_mut(4 * 65536) {
+        let src = &mut src[..part.len()];
+        src.copy_from_slice(part);
+        let _ = t.convert_u8(src, 4, part, 4, true);
+    }
+}
+
 /// The sRGB profile, to tag the JPEGs AlbumCraft writes.
 pub fn srgb_icc() -> Vec<u8> {
     Builtin::Srgb.profile().to_bytes().to_vec()
@@ -247,6 +347,34 @@ pub(crate) mod tests {
         let (g, gray) = (&img.as_raw()[..4], &img.as_raw()[4..]);
         assert!(g[0] < 10 && g[1].abs_diff(181) <= 2 && g[2].abs_diff(42) <= 3, "{g:?}");
         assert!(gray[0].abs_diff(128) <= 1 && gray[0] == gray[1] && gray[1] == gray[2], "{gray:?}");
+    }
+
+    #[test]
+    fn pictures_are_shown_through_the_monitor_profile() {
+        // one test for the whole process-wide setting, so tests don't race over it
+        let px = || vec![255u8, 0, 0, 255, 128, 128, 128, 9, 0, 0, 0, 0];
+        assert_eq!(set_display(None), DisplayStatus::Srgb);
+        let mut a = px();
+        display_rgba8(&mut a);
+        assert_eq!(a, px(), "no profile: unchanged");
+
+        let g0 = display_generation();
+        assert!(matches!(set_display(Some(&p3())), DisplayStatus::Converted(_)));
+        assert!(display_converts() && display_generation() > g0);
+        let mut a = px();
+        display_rgba8(&mut a);
+        // sRGB red is inside P3: less red there, a little green; gray stays gray; alpha kept
+        assert!(a[0] < 245 && a[0] > 200 && a[1] > 30 && a[3] == 255, "{a:?}");
+        assert!(a[4].abs_diff(128) <= 1 && a[4] == a[5] && a[5] == a[6] && a[7] == 9, "{a:?}");
+        assert_eq!(&a[8..], &[0, 0, 0, 0]);
+
+        assert!(matches!(set_display(Some(&srgb_icc())), DisplayStatus::SameAsSrgb(_)));
+        assert!(!display_converts());
+        let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+        assert!(matches!(set_display(Some(&cmyk)), DisplayStatus::Unusable(_)));
+        assert!(matches!(set_display(Some(b"nonsense")), DisplayStatus::Unusable(_)));
+        assert!(!display_converts());
+        set_display(None);
     }
 
     #[test]

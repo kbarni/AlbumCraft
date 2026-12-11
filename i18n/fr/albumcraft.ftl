@@ -2305,3 +2305,23 @@ menu-close-stacks = Fermer toutes les piles
 settings-stacks = Piles
 settings-stacks-by-name = Empiler les photos dont seule l'extension diffère
 settings-stacks-by-name-hint = Un fichier RAW et son JPEG (DSC_0001.NEF et DSC_0001.JPG), ou une photo et sa vidéo Live Photo, sont affichés comme une seule photo avec un nombre. Le JPEG est affiché en haut.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Profil de couleur de l'écran
+settings-monitor-system = Le profil donné par le système pour cet écran
+settings-monitor-off = Aucun (images affichées en sRGB)
+settings-monitor-file = Un fichier de profil
+settings-monitor-choose = Choisir un fichier…
+settings-monitor-pick-title = Profil de couleur de l'écran
+settings-monitor-filter = Profils ICC
+settings-monitor-reading = Lecture du profil…
+settings-monitor-converted = Les images sont affichées à travers « { $name } ».
+settings-monitor-same = « { $name } » décrit le sRGB : les images sont affichées telles quelles.
+settings-monitor-unusable = Ce profil est inutilisable ({ $why }) : les images sont affichées en sRGB.
+settings-monitor-problem = Le profil n'a pas pu être lu : { $why }
+settings-monitor-none = Le système ne donne aucun profil : les images sont affichées en sRGB.
+settings-monitor-macos = macOS affiche déjà chaque fenêtre à travers le profil de l'écran.
+settings-monitor-from = Depuis { $from }
+settings-monitor-again = Relire
+settings-monitor-again-hint = Après avoir changé le profil de l'écran dans les réglages du système
+settings-monitor-note = Sur un écran à gamut étendu, les images paraissent trop saturées sans le profil de l'écran. Le profil de l'écran principal sert pour tous les écrans.

@@ -81,7 +81,7 @@ impl App {
         }
         match img {
             Some(img) => {
-                let tex = self.ctx.load_texture("export-logo", to_color_image(img), egui::TextureOptions::LINEAR);
+                let tex = self.ctx.load_texture("export-logo", crate::app::picture_image(img), egui::TextureOptions::LINEAR);
                 st.logo_tex = Some((key.to_string(), tex));
             }
             None => self.toast(tr!("export-logo-unreadable", path = key)),

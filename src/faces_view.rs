@@ -55,6 +55,14 @@ pub struct FaceGroups {
     recheck: HashSet<GroupId>,
 }
 
+impl FaceGroups {
+    /// Forget the face crops' textures: they are made again when drawn (a new monitor profile).
+    pub fn forget_crops(&mut self) {
+        self.crops.clear();
+        self.asked.clear();
+    }
+}
+
 /// A person dragged in the sidebar (onto another: one person).
 #[derive(Clone, Copy, Debug)]
 pub struct DraggedPerson(pub GroupId);
@@ -258,7 +266,7 @@ impl App {
         }
         for (i, img) in crops {
             if let Some(img) = img {
-                let tex = self.ctx.load_texture(format!("face{key}#{i}"), crate::app::to_color_image(&img), egui::TextureOptions::LINEAR);
+                let tex = self.ctx.load_texture(format!("face{key}#{i}"), crate::app::picture_image(&img), egui::TextureOptions::LINEAR);
                 self.face_groups.crops.insert((key.clone(), i), tex);
             }
         }

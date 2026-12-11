@@ -266,8 +266,8 @@ impl App {
             return;
         };
         let img = crate::imaging::apply_all(&img, &edits);
-        let sharp = self.ctx.load_texture("collage-bg", to_color_image(&img), TextureOptions::LINEAR);
-        let soft = self.ctx.load_texture("collage-bg-soft", to_color_image(&collage::soft_picture(&img)), TextureOptions::LINEAR);
+        let sharp = self.ctx.load_texture("collage-bg", crate::app::picture_image(&img), TextureOptions::LINEAR);
+        let soft = self.ctx.load_texture("collage-bg-soft", crate::app::picture_image(&collage::soft_picture(&img)), TextureOptions::LINEAR);
         if let Some(st) = self.collage.as_mut() {
             st.bg_tex = Some((key, sharp, soft));
         }

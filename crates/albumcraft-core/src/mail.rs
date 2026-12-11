@@ -5,7 +5,7 @@
 //! - Linux / BSD: `xdg-email --attach` (xdg-utils), which attaches for Thunderbird, Evolution and
 //!   KMail; other programs get a message without the files.
 //! - Windows: Simple MAPI (`MAPISendMailW`, through `mapi32.dll`), which attaches for classic
-//!   Outlook, Thunderbird and other MAPI mail programs. The only `unsafe` code besides printing.
+//!   Outlook, Thunderbird and other MAPI mail programs. The only `unsafe` code besides printing and the monitor profile (src/monitor.rs, Windows).
 //! - macOS: `open -a Mail` with the files, a new message in Mail.
 //!
 //! When none of that works (no mail program, a webmail), the window tells the user where the

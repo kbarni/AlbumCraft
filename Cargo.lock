@@ -162,6 +162,7 @@ dependencies = [
  "ab_glyph",
  "albumcraft-core",
  "chrono",
+ "craft-cms",
  "craft-dialogs",
  "craft-ipp",
  "craft-print",
@@ -183,8 +184,11 @@ dependencies = [
  "serde_json",
  "unicode-properties",
  "ureq",
+ "windows",
  "winit",
  "winresource",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

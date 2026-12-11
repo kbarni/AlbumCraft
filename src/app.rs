@@ -719,6 +719,8 @@ pub struct App {
     pub exif_cache: HashMap<usize, Option<Arc<crate::exifinfo::CameraInfo>>>,
     /// The camera's own embedded thumbnail, as a texture.
     pub exif_thumbs: HashMap<usize, TextureHandle>,
+    /// The monitor's colour profile pictures are shown through (monitor.rs).
+    pub monitor: crate::monitor::MonitorState,
 
     pub edit: EditState,
     pub slide: Option<Slideshow>,
@@ -766,8 +768,21 @@ pub struct App {
     pub ctx: egui::Context,
 }
 
+/// An image as a texture image, as it is: the interface's own pictures (icons, map tiles).
 pub fn to_color_image(img: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+/// A picture's pixels (sRGB) as a texture image in the monitor's colours (`cms::display_rgba8`,
+/// see monitor.rs). Every texture showing a picture's content goes through it, or is converted
+/// before it reaches the window (zoom renders, video frames).
+pub fn picture_image(img: &RgbaImage) -> ColorImage {
+    if !crate::cms::display_converts() {
+        return to_color_image(img);
+    }
+    let mut px = img.as_raw().clone();
+    crate::cms::display_rgba8(&mut px);
+    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &px)
 }
 
 impl App {
@@ -917,6 +932,7 @@ impl App {
             catalogue_dirty: false,
             catalogue_saved: 0.0,
             exif_cache: HashMap::new(),
+            monitor: Default::default(),
             exif_thumbs: HashMap::new(),
             edit: EditState {
                 id: 0,
@@ -992,6 +1008,8 @@ impl App {
             }
             app.rescan();
             app.lib.tidy();
+            // screenshots stay in sRGB, the same on every computer
+            app.apply_monitor_profile();
             if persist {
                 app.start_control();
             }
@@ -1862,7 +1880,7 @@ impl App {
             if (self.aspect_of(id) / shape - 1.0).abs() > 0.005 {
                 self.shape_rev += 1;
             }
-            let tex = self.ctx.load_texture(format!("thumb{id}"), to_color_image(&img), TextureOptions::LINEAR);
+            let tex = self.ctx.load_texture(format!("thumb{id}"), picture_image(&img), TextureOptions::LINEAR);
             self.thumbs.insert(id, tex);
         }
     }
@@ -1986,7 +2004,7 @@ impl App {
             }
         };
         entry.hist = Some(histogram(&img));
-        let tex = self.ctx.load_texture(format!("big{id}"), to_color_image(&img), TextureOptions::LINEAR);
+        let tex = self.ctx.load_texture(format!("big{id}"), picture_image(&img), TextureOptions::LINEAR);
         entry.tex = Some((ops.to_vec(), tex.clone()));
         Some(tex)
     }
@@ -2001,7 +2019,7 @@ impl App {
                 return Some(tex.clone());
             }
         let img = imaging::apply_all(&entry.base, ops);
-        let tex = self.ctx.load_texture(format!("alt{id}"), to_color_image(&img), TextureOptions::LINEAR);
+        let tex = self.ctx.load_texture(format!("alt{id}"), picture_image(&img), TextureOptions::LINEAR);
         entry.alt_tex = Some((ops.to_vec(), tex.clone()));
         Some(tex)
     }
@@ -2071,7 +2089,7 @@ impl App {
             let p = self.photos.get(id)?;
             let info = self.lib.camera_info(&p.key).map(Arc::new);
             if let Some(t) = info.as_ref().and_then(|i| i.thumbnail.as_ref()) {
-                let tex = self.ctx.load_texture(format!("exifthumb{id}"), to_color_image(t), TextureOptions::LINEAR);
+                let tex = self.ctx.load_texture(format!("exifthumb{id}"), picture_image(t), TextureOptions::LINEAR);
                 self.exif_thumbs.insert(id, tex);
             }
             self.exif_cache.insert(id, info);
@@ -2697,11 +2715,13 @@ impl App {
                         }
                     }
                 }
-                Done::Zoom { id, key, ops, img, unedited_width } => {
+                Done::Zoom { id, key, ops, img, unedited_width, display } => {
                     self.edit.zoom_req = None;
                     let _ = id;
+                    // made for another monitor profile: asked for again when drawn
                     if let Some(&id) = self.key_index.get(&key)
                         && id == self.edit.id
+                        && display == crate::cms::display_generation()
                         && let Some(img) = img {
                             let real_w = self.lib.source_dims(&key).map(|d| d.0).unwrap_or(unedited_width);
                             let r = real_w.max(1) as f32 / unedited_width.max(1) as f32;
@@ -3037,6 +3057,7 @@ impl eframe::App for App {
         crate::theme::apply(ctx, crate::theme::Mode::from_name(&self.store.theme), crate::theme::Style::from_name(&self.store.style), false);
         let t0 = std::time::Instant::now();
         self.thumb_budget = 8;
+        self.monitor_tick();
         self.process_results();
         library::trace_since("frame: results", t0, 30);
         // what the file pickers answered (file_dialogs.rs)
