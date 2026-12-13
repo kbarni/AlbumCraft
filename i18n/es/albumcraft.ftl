@@ -2134,6 +2134,9 @@ settings-export-notes = Incluir las notas (XMP)
 settings-export-notes-hint = La valoración, el pie, las etiquetas y las personas, en el XMP de la copia, para otros programas de fotos y sitios web. El lugar sigue el ajuste de arriba.
 export-notes = Notas (XMP)
 export-notes-hint = La valoración, el pie, las etiquetas y las personas, en el XMP de la copia.
+settings-export-original-colours = Conservar el espacio de color del original
+export-original-colours = Espacio de color original
+export-original-colours-hint = Las copias de imágenes Display P3 o Adobe RGB conservan sus colores y su perfil, para imprimir o editar en otro programa. Desactivado: cada copia es sRGB, que todas las pantallas y sitios web muestran bien. Las copias enviadas por correo son siempre sRGB.
 
 # folder_dates.rs: a folder's pictures were taken from one date to another
 folder-dates = { $first } – { $last }
@@ -2396,3 +2399,32 @@ menu-close-stacks = Cerrar todas las pilas
 settings-stacks = Pilas
 settings-stacks-by-name = Apilar las fotos que solo difieren en la extensión
 settings-stacks-by-name-hint = Un archivo RAW y su JPEG (DSC_0001.NEF y DSC_0001.JPG), o una foto y su vídeo Live Photo, se muestran como una sola foto con un número. El JPEG se muestra encima.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Perfil de color de la pantalla
+settings-monitor-system = El perfil del sistema para esta pantalla
+settings-monitor-off = Ninguno (mostrar las imágenes en sRGB)
+settings-monitor-file = Un archivo de perfil
+settings-monitor-choose = Elegir archivo…
+settings-monitor-pick-title = Perfil de color de la pantalla
+settings-monitor-filter = Perfiles ICC
+settings-monitor-reading = Leyendo el perfil…
+settings-monitor-converted = Las imágenes se muestran a través de «{ $name }».
+settings-monitor-same = «{ $name }» describe sRGB: las imágenes se muestran tal cual.
+settings-monitor-unusable = Este perfil no se puede usar ({ $why }): las imágenes se muestran en sRGB.
+settings-monitor-problem = No se pudo leer el perfil: { $why }
+settings-monitor-none = El sistema no da ningún perfil: las imágenes se muestran en sRGB.
+settings-monitor-macos = macOS ya muestra cada ventana a través del perfil de la pantalla.
+settings-monitor-from = Desde { $from }
+settings-monitor-again = Leer de nuevo
+settings-monitor-again-hint = Tras cambiar el perfil de la pantalla en los ajustes del sistema
+settings-monitor-note = En una pantalla de gama amplia, las imágenes parecen demasiado saturadas sin su perfil. El perfil de la pantalla principal se usa en todas las pantallas.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Colores: ajustados por CUPS al perfil del controlador «{ $name }» (perceptual).
+print-colours-none = Colores: enviados en sRGB (el controlador de esta impresora no tiene perfil de color).
+print-colours-unknown = Colores: no se pudo leer el perfil del controlador ({ $why }).
+print-colours-hint = { $n ->
+    [one] El controlador tiene un perfil de color.
+   *[other] El controlador tiene { $n } perfiles de color; CUPS usa el del tipo de papel y la calidad ajustados para esta impresora en la configuración del sistema.
+}

@@ -5,7 +5,7 @@
 //! - Linux / BSD: `xdg-email --attach` (xdg-utils), which attaches for Thunderbird, Evolution and
 //!   KMail; other programs get a message without the files.
 //! - Windows: Simple MAPI (`MAPISendMailW`, through `mapi32.dll`), which attaches for classic
-//!   Outlook, Thunderbird and other MAPI mail programs. The only `unsafe` code besides printing.
+//!   Outlook, Thunderbird and other MAPI mail programs. The only `unsafe` code besides printing and the monitor profile (src/monitor.rs, Windows).
 //! - macOS: `open -a Mail` with the files, a new message in Mail.
 //!
 //! When none of that works (no mail program, a webmail), the window tells the user where the
@@ -122,7 +122,8 @@ fn attachment_stem(stem: &str) -> String {
 
 /// The small copies in `dir`, and how many pictures could not be read; None when stopped.
 fn copies(jobs: &[crate::commands::ExportJob], dir: &Path, with_location: bool, opts: &crate::export::Options, step: &dyn Fn(usize, usize) -> bool) -> Option<(Vec<PathBuf>, usize)> {
-    let opts = crate::export::Options { max_dim: MAX_DIM, quality: QUALITY, signature: None, ..opts.clone() };
+    // small sRGB copies: what every mail program and phone shows right
+    let opts = crate::export::Options { max_dim: MAX_DIM, quality: QUALITY, signature: None, original_colours: false, ..opts.clone() };
     let mut files = vec![];
     let mut failed = 0;
     for (i, job) in jobs.iter().enumerate() {
