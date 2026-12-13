@@ -830,7 +830,7 @@ impl App {
         // batch renames stopped half way (a crash, a power cut) are finished or undone first,
         // before the folders are scanned
         let recovered = match library::store_path() {
-            Some(path) if persist => crate::rename_tx::recover_library(&path, &store.rename_log),
+            Some(path) if persist => crate::rename_tx::recover_store(&path, &store),
             _ => Default::default(),
         };
         if let Ok(v) = std::env::var("ALBUMCRAFT_THEME") {

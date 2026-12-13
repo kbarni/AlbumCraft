@@ -1376,7 +1376,7 @@ struct Planned {
 fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<Planned, String> {
     let keys = rename_keys(host, args)?;
     let rule = rename_rule(host, args)?;
-    let snap = host.rename_snapshot(&crate::rename::dirs_of(&keys));
+    let snap = crate::rename::with_claims(host.rename_snapshot(&crate::rename::dirs_of(&keys)), host.store());
     let Some(id) = rule.camera else {
         let plan = crate::rename::plan(&keys, &rule, &snap);
         return Ok(Planned { fingerprint: plan.fingerprint(), plan, numbering: None });
@@ -2912,7 +2912,7 @@ impl Headless {
             }
         };
         // batch renames stopped half way (by a crash) are finished or undone before anything else
-        let r = crate::rename_tx::recover_library(&path, &store.rename_log);
+        let r = crate::rename_tx::recover_store(&path, &store);
         if !r.kept.is_empty() {
             eprintln!("{}", r.kept.join("\n"));
         }

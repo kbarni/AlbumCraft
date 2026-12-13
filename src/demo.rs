@@ -643,7 +643,7 @@ impl App {
             "DZZ3018335.jpg",
         ];
         let mut snap = Snapshot::default();
-        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
+        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1, id: 0 }).collect();
         snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
         let keys: Vec<String> = ["DSC_8331.JPG", "DSC_8332.JPG", "DSC_8333.JPG", "DSC_8334.JPEG", "DSC_8335.JPG"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
         let rule = Rule { find: "DSC_".into(), replace: "DZZ301".into(), ignore_case: false, lowercase_extension: true, jpeg_to_jpg: true, camera: None };
