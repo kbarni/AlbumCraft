@@ -186,12 +186,46 @@ pub struct Entry {
     pub len: u64,
     /// Last change, nanoseconds since 1970 (0 when unknown).
     pub modified: i128,
+    /// Which file it is, beyond its size and date (`file_id`; 0 when unknown): a file put in its
+    /// place with the same size and date is not the one previewed.
+    #[serde(default)]
+    pub id: u128,
 }
 
 /// The folders' listings the plan is made from, by folder path.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub dirs: HashMap<String, Vec<Entry>>,
+    /// Paths in these folders the library has notes for (`with_claims`): a picture renamed to
+    /// one of them would take them over (a picture deleted outside AlbumCraft, whose notes are
+    /// still kept).
+    pub claimed: HashSet<String>,
+}
+
+/// `snap` with the paths of its folders that the library has notes for (`Snapshot::claimed`).
+pub fn with_claims(mut snap: Snapshot, store: &crate::library::Store) -> Snapshot {
+    snap.claimed = store.claims_in(&snap.dirs.keys().cloned().collect());
+    snap
+}
+
+/// What tells a file apart from another of the same size and date at the same path: on Unix its
+/// disk and number, on Windows when it was made (0: unknown).
+pub(crate) fn file_id(m: &std::fs::Metadata) -> u128 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ((m.dev() as u128) << 64) | m.ino() as u128
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.creation_time() as u128
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = m;
+        0
+    }
 }
 
 pub(crate) fn nanos(t: std::io::Result<std::time::SystemTime>) -> i128 {
@@ -208,7 +242,7 @@ pub(crate) fn nanos(t: std::io::Result<std::time::SystemTime>) -> i128 {
 pub fn entry_of(path: &Path) -> Option<Entry> {
     let m = std::fs::symlink_metadata(path).ok()?;
     let name = path.file_name()?.to_string_lossy().into_owned();
-    Some(Entry { name, is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()) })
+    Some(Entry { name, is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: file_id(&m) })
 }
 
 /// Read the listings of these folders (one that can't be read is left out: its pictures are
@@ -224,7 +258,7 @@ pub fn snapshot(dirs: &[String]) -> Snapshot {
         let mut list = vec![];
         for e in rd.flatten() {
             let Ok(m) = e.metadata() else { continue };
-            list.push(Entry { name: e.file_name().to_string_lossy().into_owned(), is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()) });
+            list.push(Entry { name: e.file_name().to_string_lossy().into_owned(), is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: file_id(&m) });
         }
         snap.dirs.insert(dir.clone(), list);
     }
@@ -275,7 +309,9 @@ pub enum Problem {
     NotLocal,
     /// Another file of its group can't be renamed, so it stays too.
     Group,
-    /// `photo.xmp` also belongs to a file that is not renamed (e.g. `photo.psd`): it stays.
+    /// `photo.xmp` also belongs to a file that is not renamed (e.g. `photo.psd`): it can't be
+    /// told whose notes it holds, so the group stays (renamed without it, the picture would lose
+    /// the notes it read from it at the next scan).
     SharedSidecar,
     /// The files of one name (a stack: a raw file and its JPEG, a photo and its Live Photo
     /// video), written in different letter case, would get names that differ by more than the
@@ -285,6 +321,9 @@ pub enum Problem {
     /// name with another extension: the picture would join their stack and take their
     /// `photo.xmp`'s notes.
     NameInUse,
+    /// The library keeps notes for a file of the new name (a picture deleted outside AlbumCraft):
+    /// the renamed picture would take them over, or lose its own.
+    NotesThere,
 }
 
 impl Problem {
@@ -297,15 +336,11 @@ impl Problem {
             Problem::Missing => crate::msg!("rename-problem-missing", "The file is not there any more.").into(),
             Problem::NotLocal => crate::msg!("rename-problem-not-local", "Not a file on this computer.").into(),
             Problem::Group => crate::msg!("rename-problem-group", "Stays with a file of the same name that can't be renamed.").into(),
-            Problem::SharedSidecar => crate::msg!("rename-problem-shared-sidecar", "Stays: it also belongs to a file that is not renamed.").into(),
+            Problem::SharedSidecar => crate::msg!("rename-problem-shared-sidecar", "Stays: its XMP sidecar also belongs to a file that is not renamed.").into(),
             Problem::Split => crate::msg!("rename-problem-split", "Stays: the files of this name would get different names.").into(),
             Problem::NameInUse => crate::msg!("rename-problem-name-in-use", "Other files already have that name with another extension.").into(),
+            Problem::NotesThere => crate::msg!("rename-problem-notes-there", "The library keeps notes for a picture of that name.").into(),
         }
-    }
-
-    /// The files of the same group stay too.
-    fn holds_group(&self) -> bool {
-        !matches!(self, Problem::SharedSidecar)
     }
 }
 
@@ -344,6 +379,8 @@ pub struct Row {
     pub len: u64,
     #[serde(skip)]
     pub modified: i128,
+    #[serde(skip)]
+    pub id: u128,
 }
 
 impl Row {
@@ -384,11 +421,11 @@ impl Plan {
 
     /// The renames to do.
     pub fn moves(&self) -> Vec<Move> {
-        self.rows.iter().filter(|r| r.status.moves()).map(|r| Move { from: r.from.clone(), to: r.to.clone(), len: r.len, modified: r.modified, sidecar: r.role == Role::Sidecar }).collect()
+        self.rows.iter().filter(|r| r.status.moves()).map(|r| Move { from: r.from.clone(), to: r.to.clone(), len: r.len, modified: r.modified, id: r.id, sidecar: r.role == Role::Sidecar }).collect()
     }
 
     /// A short text that changes when anything the plan would do changes: which files, their
-    /// new names, their sizes and dates. An agent previews, then applies with this, and a plan
+    /// new names, their sizes, dates and identities. An agent previews, then applies with this, and a plan
     /// that came out different in between (a file changed or appeared) is refused.
     pub fn fingerprint(&self) -> String {
         use sha1::{Digest, Sha1};
@@ -398,7 +435,7 @@ impl Plan {
                 Status::Skipped(p) => format!("skip:{p:?}"),
                 s => format!("{s:?}"),
             };
-            h.update(format!("{}\0{}\0{}\0{}\0{st}\n", r.from, r.to, r.len, r.modified).as_bytes());
+            h.update(format!("{}\0{}\0{}\0{}\0{:x}\0{st}\n", r.from, r.to, r.len, r.modified, r.id).as_bytes());
         }
         h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
     }
@@ -425,8 +462,12 @@ fn check_new_name(name: &str) -> Result<(), String> {
     if checked != name {
         return Err(crate::msg!("rename-problem-spaces", "A name can't start or end with a space.").into());
     }
-    if split_name(name).0.is_empty() || name.starts_with('.') {
+    if split_name(name).0.is_empty() {
         return Err(crate::msg!("rename-problem-no-stem", "The name would be empty.").into());
+    }
+    // a name the scan passes over: the picture would vanish from the library
+    if crate::library::is_skipped_name(name) {
+        return Err(crate::msg!("rename-problem-hidden", "A name starting with . or $ would hide the picture from the library.").into());
     }
     Ok(())
 }
@@ -483,7 +524,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
                 // stays where it is: tell why
                 let problem = if local { Problem::Missing } else { Problem::NotLocal };
                 let g = usize::MAX - rows.len();
-                rows.push(Row { from: key.clone(), to: key.clone(), role: Role::Picture, group: g, status: Status::Skipped(problem), len: 0, modified: 0 });
+                rows.push(Row { from: key.clone(), to: key.clone(), role: Role::Picture, group: g, status: Status::Skipped(problem), len: 0, modified: 0, id: 0 });
             }
         }
     }
@@ -505,7 +546,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
             let from = join(dir, &e.name);
             let role = if chosen.contains(&from) { Role::Picture } else { Role::Companion };
             let status = if split { Status::Skipped(Problem::Split) } else { start_status(&to) };
-            rows.push(Row { status, to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified });
+            rows.push(Row { status, to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified, id: e.id });
         }
         // `photo.xmp`'s new name: that of the picture written exactly like it, else of the stack's
         // cover (the case may differ between them; the letters can't, see `split`)
@@ -529,9 +570,12 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
                 let new = new_of.get(m.name.as_str()).cloned().unwrap_or_else(|| m.name.clone());
                 (format!("{new}.{xmp_ext}"), Status::Rename)
             } else if crate::stacks::name_key(base) == *key {
-                // photo.xmp: the sidecar of every file named photo
-                if others {
+                // photo.xmp: the sidecar of every file named photo. Shared with a file that stays,
+                // it stays, and so does the group, unless the name it pairs with is kept anyway
+                if others && new_stem_of(base) != base {
                     (e.name.clone(), Status::Skipped(Problem::SharedSidecar))
+                } else if others {
+                    (e.name.clone(), Status::Rename)
                 } else {
                     (format!("{}.{xmp_ext}", new_stem_of(base)), Status::Rename)
                 }
@@ -539,7 +583,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
                 continue;
             };
             let status = if status == Status::Rename { start_status(&to) } else { status };
-            rows.push(Row { to: join(dir, &to), from, role: Role::Sidecar, group: g, status, len: e.len, modified: e.modified });
+            rows.push(Row { to: join(dir, &to), from, role: Role::Sidecar, group: g, status, len: e.len, modified: e.modified, id: e.id });
         }
     }
     // the same name: nothing to do; only the case: through a temporary name; else check it
@@ -624,8 +668,27 @@ fn resolve(rows: &mut [Row], snap: &Snapshot) {
                 changed = true;
             }
         }
+        // a renamed picture must not find another file's sidecar under its new name
+        // (`photo.jpg.xmp` read as its own), nor a name the library keeps notes for
+        let mut by_folded: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for d in rows.iter().filter(|r| r.role != Role::Sidecar && r.status.moves()).filter_map(|r| dir_and_name(&r.to).map(|(d, _)| d)).collect::<HashSet<_>>() {
+            for e in snap.dirs.get(&d).map(Vec::as_slice).unwrap_or_default() {
+                by_folded.entry((d.clone(), fold(&e.name))).or_default().push(join(&d, &e.name));
+            }
+        }
+        for r in rows.iter_mut().filter(|r| r.role != Role::Sidecar && r.status.moves()) {
+            let Some((d, n)) = dir_and_name(&r.to) else { continue };
+            let sidecar = (d, fold(&format!("{n}.xmp")));
+            if by_folded.get(&sidecar).is_some_and(|names| names.iter().any(|p| !leaving.contains(p))) {
+                r.status = Status::Skipped(Problem::NameInUse);
+                changed = true;
+            } else if snap.claimed.contains(&r.to) && !leaving.contains(&r.to) {
+                r.status = Status::Skipped(Problem::NotesThere);
+                changed = true;
+            }
+        }
         // a group with a file that stays stays whole
-        let held: HashSet<usize> = rows.iter().filter(|r| matches!(&r.status, Status::Skipped(p) if p.holds_group())).map(|r| r.group).collect();
+        let held: HashSet<usize> = rows.iter().filter(|r| matches!(r.status, Status::Skipped(_))).map(|r| r.group).collect();
         for r in rows.iter_mut().filter(|r| held.contains(&r.group) && (r.status.moves() || r.status == Status::Unchanged)) {
             r.status = Status::Skipped(Problem::Group);
             r.to = r.from.clone();
@@ -650,6 +713,10 @@ pub struct Move {
     pub to: String,
     pub len: u64,
     pub modified: i128,
+    /// The file's identity when planned (`file_id`; 0: not known, then only the size and date
+    /// are compared).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub id: u128,
     /// An XMP sidecar: other programs may change it, so Undo puts one changed since back only
     /// when asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -659,7 +726,7 @@ pub struct Move {
 impl Move {
     /// The rename that puts it back.
     pub fn back(&self) -> Move {
-        Move { from: self.to.clone(), to: self.from.clone(), len: self.len, modified: self.modified, sidecar: self.sidecar }
+        Move { from: self.to.clone(), to: self.from.clone(), len: self.len, modified: self.modified, id: self.id, sidecar: self.sidecar }
     }
 }
 
@@ -731,6 +798,10 @@ fn link_then_unlink(from: &Path, to: &Path, link: &dyn Fn(&Path, &Path) -> std::
     }
 }
 
+fn is_zero(n: &u128) -> bool {
+    *n == 0
+}
+
 fn fail(e: impl std::fmt::Display, path: &str) -> String {
     crate::msg!("rename-failed", "Could not rename {path}: {error}", path = crate::files::name_of(path), error = e.to_string()).into()
 }
@@ -775,8 +846,9 @@ pub fn check(moves: &[Move]) -> Result<Checked, String> {
             return Err(crate::msg!("move-sample", "Sample pictures can't be moved or renamed.").into());
         }
         let (dir, k, _) = place(&m.from)?;
+        let same_file = m.id == 0 || std::fs::symlink_metadata(&m.from).is_ok_and(|md| file_id(&md) == m.id);
         let id = match Ident::of(Path::new(&m.from)) {
-            Some(id) if id.len == m.len && id.modified == m.modified => id,
+            Some(id) if id.len == m.len && id.modified == m.modified && same_file => id,
             Some(_) => return Err(crate::msg!("rename-changed", "{name} changed since the preview: look again.", name = crate::files::name_of(&m.from)).into()),
             None => return Err(crate::msg!("move-missing", "{path} is not there any more.", path = m.from.as_str()).into()),
         };
@@ -942,9 +1014,16 @@ pub fn stranded_text(ex: &Executed) -> Option<String> {
 /// (`Host::commit`), and only then is the journal removed. `undoes` names the transaction this
 /// one puts back (an Undo). The library is scanned again when anything moved.
 pub fn apply(host: &mut dyn crate::commands::Host, moves: &[Move], undoes: Option<&str>, with_store: &mut dyn FnMut(&mut crate::library::Store, &Executed)) -> Executed {
-    let library = host.library_file();
-    let dir = library.as_deref().map(crate::rename_tx::journal_dir);
-    let tx = match Tx::begin(dir, &library.map(|l| l.to_string_lossy().into_owned()).unwrap_or_default()) {
+    let refuse = |e: String| Executed { error: Some(e), ..Default::default() };
+    // a rename is recorded with the library: without one saved, nothing could finish or undo it
+    let Some(library) = host.library_file() else {
+        return refuse(crate::msg!("rename-no-library", "Renaming needs a library that is saved: nothing was renamed.").into());
+    };
+    if let Err(e) = notes_free(host.store(), moves) {
+        return refuse(e);
+    }
+    let dir = crate::rename_tx::journal_dir(&library);
+    let tx = match Tx::begin(Some(dir), &library.to_string_lossy()) {
         Ok(tx) => tx,
         Err(e) => return Executed { error: Some(e), ..Default::default() },
     };
@@ -966,7 +1045,8 @@ pub fn apply(host: &mut dyn crate::commands::Host, moves: &[Move], undoes: Optio
         {
             r.undone_by = Some(tx.id.clone());
         }
-        crate::rename_tx::log(&mut store.rename_log, Record { id: tx.id.clone(), at, moves, undoes: undoes.map(str::to_string), undone_by: None });
+        let live = crate::rename_tx::journals(&library);
+        crate::rename_tx::log_keeping(&mut store.rename_log, Record { id: tx.id.clone(), at, moves, undoes: undoes.map(str::to_string), undone_by: None }, &|id| live.contains(id));
         with_store(store, &ex);
     }
     host.moved(&pairs);
@@ -991,6 +1071,18 @@ pub fn apply(host: &mut dyn crate::commands::Host, moves: &[Move], undoes: Optio
         }
     }
     ex
+}
+
+/// No picture is renamed to a name the library keeps notes for (`Store::claims_in`), unless that
+/// name leaves in the same batch: they would be taken over, or overwritten.
+fn notes_free(store: &crate::library::Store, moves: &[Move]) -> Result<(), String> {
+    let leaving: HashSet<&str> = moves.iter().map(|m| m.from.as_str()).collect();
+    let dirs: HashSet<String> = moves.iter().filter_map(|m| dir_and_name(&m.to).map(|(d, _)| d)).collect();
+    let claimed = store.claims_in(&dirs);
+    match moves.iter().find(|m| !m.sidecar && claimed.contains(&m.to) && !leaving.contains(m.to.as_str())) {
+        Some(m) => Err(crate::msg!("rename-notes-there", "The library keeps notes for {name} (a picture once there): nothing was renamed.", name = crate::files::name_of(&m.to)).into()),
+        None => Ok(()),
+    }
 }
 
 /// Put back the transaction `id` (Undo), checked by `rename_tx::undo_check`: only a rename the
@@ -1061,7 +1153,7 @@ mod tests {
     /// The listing a plan sees, without disk: names in one folder.
     fn fake(dir: &str, list: &[&str]) -> Snapshot {
         let mut s = Snapshot::default();
-        s.dirs.insert(dir.into(), list.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect());
+        s.dirs.insert(dir.into(), list.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1, id: 0 }).collect());
         s
     }
 
@@ -1213,14 +1305,21 @@ mod tests {
     }
 
     #[test]
-    fn a_sidecar_shared_with_another_file_stays() {
+    fn a_sidecar_shared_with_another_file_holds_the_group() {
+        // whose notes IMG.xmp holds can't be told: renamed without it, the picture would read
+        // its notes as removed at the next scan (Astra-6.3 audit)
         let d = "/p";
         let s = fake(d, &["IMG.jpg", "IMG.psd", "IMG.xmp", "IMG.jpg.xmp"]);
         let plan = plan(&[fk(d, "IMG.jpg")], &rule("IMG", "Trip"), &s);
         assert_eq!(row(&plan, "IMG.xmp").status, Status::Skipped(Problem::SharedSidecar));
-        assert_eq!(row(&plan, "IMG.jpg").to_name(), "Trip.jpg");
-        assert_eq!(row(&plan, "IMG.jpg.xmp").to_name(), "Trip.jpg.xmp");
+        assert_eq!(row(&plan, "IMG.jpg").status, Status::Skipped(Problem::Group));
+        assert_eq!(row(&plan, "IMG.jpg.xmp").status, Status::Skipped(Problem::Group));
+        assert!(plan.moves().is_empty());
         assert!(plan.rows.iter().all(|r| r.from_name() != "IMG.psd"));
+        // without the other file the group goes, its photo.xmp with it
+        let s = fake(d, &["IMG.jpg", "IMG.xmp"]);
+        let alone = super::plan(&[fk(d, "IMG.jpg")], &rule("IMG", "Trip"), &s);
+        assert_eq!(row(&alone, "IMG.xmp").to_name(), "Trip.xmp");
     }
 
     #[test]
@@ -1317,7 +1416,7 @@ mod tests {
         let k = files(&d, &["a.jpg", "b.jpg"]);
         let mv = |from: &str, to: &str| {
             let e = entry_of(Path::new(from)).unwrap_or_default();
-            Move { from: from.into(), to: to.into(), len: e.len, modified: e.modified, sidecar: false }
+            Move { from: from.into(), to: to.into(), len: e.len, modified: e.modified, id: 0, sidecar: false }
         };
         let twice = [mv(&k[0], &p(&d, "x.jpg")), mv(&k[0], &p(&d, "y.jpg"))];
         assert!(run(&twice).error.is_some());
@@ -1338,7 +1437,7 @@ mod tests {
             // a link is not renamed
             std::os::unix::fs::symlink(&k[1], d.join("l.jpg")).unwrap();
             let l = p(&d, "l.jpg");
-            let m = Move { from: l.clone(), to: p(&d, "z.jpg"), len: 0, modified: 0, sidecar: false };
+            let m = Move { from: l.clone(), to: p(&d, "z.jpg"), len: 0, modified: 0, id: 0, sidecar: false };
             assert!(run(&[m]).error.is_some());
             std::fs::remove_file(d.join("l.jpg")).unwrap();
         }
@@ -1381,7 +1480,7 @@ mod tests {
         let k = files(&d, &["a.jpg", "b.jpg", "c.jpg"]);
         let m = |a: usize, b: usize| {
             let e = entry_of(Path::new(&k[a])).unwrap();
-            Move { from: k[a].clone(), to: k[b].clone(), len: e.len, modified: e.modified, sidecar: false }
+            Move { from: k[a].clone(), to: k[b].clone(), len: e.len, modified: e.modified, id: 0, sidecar: false }
         };
         // a → b → c → a
         let ex = run(&[m(0, 1), m(1, 2), m(2, 0)]);
@@ -1424,7 +1523,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let k: Vec<String> = ["a.jpg", "b.jpg", "e.jpg", "f.jpg"].iter().map(|n| { std::fs::write(d.join(n), n.as_bytes()).unwrap(); p(&d, n) }).collect();
-        let mv = |a: usize, to: &str| { let e = entry_of(Path::new(&k[a])).unwrap(); Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, sidecar: false } };
+        let mv = |a: usize, to: &str| { let e = entry_of(Path::new(&k[a])).unwrap(); Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, id: 0, sidecar: false } };
         // chains a→b→x and e→f→y; the 6th rename (the last one home) fails
         let moves = [mv(0, "b.jpg"), mv(1, "x.jpg"), mv(2, "f.jpg"), mv(3, "y.jpg")];
         let tx = Tx::begin(None, "").unwrap();
@@ -1475,7 +1574,7 @@ mod tests {
             std::fs::write(&key, from.as_bytes()).unwrap();
             host.store.meta.entry(key.clone()).or_default().caption = from.to_string();
             let e = entry_of(Path::new(&key)).unwrap();
-            Move { from: key, to: p(&pics, to), len: e.len, modified: e.modified, sidecar: from.ends_with(".xmp") }
+            Move { from: key, to: p(&pics, to), len: e.len, modified: e.modified, id: 0, sidecar: from.ends_with(".xmp") }
         }).collect();
         host.save().unwrap();
         (FailingRename { host, fail_at, block_rollback_at: None }, moves)
@@ -1575,7 +1674,7 @@ mod tests {
         let k = files(&d, &["a.jpg", "b.jpg", "c.jpg"]);
         let mv = |a: usize, to: &str| {
             let e = entry_of(Path::new(&k[a])).unwrap();
-            Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, sidecar: false }
+            Move { from: k[a].clone(), to: p(&d, to), len: e.len, modified: e.modified, id: 0, sidecar: false }
         };
         // swap a and b, c → d; the fourth rename fails
         let moves = [mv(0, "b.jpg"), mv(1, "a.jpg"), mv(2, "d.jpg")];
@@ -1608,7 +1707,7 @@ mod tests {
         // the next start puts them back from the journal (nothing was saved with the library)
         let id = tx.id.clone();
         tx.keep();
-        let r = crate::rename_tx::recover(&jd, "lib", &[]);
+        let r = crate::rename_tx::recover(&jd, "lib", &[], &[]);
         assert_eq!(r.finished, 1, "{:?}", r.kept);
         assert_eq!(names(&d), ["a.jpg", "b.jpg", "c.jpg"]);
         for (i, n) in ["a.jpg", "b.jpg", "c.jpg"].iter().enumerate() {

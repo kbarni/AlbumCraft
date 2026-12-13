@@ -162,11 +162,34 @@ pub const LOG_LIMIT: usize = 100;
 
 /// Add a record, dropping the oldest beyond `LOG_LIMIT`.
 pub fn log(list: &mut Vec<Record>, record: Record) {
+    log_keeping(list, record, &|_| false);
+}
+
+/// `log`, never dropping the record of a transaction whose journal is still there (`live`): its
+/// recovery decides by that record, and a dropped one would undo a rename that was saved.
+pub fn log_keeping(list: &mut Vec<Record>, record: Record, live: &dyn Fn(&str) -> bool) {
     list.push(record);
-    if list.len() > LOG_LIMIT {
-        let extra = list.len() - LOG_LIMIT;
-        list.drain(..extra);
-    }
+    let mut extra = list.len().saturating_sub(LOG_LIMIT);
+    list.retain(|r| {
+        if extra > 0 && !live(&r.id) {
+            extra -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// The transactions with a journal beside the library file `library` (still to finish, or
+/// finished but their journal not removed yet).
+pub fn journals(library: &Path) -> std::collections::HashSet<String> {
+    let Ok(list) = std::fs::read_dir(journal_dir(library)) else { return Default::default() };
+    list.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string)).collect()
+}
+
+/// A rename of this library stopped half way is still to be finished (its journal is there).
+pub fn pending(library: &Path) -> bool {
+    !journals(library).is_empty()
 }
 
 /// A new transaction id: 128 random bits (the time and process when the system gives none).
@@ -191,7 +214,13 @@ pub fn journal_dir(library: &Path) -> PathBuf {
 
 /// `recover` for the library file `library` and its saved transactions.
 pub fn recover_library(library: &Path, log: &[Record]) -> Recovered {
-    recover(&journal_dir(library), &library.to_string_lossy(), log)
+    recover(&journal_dir(library), &library.to_string_lossy(), log, &[])
+}
+
+/// `recover` for the library file `library` as loaded in `store` (its records, and those it could
+/// not read).
+pub fn recover_store(library: &Path, store: &crate::library::Store) -> Recovered {
+    recover(&journal_dir(library), &library.to_string_lossy(), &store.rename_log, &store.rename_log_unreadable)
 }
 
 /// The journal of one transaction.
@@ -301,8 +330,10 @@ pub struct Recovered {
 /// Finish the transactions left by an AlbumCraft that stopped, for the library file `library`
 /// whose saved transactions are `log`. The renames the library knows of are completed, the
 /// others undone. Journals of another library, of a newer version, or of a transaction still
-/// running (its lock held) are left alone.
-pub fn recover(dir: &Path, library: &str, log: &[Record]) -> Recovered {
+/// running (its lock held) are left alone. `unreadable`: records of the library that could not
+/// be read; a journal that may be one of them is left alone too (whether it was saved is not
+/// known: undoing a saved rename would leave its notes under the new names).
+pub fn recover(dir: &Path, library: &str, log: &[Record], unreadable: &[serde_json::Value]) -> Recovered {
     let mut out = Recovered::default();
     let Ok(list) = std::fs::read_dir(dir) else { return out };
     let mut journals: Vec<PathBuf> = list.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
@@ -326,6 +357,18 @@ pub fn recover(dir: &Path, library: &str, log: &[Record]) -> Recovered {
             continue;
         }
         let record = log.iter().find(|r| r.id == journal.id);
+        let maybe_unreadable = || unreadable.iter().any(|v| v.get("id").and_then(serde_json::Value::as_str).is_none_or(|id| id == journal.id));
+        if record.is_none() && maybe_unreadable() {
+            out.kept.push(
+                crate::msg!(
+                    "rename-recover-undecided",
+                    "The library's record of a batch rename can't be read, so the renames in {path} are left as they are: look at both before removing it.",
+                    path = path.display().to_string()
+                )
+                .into(),
+            );
+            continue;
+        }
         let committed = |s: &Step| record.is_some_and(|r| r.moves.iter().any(|d| d.from == s.from && d.to == s.to));
         let wants: Vec<bool> = journal.steps.iter().map(committed).collect();
         let (moved, problems) = settle(&journal.id, &journal.steps, &wants);
@@ -350,13 +393,71 @@ pub fn recover(dir: &Path, library: &str, log: &[Record]) -> Recovered {
     out
 }
 
+/// A folder entry exactly as it is listed: its folder (resolved) and its name as stored. None
+/// when the name is not listed as written: another spelling of a name (`case.jpg` on a disk that
+/// ignores case, `./Case.jpg`), which is not a second entry, whatever the file it leads to.
+#[derive(Default)]
+struct Listings(std::collections::HashMap<PathBuf, std::collections::HashSet<std::ffi::OsString>>);
+
+impl Listings {
+    fn entry(&mut self, path: &str) -> Option<(PathBuf, std::ffi::OsString)> {
+        let p = Path::new(path);
+        let name = p.file_name()?.to_os_string();
+        let dir = std::fs::canonicalize(p.parent()?).ok()?;
+        let names = match self.0.get(&dir) {
+            Some(n) => n,
+            None => {
+                let n = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name()).collect();
+                self.0.entry(dir.clone()).or_insert(n)
+            }
+        };
+        names.contains(&name).then_some((dir, name))
+    }
+
+    /// Something was renamed: list the folders again when asked.
+    fn forget(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// How many names a file has (Unix; 1 elsewhere, where hard links are never undone here).
+fn links(path: &str) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map_or(0, |m| m.nlink())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        1
+    }
+}
+
 /// Put each step's file at its name before (`want_to` false) or its new name, by identity.
-/// Answers the moves done and a text per step that could not be settled.
+/// Answers the moves done and a text per step that could not be settled. Every name a file is
+/// moved to is one the journal lists, so a recovery stopped half way is finished by the next.
+/// A name is removed only when it is proven a second entry of the file (a hard link the rename
+/// made): never another spelling of the one entry. Each file is checked under its name at the
+/// end.
 pub(crate) fn settle(id: &str, steps: &[Step], want_to: &[bool]) -> (Vec<(String, String)>, Vec<String>) {
     let mut moved = vec![];
     let mut problems = vec![];
+    let mut lists = Listings::default();
+    // temporary names an earlier version of the recovery made up (`-r1.part`): looked at too
+    let mut legacy: Vec<String> = vec![];
+    for d in steps.iter().filter_map(|s| rename::dir_and_name(&s.from).map(|(d, _)| d)).collect::<std::collections::HashSet<_>>() {
+        let prefix = format!(".albumcraft-rename-{id}-r");
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".part")) {
+                    legacy.push(Path::new(&d).join(e.file_name()).to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
     // the names each step's file may be under
-    let mut places: Vec<Vec<String>> = steps
+    let places: Vec<Vec<String>> = steps
         .iter()
         .map(|s| {
             let mut v = vec![s.from.clone()];
@@ -366,13 +467,17 @@ pub(crate) fn settle(id: &str, steps: &[Step], want_to: &[bool]) -> (Vec<(String
             if !v.contains(&s.to) {
                 v.push(s.to.clone());
             }
+            v.extend(legacy.iter().cloned());
             v
         })
         .collect();
     let mut done = vec![false; steps.len()];
+    let mut failed = vec![false; steps.len()];
+    // moves made for each step: a file that never shows under its name as listed stops there
+    let mut tries = vec![0u8; steps.len()];
     let target = |i: usize| if want_to.get(i).copied().unwrap_or(false) { &steps[i].to } else { &steps[i].from };
     let name = |p: &str| crate::files::name_of(p);
-    let mut extra = 0usize;
+    let is_step = |p: &str, s: &Step| Ident::of(Path::new(p)).is_some_and(|id| id.is(&s.ident));
     loop {
         let mut progress = false;
         let mut waiting = None;
@@ -382,48 +487,93 @@ pub(crate) fn settle(id: &str, steps: &[Step], want_to: &[bool]) -> (Vec<(String
             }
             let s = &steps[i];
             let want = target(i).clone();
-            let here: Vec<String> = places[i].iter().filter(|p| Ident::of(Path::new(p)).is_some_and(|id| id.is(&s.ident))).cloned().collect();
-            match here.as_slice() {
+            let here: Vec<String> = places[i].iter().filter(|p| is_step(p, s)).cloned().collect();
+            let mut fail = |text: String| {
+                problems.push(text);
+                failed[i] = true;
+            };
+            // the real entries among the names found, each once
+            let mut entries: Vec<(String, (PathBuf, std::ffi::OsString))> = vec![];
+            for p in &here {
+                if let Some(e) = lists.entry(p)
+                    && !entries.iter().any(|(_, x)| *x == e)
+                {
+                    entries.push((p.clone(), e));
+                }
+            }
+            let want_entry = lists.entry(&want);
+            if tries[i] >= 4 {
+                fail(crate::msg!("rename-recover-missing", "{name} is not where it was left", name = name(&want)).into());
+                done[i] = true;
+                continue;
+            }
+            match entries.as_slice() {
                 [] => {
-                    problems.push(crate::msg!("rename-recover-missing", "{name} is not where it was left", name = name(&s.from)).into());
+                    fail(crate::msg!("rename-recover-missing", "{name} is not where it was left", name = name(&s.from)).into());
                     done[i] = true;
                 }
-                [p] if *p == want => done[i] = true,
-                [p] => {
+                [(_, e)] if want_entry.as_ref() == Some(e) => done[i] = true,
+                [(p, _)] => {
+                    let p = p.clone();
                     if std::fs::symlink_metadata(&want).is_err() {
-                        match rename::rename_no_replace(Path::new(p), Path::new(&want)) {
+                        match rename::rename_no_replace(Path::new(&p), Path::new(&want)) {
                             Ok(()) => {
-                                moved.push((p.clone(), want.clone()));
-                                done[i] = true;
+                                moved.push((p, want.clone()));
+                                lists.forget();
+                                tries[i] += 1;
                                 progress = true;
                             }
                             Err(e) => {
-                                problems.push(format!("{} → {}: {e}", name(p), name(&want)));
+                                fail(format!("{} → {}: {e}", name(&p), name(&want)));
                                 done[i] = true;
                             }
                         }
-                    } else if (0..steps.len()).any(|j| j != i && !done[j] && Ident::of(Path::new(&want)).is_some_and(|id| id.is(&steps[j].ident))) {
+                    } else if is_step(&want, s) {
+                        // the one entry, under a name that differs only by case from the one wanted
+                        // (a disk that ignores case): through the journal's temporary name
+                        match s.temporary.as_ref().filter(|t| **t != p && std::fs::symlink_metadata(t).is_err()) {
+                            Some(t) => match rename::rename_no_replace(Path::new(&p), Path::new(t)) {
+                                Ok(()) => {
+                                    moved.push((p, t.clone()));
+                                    lists.forget();
+                                    tries[i] += 1;
+                                    progress = true;
+                                }
+                                Err(e) => {
+                                    fail(format!("{} → {}: {e}", name(&p), name(t)));
+                                    done[i] = true;
+                                }
+                            },
+                            None => {
+                                fail(crate::msg!("rename-recover-twice", "{name} is under several names", name = name(&s.from)).into());
+                                done[i] = true;
+                            }
+                        }
+                    } else if (0..steps.len()).any(|j| j != i && !done[j] && is_step(&want, &steps[j])) {
                         // taken by another step's file, which will move: wait for it
                         waiting.get_or_insert(i);
                     } else {
-                        problems.push(crate::msg!("rename-recover-taken", "{name} is taken by another file", name = name(&want)).into());
+                        fail(crate::msg!("rename-recover-taken", "{name} is taken by another file", name = name(&want)).into());
                         done[i] = true;
                     }
                 }
                 several => {
-                    // the same file under two names: a hard link made, the old name not removed yet
-                    let ids: Vec<Option<Ident>> = several.iter().map(|p| Ident::of(Path::new(p))).collect();
-                    let one_file = ids.iter().all(|id| id.is_some_and(|id| id.same_file(&s.ident)));
-                    if one_file && several.contains(&want) {
-                        for p in several.iter().filter(|p| **p != want) {
-                            if Ident::of(Path::new(p)).is_some_and(|id| id.same_file(&s.ident)) && std::fs::remove_file(p).is_ok() {
+                    // entries of one file (a hard link made, the old name not removed yet): the
+                    // others go, only when proven entries of this very file and not the one kept
+                    let one_file = several.iter().all(|(p, _)| Ident::of(Path::new(p)).is_some_and(|id| id.same_file(&s.ident)));
+                    let keep = several.iter().find(|(_, e)| want_entry.as_ref() == Some(e));
+                    if one_file && keep.is_some() {
+                        for (p, e) in several.iter().filter(|(_, e)| want_entry.as_ref() != Some(e)) {
+                            let still = lists.entry(p).as_ref() == Some(e) && links(p) >= 2 && Ident::of(Path::new(p)).is_some_and(|id| id.same_file(&s.ident));
+                            if still && std::fs::remove_file(p).is_ok() {
                                 moved.push((p.clone(), want.clone()));
+                                lists.forget();
                             }
                         }
                         done[i] = true;
                         progress = true;
                     } else {
-                        problems.push(crate::msg!("rename-recover-twice", "{name} is under several names", name = name(&s.from)).into());
+                        fail(crate::msg!("rename-recover-twice", "{name} is under several names", name = name(&s.from)).into());
                         done[i] = true;
                     }
                 }
@@ -432,21 +582,35 @@ pub(crate) fn settle(id: &str, steps: &[Step], want_to: &[bool]) -> (Vec<(String
         if progress {
             continue;
         }
-        // a cycle (a → b, b → a): one file out of the way, under a new temporary name
+        // a cycle (a → b, b → a): one file out of the way, under its temporary name from the
+        // journal (never a name only this recovery knows: stopped there, it would be lost)
         let Some(i) = waiting else { break };
-        let Some(p) = places[i].iter().find(|p| Ident::of(Path::new(p)).is_some_and(|id| id.is(&steps[i].ident))).cloned() else { break };
-        let Some((dir, _)) = rename::dir_and_name(&p) else { break };
-        extra += 1;
-        let t = Path::new(&dir).join(format!(".albumcraft-rename-{id}-r{extra}.part")).to_string_lossy().into_owned();
-        match rename::rename_no_replace(Path::new(&p), Path::new(&t)) {
-            Ok(()) => {
-                moved.push((p, t.clone()));
-                places[i].push(t);
-            }
-            Err(e) => {
-                problems.push(format!("{}: {e}", name(&p)));
+        let Some(p) = places[i].iter().find(|p| is_step(p, &steps[i])).cloned() else { break };
+        match steps[i].temporary.as_ref().filter(|t| **t != p && std::fs::symlink_metadata(t).is_err()) {
+            Some(t) => match rename::rename_no_replace(Path::new(&p), Path::new(t)) {
+                Ok(()) => {
+                    moved.push((p, t.clone()));
+                    lists.forget();
+                }
+                Err(e) => {
+                    problems.push(format!("{}: {e}", name(&p)));
+                    failed[i] = true;
+                    done[i] = true;
+                }
+            },
+            None => {
+                problems.push(crate::msg!("rename-recover-taken", "{name} is taken by another file", name = name(target(i))).into());
+                failed[i] = true;
                 done[i] = true;
             }
+        }
+    }
+    // each file where it belongs, under its name exactly as wanted, before the journal goes
+    lists.forget();
+    for (i, s) in steps.iter().enumerate().filter(|(i, _)| !failed[*i]) {
+        let want = target(i);
+        if !(is_step(want, s) && lists.entry(want).is_some()) {
+            problems.push(crate::msg!("rename-recover-missing", "{name} is not where it was left", name = name(want)).into());
         }
     }
     (moved, problems)
@@ -493,7 +657,7 @@ pub fn undo_check(log: &[Record], id: &str, accept_sidecars: bool, in_library: &
                 return Err(no(crate::msg!("rename-undo-gone", "{name} is not in the library any more.", name = crate::files::name_of(&d.to)).into()));
             }
         }
-        moves.push(Move { from: d.to.clone(), to: d.from.clone(), len: now.len, modified: now.modified, sidecar: d.sidecar });
+        moves.push(Move { from: d.to.clone(), to: d.from.clone(), len: now.len, modified: now.modified, id: 0, sidecar: d.sidecar });
     }
     if !changed.is_empty() && !accept_sidecars {
         return Err(Refused::ModifiedSidecars(changed));
@@ -677,15 +841,15 @@ mod tests {
         tx.write(&[step(&files, "a", None, "b")]).unwrap();
         std::fs::rename(files.join("a"), files.join("b")).unwrap();
         // still running: left alone
-        let r = recover(&journals, "/lib.json", &[]);
+        let r = recover(&journals, "/lib.json", &[], &[]);
         assert_eq!((r.finished, r.moved.len()), (0, 0));
         // another library's: left alone
         let id = tx.id.clone();
         tx.keep();
-        let r = recover(&journals, "/other.json", &[]);
+        let r = recover(&journals, "/other.json", &[], &[]);
         assert_eq!(r.finished, 0);
         // not saved with the library: undone
-        let r = recover(&journals, "/lib.json", &[]);
+        let r = recover(&journals, "/lib.json", &[], &[]);
         assert_eq!(r.finished, 1, "{:?}", r.kept);
         assert!(files.join("a").exists() && !files.join("b").exists());
         assert!(!journals.join(format!("{id}.json")).exists() && !journals.join(format!("{id}.lock")).exists());
@@ -751,7 +915,7 @@ mod tests {
     fn crash_moves(pics: &Path) -> Vec<Move> {
         let mv = |a: &str, b: &str, sidecar| {
             let id = Ident::of(&pics.join(a)).unwrap();
-            Move { from: s(&pics.join(a)), to: s(&pics.join(b)), len: id.len, modified: id.modified, sidecar }
+            Move { from: s(&pics.join(a)), to: s(&pics.join(b)), len: id.len, modified: id.modified, id: 0, sidecar }
         };
         vec![mv("a.jpg", "b.jpg", false), mv("b.jpg", "c.jpg", false), mv("c.jpg", "a.jpg", false), mv("d.jpg", "e.jpg", false), mv("d.jpg.xmp", "e.jpg.xmp", true)]
     }
@@ -863,7 +1027,7 @@ mod tests {
         }
         let mv = |a: &str, b: &str| {
             let id = Ident::of(&d.join(a)).unwrap();
-            Move { from: s(&d.join(a)), to: s(&d.join(b)), len: id.len, modified: id.modified, sidecar: false }
+            Move { from: s(&d.join(a)), to: s(&d.join(b)), len: id.len, modified: id.modified, id: 0, sidecar: false }
         };
         let tx = Tx::begin(Some(d.join(".journal")), "real").unwrap();
         let ex = crate::rename::execute(&[mv("a.jpg", "b.jpg"), mv("b.jpg", "c.jpg"), mv("c.jpg", "a.jpg"), mv("Case.jpg", "case.jpg")], &tx);
@@ -887,7 +1051,7 @@ mod tests {
         });
         assert!(!ex.stranded.is_empty(), "{ex:?}");
         tx.keep();
-        let r = recover(&d.join(".journal"), "real", &[]);
+        let r = recover(&d.join(".journal"), "real", &[], &[]);
         assert_eq!(r.finished, 1, "{:?}", r.kept);
         assert_eq!((read("b.jpg"), read("a.jpg")), ("A".into(), "CCC".into()));
         println!("ok: {}", d.display());

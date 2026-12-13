@@ -1303,7 +1303,7 @@ fn rename_keys(host: &dyn Host, args: &Value) -> Result<Vec<String>, String> {
 fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<crate::rename::Plan, String> {
     let keys = rename_keys(host, args)?;
     let rule = rename_rule(host, args)?;
-    let snap = host.rename_snapshot(&crate::rename::dirs_of(&keys));
+    let snap = crate::rename::with_claims(host.rename_snapshot(&crate::rename::dirs_of(&keys)), host.store());
     Ok(crate::rename::plan(&keys, &rule, &snap))
 }
 
@@ -2711,7 +2711,7 @@ impl Headless {
             }
         };
         // batch renames stopped half way (by a crash) are finished or undone before anything else
-        let r = crate::rename_tx::recover_library(&path, &store.rename_log);
+        let r = crate::rename_tx::recover_store(&path, &store);
         if !r.kept.is_empty() {
             eprintln!("{}", r.kept.join("\n"));
         }

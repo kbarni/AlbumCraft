@@ -9,6 +9,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::library_view::{open_with_system, reveal_in_file_manager};
 use eframe::egui::{self, RichText};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// "Renamed a to b." / "Moved 3 pictures to Trip."
@@ -311,8 +312,15 @@ impl App {
     /// new paths before the rescan, so it keeps their thumbnails, the selection and the open
     /// picture.
     pub fn paths_moved(&mut self, pairs: &[(String, String)]) {
+        // files by their exact old path; only folder moves need a look at every path under them
+        // (a batch rename of thousands of files in a large library stays one look-up per picture)
+        let exact: HashMap<&str, &str> = pairs.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
+        let folders: Vec<&(String, String)> = pairs.iter().filter(|(_, to)| Path::new(to).is_dir()).collect();
         let new_path = |k: &str| -> Option<String> {
-            pairs.iter().find_map(|(from, to)| {
+            if let Some(to) = exact.get(k) {
+                return Some(to.to_string());
+            }
+            folders.iter().find_map(|(from, to)| {
                 let rest = Path::new(k).strip_prefix(from).ok()?;
                 Some(if rest.as_os_str().is_empty() { to.clone() } else { Path::new(to).join(rest).to_string_lossy().into_owned() })
             })

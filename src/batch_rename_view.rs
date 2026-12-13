@@ -54,7 +54,7 @@ fn row_look(role: Role, status: &Status) -> (egui::Color32, String) {
         Status::Rename => (t().text, role_note),
         Status::CaseOnly => (t().accent, join(role_note, tr!("batch-rename-case"))),
         Status::Unchanged => (t().text_weak, join(role_note, tr!("batch-rename-unchanged-row"))),
-        Status::Skipped(p) => (if *p == Problem::SharedSidecar { t().text_weak } else { t().bad }, join(role_note, p.text())),
+        Status::Skipped(p) => (t().bad, join(role_note, p.text())),
     }
 }
 
@@ -67,7 +67,7 @@ impl App {
             self.toast(tr!("batch-rename-no-files"));
             return;
         }
-        let snapshot = self.lib.rename_snapshot(&rename::dirs_of(&keys));
+        let snapshot = rename::with_claims(self.lib.rename_snapshot(&rename::dirs_of(&keys)), &self.store);
         self.dialog = Some(Dialog::BatchRename(Box::new(BatchRename::new(keys, snapshot, Rule::default()))));
     }
 
@@ -251,7 +251,7 @@ impl App {
     /// Rename what the preview shows, after reading the folders again: a plan that came out
     /// different (a file changed or appeared meanwhile) is shown again instead.
     fn run_batch_rename(&mut self, st: &mut BatchRename) -> Result<(), String> {
-        let snapshot = self.lib.rename_snapshot(&rename::dirs_of(&st.keys));
+        let snapshot = rename::with_claims(self.lib.rename_snapshot(&rename::dirs_of(&st.keys)), &self.store);
         let fresh = rename::plan(&st.keys, &st.rule, &snapshot);
         if fresh.fingerprint() != st.plan.fingerprint() {
             st.snapshot = snapshot;
