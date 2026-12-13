@@ -8,7 +8,7 @@
 use crate::app::*;
 use crate::camera_numbers::{self as cameras, Counter, Facts, Learned, Numbered, Profile};
 use crate::i18n::tr;
-use crate::rename::{self, Plan, Problem, Role, Rule, Snapshot, Status};
+use crate::rename::{self, Plan, Role, Rule, Snapshot, Status};
 use crate::theme::t;
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
