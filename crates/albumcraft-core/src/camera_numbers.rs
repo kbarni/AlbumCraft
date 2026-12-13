@@ -973,8 +973,8 @@ mod tests {
     }
 
     fn snap(names: &[&str]) -> Snapshot {
-        let list = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
-        Snapshot { dirs: [("/p".to_string(), list)].into_iter().collect() }
+        let list = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1, id: 0 }).collect();
+        Snapshot { dirs: [("/p".to_string(), list)].into_iter().collect(), ..Default::default() }
     }
 
     #[test]
@@ -1051,7 +1051,7 @@ mod tests {
         assert!(numbered.places.is_empty());
         // the same shot: one number for both
         let facts: HashMap<String, Facts> = [(pk("DSC_8333.JPG"), shot(200)), (pk("dsc_8333.NEF"), shot(201))].into_iter().collect();
-        let (plan, _) = plan(&p, &keys, &Rule::default(), &s, &facts, None);
+        let (plan, _) = super::plan(&p, &keys, &Rule::default(), &s, &facts, None);
         assert!(plan.rows.iter().all(|r| r.status == Status::Rename && r.to_name().starts_with("DZZ3018333.")), "{:?}", plan.rows);
         // learning a counter counts the stack once
         let learned = learn(&p, &[pk("DZZ3018333.JPG"), pk("dzz3018333.NEF")], &HashMap::new(), None);
@@ -1273,16 +1273,16 @@ mod tests {
             for i in 0..n {
                 let dir = format!("/p/{}", i / 9999);
                 let e = dirs.entry(dir.clone()).or_default();
-                e.push(Entry { name: format!("{}.JPG", name(i)), is_file: true, len: 1, modified: 1 });
+                e.push(Entry { name: format!("{}.JPG", name(i)), is_file: true, len: 1, modified: 1, id: 0 });
                 if i % 2 == 0 {
-                    e.push(Entry { name: format!("{}.NEF", name(i)), is_file: true, len: 1, modified: 1 });
-                    e.push(Entry { name: format!("{}.NEF.xmp", name(i)), is_file: true, len: 1, modified: 1 });
+                    e.push(Entry { name: format!("{}.NEF", name(i)), is_file: true, len: 1, modified: 1, id: 0 });
+                    e.push(Entry { name: format!("{}.NEF.xmp", name(i)), is_file: true, len: 1, modified: 1, id: 0 });
                 }
                 let key = std::path::Path::new(&dir).join(format!("{}.JPG", name(i))).to_string_lossy().into_owned();
                 facts.insert(key.clone(), Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(1_000 + i as i64), subsec: None });
                 keys.push(key);
             }
-            let s = Snapshot { dirs: dirs.into_iter().collect() };
+            let s = Snapshot { dirs: dirs.into_iter().collect(), ..Default::default() };
             let rule = Rule { lowercase_extension: true, ..Default::default() };
             let t = std::time::Instant::now();
             let (plan, numbered) = plan(&p, &keys, &rule, &s, &facts, Some(1));

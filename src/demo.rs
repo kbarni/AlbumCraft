@@ -665,7 +665,7 @@ impl App {
         let dir = std::path::Path::new("/photos/2024-05 Card");
         let names = ["DSC_9998.JPG", "DSC_9999.JPG", "DSC_9999.NEF", "DSC_9999.NEF.xmp", "DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG", "IMG_0101.JPG"];
         let mut snap = Snapshot::default();
-        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1 }).collect();
+        let entries = names.iter().map(|n| Entry { name: n.to_string(), is_file: true, len: 1, modified: 1, id: 0 }).collect();
         snap.dirs.insert(dir.to_string_lossy().into_owned(), entries);
         let picked = ["DSC_9998.JPG", "DSC_9999.JPG", "DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG", "IMG_0101.JPG"];
         let keys: Vec<String> = picked.iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
