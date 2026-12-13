@@ -315,7 +315,8 @@ impl App {
         // files by their exact old path; only folder moves need a look at every path under them
         // (a batch rename of thousands of files in a large library stays one look-up per picture)
         let exact: HashMap<&str, &str> = pairs.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
-        let folders: Vec<&(String, String)> = pairs.iter().filter(|(_, to)| Path::new(to).is_dir()).collect();
+        let known: std::collections::HashSet<&Path> = self.folders.iter().flat_map(|f| Path::new(&f.path).ancestors()).collect();
+        let folders: Vec<&(String, String)> = pairs.iter().filter(|(from, _)| known.contains(Path::new(from))).collect();
         let new_path = |k: &str| -> Option<String> {
             if let Some(to) = exact.get(k) {
                 return Some(to.to_string());

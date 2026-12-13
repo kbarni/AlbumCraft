@@ -6,7 +6,7 @@
 
 use crate::app::*;
 use crate::i18n::tr;
-use crate::rename::{self, Plan, Problem, Role, Rule, Snapshot, Status};
+use crate::rename::{self, Plan, Role, Rule, Snapshot, Status};
 use crate::theme::t;
 use eframe::egui::{self, RichText};
 
