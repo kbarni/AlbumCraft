@@ -2355,6 +2355,7 @@ rename-problem-not-local = Não é um ficheiro deste computador.
 rename-problem-group = Fica com um ficheiro do mesmo nome que não pode ser renomeado.
 rename-problem-shared-sidecar = Fica: também pertence a um ficheiro que não é renomeado.
 rename-problem-split = Fica: os ficheiros com este nome receberiam nomes diferentes.
+rename-problem-name-in-use = Outros ficheiros já têm esse nome com outra extensão.
 rename-problem-spaces = Um nome não pode começar nem acabar com um espaço.
 rename-problem-no-stem = O nome ficaria vazio.
 rename-failed = Não foi possível renomear { $path }: { $error }

@@ -281,6 +281,10 @@ pub enum Problem {
     /// video), written in different letter case, would get names that differ by more than the
     /// case: they would no longer be one stack, nor share `photo.xmp`.
     Split,
+    /// Other files that stay (or another group renamed at the same time) already have the new
+    /// name with another extension: the picture would join their stack and take their
+    /// `photo.xmp`'s notes.
+    NameInUse,
 }
 
 impl Problem {
@@ -295,6 +299,7 @@ impl Problem {
             Problem::Group => crate::msg!("rename-problem-group", "Stays with a file of the same name that can't be renamed.").into(),
             Problem::SharedSidecar => crate::msg!("rename-problem-shared-sidecar", "Stays: it also belongs to a file that is not renamed.").into(),
             Problem::Split => crate::msg!("rename-problem-split", "Stays: the files of this name would get different names.").into(),
+            Problem::NameInUse => crate::msg!("rename-problem-name-in-use", "Other files already have that name with another extension.").into(),
         }
     }
 
@@ -440,8 +445,10 @@ fn start_status(new: &str) -> Status {
 pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
     let mut rows: Vec<Row> = vec![];
     // each folder's listing indexed once: by name, and by name without its extension compared as
-    // stacks compare it (`stacks::name_key`: `DSC_1.NEF` and `dsc_1.jpg` are one stack, and
-    // `xmp::sidecar_of` finds a sidecar in any case)
+    // stacks compare it (`stacks::name_key`: `DSC_1.NEF` and `dsc_1.jpg` are one stack). A sidecar
+    // written in another case than its picture (found by `xmp::sidecar_of` on Windows and macOS,
+    // whose disks compare names ignoring case) goes with the group too, renamed to match it
+    // exactly, as `photo.jpg.xmp` always was
     struct Index<'a> {
         by_name: HashMap<&'a str, &'a Entry>,
         by_stem: HashMap<String, Vec<&'a Entry>>,
@@ -517,7 +524,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
             let xmp_ext = xmp_ext.unwrap_or("xmp");
             let from = join(dir, &e.name);
             // photo.jpg.xmp: the sidecar of that one file (its name exactly, else in other case)
-            let owner = members.iter().find(|m| m.name == base).or_else(|| members.iter().find(|m| m.name.eq_ignore_ascii_case(base)));
+            let owner = members.iter().find(|m| m.name == base).or_else(|| members.iter().find(|m| fold(&m.name) == fold(base)));
             let (to, status) = if let Some(m) = owner {
                 let new = new_of.get(m.name.as_str()).cloned().unwrap_or_else(|| m.name.clone());
                 (format!("{new}.{xmp_ext}"), Status::Rename)
@@ -588,6 +595,32 @@ fn resolve(rows: &mut [Row], snap: &Snapshot) {
                 changed = true;
             } else if on_disk.get(&k).is_some_and(|names| names.iter().any(|p| !leaving.contains(p))) {
                 r.status = Status::Skipped(Problem::Taken);
+                changed = true;
+            }
+        }
+        // a picture given a new name without its extension (as stacks compare it) must not get
+        // one that files staying there, or another group, already have: it would join their
+        // stack and take their `photo.xmp` (`a.jpg` → `b.jpg` beside `b.NEF` and `b.xmp`)
+        let stem_of = |path: &str| dir_and_name(path).map(|(d, n)| (d, crate::stacks::name_key(split_name(&n).0)));
+        let changes_stem = |r: &Row| r.role != Role::Sidecar && r.status.moves() && stem_of(&r.from) != stem_of(&r.to);
+        let mut groups_to: HashMap<(String, String), HashSet<usize>> = HashMap::new();
+        for r in rows.iter().filter(|r| changes_stem(r)) {
+            if let Some(k) = stem_of(&r.to) {
+                groups_to.entry(k).or_default().insert(r.group);
+            }
+        }
+        let mut stems_on_disk: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for d in groups_to.keys().map(|(d, _)| d.clone()).collect::<HashSet<_>>() {
+            for e in snap.dirs.get(&d).map(Vec::as_slice).unwrap_or_default() {
+                stems_on_disk.entry((d.clone(), crate::stacks::name_key(split_name(&e.name).0))).or_default().push(join(&d, &e.name));
+            }
+        }
+        for r in rows.iter_mut().filter(|r| changes_stem(r)) {
+            let Some(k) = stem_of(&r.to) else { continue };
+            let twice = groups_to.get(&k).is_some_and(|g| g.len() > 1);
+            let staying = stems_on_disk.get(&k).is_some_and(|names| names.iter().any(|p| !leaving.contains(p)));
+            if twice || staying {
+                r.status = Status::Skipped(Problem::NameInUse);
                 changed = true;
             }
         }
@@ -1156,6 +1189,29 @@ mod tests {
         assert_eq!(plan.moves().len(), 1);
     }
 
+    /// A new name that other files already have with another extension would put the picture in
+    /// their stack and give it their `photo.xmp`: refused, as is one name given to two groups.
+    /// A rename that keeps the name (the extension only) is not affected.
+    #[test]
+    fn a_rename_never_joins_another_stack() {
+        let d = "/p";
+        let s = fake(d, &["a.jpg", "a.jpg.xmp", "b.NEF", "b.xmp", "IMG.JPG", "IMG.psd", "IMG.xmp"]);
+        let plan = plan(&[fk(d, "a.jpg")], &rule("a", "b"), &s);
+        assert_eq!(row(&plan, "a.jpg").status, Status::Skipped(Problem::NameInUse));
+        assert_eq!(row(&plan, "a.jpg.xmp").status, Status::Skipped(Problem::Group));
+        assert!(plan.moves().is_empty());
+        // two groups given one name: q1.jpg and qq1.nef would both be 1.*
+        let s2 = fake(d, &["q1.jpg", "qq1.nef", "q2.jpg"]);
+        let plan = super::plan(&[fk(d, "q1.jpg"), fk(d, "qq1.nef"), fk(d, "q2.jpg")], &Rule { find: "q".into(), ..Default::default() }, &s2);
+        assert_eq!(row(&plan, "q1.jpg").status, Status::Skipped(Problem::NameInUse));
+        assert_eq!(row(&plan, "qq1.nef").status, Status::Skipped(Problem::NameInUse));
+        assert_eq!(row(&plan, "q2.jpg").to_name(), "2.jpg");
+        // the name kept, only the extension written in lower case: its own psd and photo.xmp stay
+        let plan = super::plan(&[fk(d, "IMG.JPG")], &Rule { lowercase_extension: true, ..Default::default() }, &s);
+        assert_eq!(row(&plan, "IMG.JPG").status, Status::CaseOnly);
+        assert_eq!(row(&plan, "IMG.JPG").to_name(), "IMG.jpg");
+    }
+
     #[test]
     fn a_sidecar_shared_with_another_file_stays() {
         let d = "/p";
@@ -1172,9 +1228,10 @@ mod tests {
         let d = "/p";
         let s = fake(d, &["A_1.jpg", "A_1.nef", "B_1.NEF", "A_2.jpg"]);
         let plan = plan(&[fk(d, "A_1.jpg"), fk(d, "A_2.jpg")], &rule("A_", "B_"), &s);
-        // B_1.nef is taken (B_1.NEF, other case): the JPEG stays with its raw file
+        // B_1.nef is taken (B_1.NEF, other case), and B_1.jpg would join B_1.NEF's stack: the
+        // JPEG stays with its raw file
         assert_eq!(row(&plan, "A_1.nef").status, Status::Skipped(Problem::Taken));
-        assert_eq!(row(&plan, "A_1.jpg").status, Status::Skipped(Problem::Group));
+        assert_eq!(row(&plan, "A_1.jpg").status, Status::Skipped(Problem::NameInUse));
         assert_eq!(row(&plan, "A_1.jpg").to, row(&plan, "A_1.jpg").from);
         assert_eq!(row(&plan, "A_2.jpg").status, Status::Rename);
     }
@@ -1497,6 +1554,7 @@ mod tests {
         assert!(ex.error.is_some() && ex.done.is_empty() && ex.transaction.is_none(), "{ex:?}");
         assert!(!ex.stranded.is_empty(), "{ex:?}");
         assert!(Path::new(ex.journal.as_ref().unwrap()).is_file());
+        // nothing was committed: the library file is as it was, chosen cover included
         assert_eq!(std::fs::read(&path).unwrap(), before, "the library is not saved");
         let restored = crate::commands::Headless::open(path.clone()).unwrap();
         for m in &moves {
@@ -1504,7 +1562,9 @@ mod tests {
             assert!(!Path::new(&m.to).exists());
             assert_eq!(restored.store.meta[&m.from].caption, crate::files::name_of(&m.from));
         }
-        assert_eq!(restored.store.stack_covers, vec![cover]);
+        // the cover still names the raw file, which recovery put back under that name
+        assert_eq!(restored.store.stack_covers, vec![cover.clone()]);
+        assert!(Path::new(&cover).is_file());
         assert!(restored.store.rename_log.is_empty());
         assert!(names(&crate::rename_tx::journal_dir(&path)).is_empty());
     }

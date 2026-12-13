@@ -2363,6 +2363,7 @@ rename-problem-not-local = Not a file on this computer.
 rename-problem-group = Stays with a file of the same name that can't be renamed.
 rename-problem-shared-sidecar = Stays: it also belongs to a file that is not renamed.
 rename-problem-split = Stays: the files of this name would get different names.
+rename-problem-name-in-use = Other files already have that name with another extension.
 rename-problem-spaces = A name can't start or end with a space.
 rename-problem-no-stem = The name would be empty.
 rename-failed = Could not rename { $path }: { $error }
