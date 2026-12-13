@@ -1367,6 +1367,9 @@ fn rename_keys(host: &dyn Host, args: &Value) -> Result<Vec<String>, String> {
 struct Planned {
     plan: crate::rename::Plan,
     numbering: Option<(u32, crate::camera_numbers::Numbered)>,
+    /// What rename_pictures must find again: the plan's, and with camera numbering the camera
+    /// and its counter's outcome too (`camera_numbers::fingerprint`).
+    fingerprint: String,
 }
 
 /// Plan a batch rename from a command's parameters.
@@ -1375,13 +1378,15 @@ fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<Planned, String> {
     let rule = rename_rule(host, args)?;
     let snap = host.rename_snapshot(&crate::rename::dirs_of(&keys));
     let Some(id) = rule.camera else {
-        return Ok(Planned { plan: crate::rename::plan(&keys, &rule, &snap), numbering: None });
+        let plan = crate::rename::plan(&keys, &rule, &snap);
+        return Ok(Planned { fingerprint: plan.fingerprint(), plan, numbering: None });
     };
     let profile = camera_profile(host.store(), id)?;
     let start = opt_u32(args, "start_cycle")?;
     let facts = host.camera_facts(&crate::rename::with_companions(&keys, &snap));
     let (plan, numbered) = crate::camera_numbers::plan(&profile, &keys, &rule, &snap, &facts, start);
-    Ok(Planned { plan, numbering: Some((id, numbered)) })
+    let fingerprint = crate::camera_numbers::fingerprint(&plan, &profile, &numbered);
+    Ok(Planned { plan, numbering: Some((id, numbered)), fingerprint })
 }
 
 /// How a camera numbered a batch, for agents.
@@ -2443,7 +2448,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             moved_reply(move_on_disk(host, &[(key, to)]))
         }
         "preview_rename" => {
-            let Planned { plan, numbering } = rename_plan(host, args)?;
+            let Planned { plan, numbering, fingerprint } = rename_plan(host, args)?;
             let rows: Vec<Value> = plan
                 .rows
                 .iter()
@@ -2461,13 +2466,13 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 })
                 .collect();
             let numbering = numbering.map(|(id, n)| numbering_json(host.store(), id, &n));
-            now(json!({ "files": rows, "counts": plan.counts(), "plan": plan.fingerprint(), "numbering": numbering }))
+            now(json!({ "files": rows, "counts": plan.counts(), "plan": fingerprint, "numbering": numbering }))
         }
         "rename_pictures" => {
             let want = str_arg(args, "plan")?;
-            let Planned { plan, numbering } = rename_plan(host, args)?;
-            if plan.fingerprint() != want {
-                return Err("the files changed since the preview (or the parameters differ): call preview_rename again".into());
+            let Planned { plan, numbering, fingerprint } = rename_plan(host, args)?;
+            if fingerprint != want {
+                return Err("the files, the camera or its counter changed since the preview (or the parameters differ): call preview_rename again".into());
             }
             let c = plan.counts();
             if c.skipped > 0 && opt_bool(args, "skip_conflicts")? != Some(true) {

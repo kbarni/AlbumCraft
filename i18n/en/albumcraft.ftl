@@ -2427,6 +2427,7 @@ camera-doubt-bodies = These pictures come from several camera bodies of this mod
 camera-doubt-no-serial = Pictures that don't give the camera's serial number: { $pictures }. Check they come from this camera.
 camera-doubt-out-of-order = Renamed pictures out of order by date: { $pictures }. Check the counter.
 camera-doubt-no-date = Camera names without a date taken, left out: { $pictures }. The counter may be too low.
+camera-doubt-same-second = Camera names taken in the same second as the highest renamed one, without the fraction of a second to order them: { $pictures }. The counter may be one cycle too high.
 rename-problem-no-number = The name doesn't follow the camera's pattern.
 rename-problem-other-camera = Taken with another camera.
 rename-problem-no-date = No date taken: its place in the camera's count is not known.

@@ -136,6 +136,17 @@ impl BatchRename {
         self.editing = Some(Editing::of(profile));
     }
 
+    /// What the confirmation stands for: the plan, and with camera numbering the camera and its
+    /// counter's outcome (`camera_numbers::fingerprint`): renaming finds it again or shows the new
+    /// preview.
+    fn approval(&self, profiles: &[cameras::Profile]) -> String {
+        let camera = self.rule.camera.filter(|_| self.camera_mode).and_then(|id| profiles.iter().find(|p| p.id == id));
+        match (camera, &self.numbered) {
+            (Some(p), Some(n)) => cameras::fingerprint(&self.plan, p, n),
+            _ => self.plan.fingerprint(),
+        }
+    }
+
     /// The numbering needs the user to look at the cycle, and they haven't yet.
     fn cycle_unchecked(&self) -> bool {
         self.camera_mode && self.numbered.as_ref().is_some_and(|n| !n.doubts.is_empty()) && !self.cycle_checked
@@ -664,10 +675,10 @@ impl App {
     fn run_batch_rename(&mut self, st: &mut BatchRename) -> Result<(), String> {
         let snapshot = self.lib.rename_snapshot(&rename::dirs_of(&st.keys));
         let previous = std::mem::replace(&mut st.snapshot, snapshot);
-        let before = st.plan.fingerprint();
+        let before = st.approval(&self.store.camera_profiles);
         st.planned = None;
         st.replan(&self.store.camera_profiles);
-        if st.plan.fingerprint() != before {
+        if st.approval(&self.store.camera_profiles) != before {
             return Err(tr!("batch-rename-changed"));
         }
         drop(previous);

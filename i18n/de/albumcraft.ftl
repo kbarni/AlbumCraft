@@ -2419,6 +2419,7 @@ camera-doubt-bodies = Diese Bilder stammen von mehreren Gehäusen dieses Modells
 camera-doubt-no-serial = Bilder ohne die Seriennummer der Kamera: { $pictures }. Prüfen Sie, ob sie von dieser Kamera stammen.
 camera-doubt-out-of-order = Umbenannte Bilder, die nach Datum nicht in Reihenfolge sind: { $pictures }. Prüfen Sie den Zähler.
 camera-doubt-no-date = Kameranamen ohne Aufnahmedatum, ausgelassen: { $pictures }. Der Zähler ist vielleicht zu niedrig.
+camera-doubt-same-second = Kameranamen aus derselben Sekunde wie der höchste umbenannte, ohne Sekundenbruchteil zum Ordnen: { $pictures }. Der Zähler ist vielleicht einen Zyklus zu hoch.
 rename-problem-no-number = Der Name folgt nicht dem Muster der Kamera.
 rename-problem-other-camera = Mit einer anderen Kamera aufgenommen.
 rename-problem-no-date = Kein Aufnahmedatum: sein Platz in der Zählung der Kamera ist unbekannt.

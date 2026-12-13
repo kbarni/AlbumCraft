@@ -45,6 +45,8 @@ pub mod raw;
 pub mod remote;
 pub mod rename;
 pub mod camera_numbers;
+#[cfg(test)]
+mod camera_audit_tests;
 pub mod rename_tx;
 pub mod immich;
 pub mod slides;

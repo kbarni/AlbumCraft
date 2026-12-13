@@ -2419,6 +2419,7 @@ camera-doubt-bodies = Estas imágenes vienen de varios cuerpos de este modelo ({
 camera-doubt-no-serial = Imágenes sin el número de serie de la cámara: { $pictures }. Compruebe que vienen de esta cámara.
 camera-doubt-out-of-order = Imágenes renombradas fuera de orden por fecha: { $pictures }. Compruebe el contador.
 camera-doubt-no-date = Nombres de la cámara sin fecha de toma, dejados fuera: { $pictures }. El contador puede quedar demasiado bajo.
+camera-doubt-same-second = Nombres de la cámara tomados en el mismo segundo que el más alto renombrado, sin fracción de segundo para ordenarlos: { $pictures }. El contador puede quedar un ciclo demasiado alto.
 rename-problem-no-number = El nombre no sigue el patrón de la cámara.
 rename-problem-other-camera = Tomada con otra cámara.
 rename-problem-no-date = Sin fecha de toma: no se conoce su lugar en la cuenta de la cámara.

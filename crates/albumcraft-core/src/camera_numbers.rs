@@ -322,6 +322,9 @@ pub enum Doubt {
     /// Learning: `pictures` camera names have no date and were left out: the counter may be
     /// too low.
     NoDate { pictures: usize },
+    /// Learning: `pictures` camera names were taken in the same second as the highest renamed
+    /// one, without the fraction of a second that orders them: they may come before it.
+    SameSecond { pictures: usize },
 }
 
 impl Doubt {
@@ -348,6 +351,12 @@ impl Doubt {
             Doubt::NoDate { pictures } => {
                 crate::msg!("camera-doubt-no-date", "Camera names without a date taken, left out: {pictures}. The counter may be too low.", pictures = pictures).into()
             }
+            Doubt::SameSecond { pictures } => crate::msg!(
+                "camera-doubt-same-second",
+                "Camera names taken in the same second as the highest renamed one, without the fraction of a second to order them: {pictures}. The counter may be one cycle too high.",
+                pictures = pictures
+            )
+            .into(),
         }
     }
 }
@@ -585,7 +594,23 @@ pub fn plan(profile: &Profile, keys: &[String], rule: &crate::rename::Rule, snap
             _ => Err(Problem::NoDate),
         }
     });
+    // the counter and span shown are those of the groups the plan renames (a group held back
+    // keeps its number free): what the commit will set (`Numbered::only`)
+    let numbered = numbered.only(&crate::rename::renamed_groups(&plan));
     (plan, numbered)
+}
+
+/// What an approval of a camera-numbered preview stands for: the plan's files and names, the
+/// camera (its number and settings, not its history) and how its counter goes. A preview of one
+/// camera can't be applied with another, nor after the counter moved.
+pub fn fingerprint(plan: &crate::rename::Plan, profile: &Profile, numbered: &Numbered) -> String {
+    use sha1::{Digest, Sha1};
+    let mut h = Sha1::new();
+    h.update(plan.fingerprint().as_bytes());
+    let p = profile;
+    h.update(format!("\0{}\0{}\0{}\0{}\0{}\0{:?}\0{}\0{}\0{}\0{:?}", p.id, p.name, p.make, p.model, p.serial, p.patterns, p.prefix, p.cycle_digits, p.first_cycle, p.counter).as_bytes());
+    h.update(format!("\0{}\0{:?}\0{:?}\0{:?}\0{:?}", numbered.start_cycle, numbered.before, numbered.after, numbered.span, numbered.doubts).as_bytes());
+    h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// How a counter changed, to put it back (Undo).
@@ -644,7 +669,26 @@ pub fn set_counter(profiles: &mut [Profile], id: u32, counter: Option<Counter>, 
     Some(CounterChange { profile: id, before, after: counter })
 }
 
-/// Add a profile (id 0: a new one gets the next number) or change one, keeping its counter and
+/// A number for a new profile: chosen at random among 2³¹, so a camera removed and another added
+/// don't share one (a saved preset or an Undo naming the removed camera must not find the new
+/// one), and never one in use.
+fn new_id(profiles: &[Profile]) -> u32 {
+    loop {
+        let mut b = [0u8; 4];
+        let n = if getrandom::fill(&mut b).is_ok() {
+            u32::from_le_bytes(b) & 0x7fff_ffff
+        } else {
+            // no randomness from the system: after every number in use, mixed with the time
+            let max = profiles.iter().map(|p| p.id).max().unwrap_or(0);
+            max.wrapping_add(1).max((now() as u32) & 0x7fff_ffff)
+        };
+        if n != 0 && !profiles.iter().any(|p| p.id == n) {
+            return n;
+        }
+    }
+}
+
+/// Add a profile (id 0: a new one gets a new number, `new_id`) or change one, keeping its counter and
 /// history: those change only by numbering, learning or `set_counter`.
 pub fn save(profiles: &mut Vec<Profile>, mut profile: Profile) -> Result<u32, String> {
     profile.check()?;
@@ -660,7 +704,7 @@ pub fn save(profiles: &mut Vec<Profile>, mut profile: Profile) -> Result<u32, St
             Ok(p.id)
         }
         None => {
-            profile.id = profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+            profile.id = new_id(profiles);
             profile.counter = None;
             profile.history.clear();
             let id = profile.id;
@@ -696,7 +740,7 @@ pub struct Learned {
 pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>, start: Option<u32>) -> Learned {
     use crate::rename::{dir_and_name, split_name};
     let mut out = Learned::default();
-    let mut renamed: Vec<((u32, u32), Option<i64>)> = vec![];
+    let mut renamed: Vec<((u32, u32), Option<i64>, Option<u32>)> = vec![];
     let mut camera_keys: Vec<String> = vec![];
     let mut seen: std::collections::HashSet<(String, String)> = Default::default();
     for key in keys {
@@ -709,7 +753,7 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
             out.other_camera += first as usize;
         } else if let Some(place) = profile.numbered(&stem) {
             if first {
-                renamed.push((place, f.taken));
+                renamed.push((place, f.taken, f.subsec));
             }
         } else if profile.frame_of(&stem).is_some() {
             camera_keys.push(key.clone());
@@ -720,12 +764,33 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
     out.renamed = renamed.len();
     renamed.sort_by_key(|r| r.0);
     out.out_of_order = renamed.windows(2).filter(|w| matches!((w[0].1, w[1].1), (Some(a), Some(b)) if b < a)).count();
-    let high = renamed.last().map(|&((cycle, frame), taken)| Counter { cycle, frame, taken });
+    let high = renamed.last().map(|&((cycle, frame), taken, _)| Counter { cycle, frame, taken });
+    let high_subsec = renamed.last().and_then(|r| r.2);
     // camera names: after the highest renamed one, numbered on from it
     let mut from = profile.clone();
     from.counter = high;
     let (caps, _) = captures(&from, &camera_keys, facts);
-    let caps: Vec<Capture> = caps.into_iter().filter(|c| high.is_none_or(|h| h.taken.is_none() || c.taken.is_none_or(|t| Some(t) > h.taken))).collect();
+    // taken after it, to the fraction of a second as batch numbering orders them (`in_order`): a
+    // burst can cross 9999 → 0001 within one second. Without the fractions, a picture of that
+    // very second can't be placed: it counts, and the result must be confirmed.
+    let mut same_second = 0;
+    let caps: Vec<Capture> = caps
+        .into_iter()
+        .filter(|c| {
+            let Some(h) = high else { return true };
+            let (Some(ht), Some(t)) = (h.taken, c.taken) else { return true };
+            if t != ht {
+                return t > ht;
+            }
+            match (high_subsec, c.subsec) {
+                (Some(a), Some(b)) => b > a,
+                _ => {
+                    same_second += 1;
+                    true
+                }
+            }
+        })
+        .collect();
     out.camera_named = caps.len();
     let numbered = number(&from, &caps, if high.is_some() { None } else { Some(start.unwrap_or(profile.first_cycle)) });
     out.no_date = numbered.no_date.len();
@@ -738,6 +803,9 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
     }
     if out.no_date > 0 {
         out.doubts.push(Doubt::NoDate { pictures: out.no_date });
+    }
+    if same_second > 0 {
+        out.doubts.push(Doubt::SameSecond { pictures: same_second });
     }
     out.counter = match (high, numbered.after) {
         (Some(h), Some(a)) if a.place() > h.place() => Some(a),
@@ -1024,7 +1092,7 @@ mod tests {
         assert_eq!((ps[0].prefix.as_str(), ps[0].counter.map(|c| c.cycle)), ("NZ6", Some(3)));
         assert!(save(&mut ps, Profile { id: 0, ..nikon() }).is_err(), "two cameras of one name");
         let id2 = save(&mut ps, Profile { id: 0, name: "Spare".into(), ..nikon() }).unwrap();
-        assert_eq!(id2, id + 1);
+        assert!(id2 != id && id2 != 0);
         // the profile is kept in library.json: an older reader of a newer field still loads it
         let json = serde_json::to_string(&ps).unwrap();
         let back: Vec<Profile> = serde_json::from_str(&json).unwrap();
