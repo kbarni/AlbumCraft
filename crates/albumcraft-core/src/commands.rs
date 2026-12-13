@@ -576,7 +576,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
         },
         Spec {
             name: "preview_rename",
-            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar) and a `plan` fingerprint to pass to rename_pictures.",
+            description: "Preview a batch rename of picture files, changing nothing: literal find and replace in the names (without their extension; case-sensitive unless case_sensitive is false; the replacement is written exactly as typed), optionally lower-case extensions and .jpeg written .jpg (the files are not converted). Other pictures of the same name in the folder (a raw file and its JPEG) and XMP sidecars (photo.jpg.xmp, photo.xmp) are renamed with them. Answers each file's new name and status (rename, case_only, unchanged, skipped with a problem: taken, duplicate, invalid, missing, group, shared_sidecar, split: the files of one name, a stack, written in different letter case would get names that differ by more than the case) and a `plan` fingerprint to pass to rename_pictures.",
             schema: || rename_schema(json!({})),
         },
         Spec {
@@ -3296,6 +3296,104 @@ mod tests {
         assert!(pics.join("beach.NEF").is_file() && pics.join("beach.jpg.xmp").is_file());
         assert_eq!(h.store.meta.get(&keys[0]).map(|m| m.rating), Some(4));
         assert_eq!(h.store.albums[0].keys, keys[..2].to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch rename and stacks (upstream's raw + JPEG and Live Photo stacks): a stack's files are
+    /// found as stacks find them (names compared ignoring case) and renamed together, the chosen
+    /// cover and an unstacked pair follow their files, a rule that would split a stack holds it
+    /// back, and Undo gives the stacks back as they were.
+    #[test]
+    fn batch_rename_keeps_stacks_and_their_choices() {
+        let (dir, mut h, _) = fixture("renamestacks");
+        let pics = dir.join("pics");
+        let k = |n: &str| pics.join(n).to_string_lossy().to_string();
+        // a raw file whose name is written in lower case beside its JPEG, both kinds of sidecar,
+        // and a phone's photo with its Live Photo video
+        for n in ["DSC_1.JPG", "dsc_1.NEF", "dsc_1.NEF.xmp", "DSC_1.xmp", "IMG_2.JPG", "IMG_2.MOV", "IMG_2.JPG.xmp"] {
+            std::fs::write(pics.join(n), n.as_bytes()).unwrap();
+        }
+        h.rescan();
+        let live = h.find(&k("IMG_2.MOV")).is_some();
+        assert_eq!(live, crate::video::is_video_extension("mov"), "a video is a picture of the library in builds with videos");
+        for (i, n) in ["DSC_1.JPG", "dsc_1.NEF", "IMG_2.JPG", "IMG_2.MOV"].iter().enumerate() {
+            if h.find(&k(n)).is_some() {
+                h.store.meta.entry(k(n)).or_default().caption = n.to_string();
+                h.store.meta.entry(k(n)).or_default().rating = i as u8 + 1;
+            }
+        }
+        // the user chose the raw file as the cover, and took the Live Photo apart
+        h.store.stack_covers = vec![k("dsc_1.NEF")];
+        h.store.unstacked = vec![k("IMG_2.MOV")];
+        let stack = |h: &Headless, n: &str| h.find(&k(n)).map(|id| super::stack_of(h, id)).unwrap_or(Value::Null);
+        assert_eq!(stack(&h, "DSC_1.JPG"), json!([k("dsc_1.NEF"), k("DSC_1.JPG")]));
+        assert_eq!(stack(&h, "IMG_2.JPG"), Value::Null);
+        let disk = |pics: &std::path::Path| {
+            let mut v: Vec<String> = std::fs::read_dir(pics).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with(['b', 'h', 's'])).collect();
+            v.sort();
+            v
+        };
+        let before = disk(&pics);
+        // a rule that matches only one way of writing the stack's name: held back whole
+        let split = json!({ "keys": [k("DSC_1.JPG")], "find": "DSC", "replace": "Trip" });
+        let preview = call(&mut h, "preview_rename", split.clone()).unwrap();
+        let files = preview["files"].as_array().unwrap();
+        for f in files {
+            let problem = f["problem"].as_str().unwrap_or_default();
+            assert!(f["status"] == "skipped" && (problem == "split" || problem == "group"), "{preview}");
+        }
+        assert_eq!(files.len(), 4, "{preview}");
+        let mut go = split.clone();
+        go["plan"] = preview["plan"].clone();
+        go["skip_conflicts"] = json!(true);
+        assert!(call(&mut h, "rename_pictures", go).is_err(), "nothing to rename");
+        assert_eq!(disk(&pics), before);
+        // ignoring case it is one name again: the tile chosen (the JPEG) takes its stack along
+        let args = json!({ "keys": [k("DSC_1.JPG"), k("IMG_2.JPG")], "find": "DSC_", "replace": "Trip-", "case_sensitive": false });
+        let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
+        assert_eq!(preview["counts"]["skipped"], 0, "{preview}");
+        let mut go = args.clone();
+        go["plan"] = preview["plan"].clone();
+        let done = call(&mut h, "rename_pictures", go).unwrap();
+        assert_eq!(disk(&pics), ["IMG_2.JPG", "IMG_2.JPG.xmp", "IMG_2.MOV", "Trip-1.JPG", "Trip-1.NEF", "Trip-1.NEF.xmp", "Trip-1.xmp"]);
+        assert_eq!(done["renamed"].as_array().unwrap().len(), 4, "{done}");
+        // the Live Photo pair: another rule renames both its files, together
+        let args2 = json!({ "keys": [k("IMG_2.JPG")], "find": "IMG_", "replace": "Phone-" });
+        let mut go = args2.clone();
+        go["plan"] = call(&mut h, "preview_rename", args2).unwrap()["plan"].clone();
+        let done2 = call(&mut h, "rename_pictures", go).unwrap();
+        // (without videos the video is not a picture of the library, and stays)
+        let mov = if live { "Phone-2.MOV" } else { "IMG_2.MOV" };
+        let mut expected = vec!["Phone-2.JPG", "Phone-2.JPG.xmp", mov, "Trip-1.JPG", "Trip-1.NEF", "Trip-1.NEF.xmp", "Trip-1.xmp"];
+        expected.sort();
+        assert_eq!(disk(&pics), expected);
+        for (n, was) in [("Trip-1.JPG", "DSC_1.JPG"), ("Trip-1.NEF", "dsc_1.NEF"), ("Phone-2.JPG", "IMG_2.JPG"), (mov, "IMG_2.MOV")] {
+            assert_eq!(std::fs::read(pics.join(n)).unwrap(), was.as_bytes(), "{n}: the same file");
+            if h.find(&k(n)).is_some() {
+                assert_eq!(h.store.meta[&k(n)].caption, was, "{n}: its own notes");
+            }
+        }
+        // the stack and the user's choices follow the files
+        assert_eq!(h.store.stack_covers, vec![k("Trip-1.NEF")]);
+        assert_eq!(h.store.unstacked, vec![k(mov)]);
+        assert_eq!(stack(&h, "Trip-1.JPG"), json!([k("Trip-1.NEF"), k("Trip-1.JPG")]));
+        assert_eq!(stack(&h, "Phone-2.JPG"), Value::Null, "still taken apart");
+        // Undo, newest first: names, notes, cover and unstacked pair as they were
+        call(&mut h, "undo_rename", json!({ "transaction": done2["transaction"] })).unwrap();
+        call(&mut h, "undo_rename", json!({ "transaction": done["transaction"] })).unwrap();
+        assert_eq!(disk(&pics), before);
+        assert_eq!(h.store.stack_covers, vec![k("dsc_1.NEF")]);
+        assert_eq!(h.store.unstacked, vec![k("IMG_2.MOV")]);
+        assert_eq!(stack(&h, "DSC_1.JPG"), json!([k("dsc_1.NEF"), k("DSC_1.JPG")]));
+        for n in ["DSC_1.JPG", "dsc_1.NEF", "IMG_2.JPG", "IMG_2.MOV"] {
+            assert_eq!(std::fs::read(pics.join(n)).unwrap(), n.as_bytes());
+            if h.find(&k(n)).is_some() {
+                assert_eq!(h.store.meta[&k(n)].caption, n);
+            }
+        }
+        // and saved so
+        let saved = Headless::open(dir.join("library.json")).unwrap();
+        assert_eq!((saved.store.stack_covers.clone(), saved.store.unstacked.clone()), (vec![k("dsc_1.NEF")], vec![k("IMG_2.MOV")]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

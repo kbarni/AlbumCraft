@@ -2354,6 +2354,7 @@ rename-problem-missing = Le fichier n'est plus là.
 rename-problem-not-local = Pas un fichier de cet ordinateur.
 rename-problem-group = Reste avec un fichier du même nom qui ne peut pas être renommé.
 rename-problem-shared-sidecar = Reste : il appartient aussi à un fichier qui n'est pas renommé.
+rename-problem-split = Reste : les fichiers de ce nom recevraient des noms différents.
 rename-problem-spaces = Un nom ne peut pas commencer ou finir par une espace.
 rename-problem-no-stem = Le nom serait vide.
 rename-failed = Impossible de renommer { $path } : { $error }

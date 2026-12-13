@@ -277,6 +277,10 @@ pub enum Problem {
     Group,
     /// `photo.xmp` also belongs to a file that is not renamed (e.g. `photo.psd`): it stays.
     SharedSidecar,
+    /// The files of one name (a stack: a raw file and its JPEG, a photo and its Live Photo
+    /// video), written in different letter case, would get names that differ by more than the
+    /// case: they would no longer be one stack, nor share `photo.xmp`.
+    Split,
 }
 
 impl Problem {
@@ -290,6 +294,7 @@ impl Problem {
             Problem::NotLocal => crate::msg!("rename-problem-not-local", "Not a file on this computer.").into(),
             Problem::Group => crate::msg!("rename-problem-group", "Stays with a file of the same name that can't be renamed.").into(),
             Problem::SharedSidecar => crate::msg!("rename-problem-shared-sidecar", "Stays: it also belongs to a file that is not renamed.").into(),
+            Problem::Split => crate::msg!("rename-problem-split", "Stays: the files of this name would get different names.").into(),
         }
     }
 
@@ -434,8 +439,9 @@ fn start_status(new: &str) -> Status {
 /// `snap`. Reads and changes nothing.
 pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
     let mut rows: Vec<Row> = vec![];
-    // each folder's listing indexed once: by name, and by name without its extension (ASCII
-    // letters folded, for sidecars written in another case)
+    // each folder's listing indexed once: by name, and by name without its extension compared as
+    // stacks compare it (`stacks::name_key`: `DSC_1.NEF` and `dsc_1.jpg` are one stack, and
+    // `xmp::sidecar_of` finds a sidecar in any case)
     struct Index<'a> {
         by_name: HashMap<&'a str, &'a Entry>,
         by_stem: HashMap<String, Vec<&'a Entry>>,
@@ -445,11 +451,11 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
         let mut ix = Index { by_name: HashMap::with_capacity(list.len()), by_stem: HashMap::with_capacity(list.len()) };
         for e in list {
             ix.by_name.insert(e.name.as_str(), e);
-            ix.by_stem.entry(split_name(&e.name).0.to_ascii_lowercase()).or_default().push(e);
+            ix.by_stem.entry(crate::stacks::name_key(split_name(&e.name).0)).or_default().push(e);
         }
         index.insert(d.as_str(), ix);
     }
-    // the groups chosen: (folder, name without extension)
+    // the groups chosen: (folder, name without extension as stacks compare it)
     let mut groups: Vec<(String, String)> = vec![];
     let mut chosen: HashSet<String> = HashSet::new();
     let mut group_of: HashMap<(String, String), usize> = HashMap::new();
@@ -459,7 +465,7 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
         let found = dn.as_ref().and_then(|(d, n)| index.get(d.as_str()).and_then(|ix| ix.by_name.get(n.as_str()).copied()));
         match (local, dn, found) {
             (true, Some((d, n)), Some(e)) if e.is_file => {
-                let stem = split_name(&n).0.to_string();
+                let stem = crate::stacks::name_key(split_name(&n).0);
                 chosen.insert(join(&d, &n));
                 group_of.entry((d.clone(), stem.clone())).or_insert_with(|| {
                     groups.push((d, stem));
@@ -475,23 +481,33 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
         }
     }
     // each group: its pictures, their sidecars
-    for (g, (dir, stem)) in groups.iter().enumerate() {
+    for (g, (dir, key)) in groups.iter().enumerate() {
         let Some(ix) = index.get(dir.as_str()) else { continue };
-        let near = |base: &str| ix.by_stem.get(&base.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
-        let new_stem = replace_all(stem, &rule.find, &rule.replace, rule.ignore_case);
-        let same_stem = near(stem);
-        let mut members: Vec<&Entry> = same_stem.iter().copied().filter(|e| e.is_file && split_name(&e.name).0 == stem && is_picture(split_name(&e.name).1)).collect();
+        let near = |base: &str| ix.by_stem.get(&crate::stacks::name_key(base)).map(Vec::as_slice).unwrap_or_default();
+        let same_stem = near(key);
+        let of_group = |e: &Entry| crate::stacks::name_key(split_name(&e.name).0) == *key;
+        let mut members: Vec<&Entry> = same_stem.iter().copied().filter(|e| e.is_file && of_group(e) && is_picture(split_name(&e.name).1)).collect();
         members.sort_by(|a, b| a.name.cmp(&b.name));
+        // the files of one name stay one stack: their new names must still be one name
+        let new_stems: HashSet<String> = members.iter().map(|e| crate::stacks::name_key(&replace_all(split_name(&e.name).0, &rule.find, &rule.replace, rule.ignore_case))).collect();
+        let split = new_stems.len() > 1;
         let mut new_of: HashMap<&str, String> = HashMap::new();
         for e in &members {
             let to = new_name(&e.name, rule);
             new_of.insert(e.name.as_str(), to.clone());
             let from = join(dir, &e.name);
             let role = if chosen.contains(&from) { Role::Picture } else { Role::Companion };
-            rows.push(Row { status: start_status(&to), to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified });
+            let status = if split { Status::Skipped(Problem::Split) } else { start_status(&to) };
+            rows.push(Row { status, to: join(dir, &to), from, role, group: g, len: e.len, modified: e.modified });
         }
+        // `photo.xmp`'s new name: that of the picture written exactly like it, else of the stack's
+        // cover (the case may differ between them; the letters can't, see `split`)
+        let new_stem_of = |base: &str| {
+            let m = members.iter().find(|m| split_name(&m.name).0 == base).or_else(|| members.iter().min_by_key(|m| (crate::stacks::cover_rank(&m.name), m.name.as_str())));
+            replace_all(m.map_or(base, |m| split_name(&m.name).0), &rule.find, &rule.replace, rule.ignore_case)
+        };
         // files of the same name that are not pictures: they share `photo.xmp`
-        let others = same_stem.iter().any(|e| split_name(&e.name).0 == stem && !is_picture(split_name(&e.name).1) && !is_xmp(split_name(&e.name).1));
+        let others = same_stem.iter().any(|e| of_group(e) && !is_picture(split_name(&e.name).1) && !is_xmp(split_name(&e.name).1));
         // the sidecars that can be this group's: photo.xmp, and photo.jpg.xmp for each picture
         let mut candidates: Vec<&Entry> = same_stem.iter().copied().chain(members.iter().flat_map(|m| near(&m.name).iter().copied())).filter(|e| e.is_file && is_xmp(split_name(&e.name).1)).collect();
         candidates.sort_by(|a, b| a.name.cmp(&b.name));
@@ -505,12 +521,12 @@ pub fn plan(keys: &[String], rule: &Rule, snap: &Snapshot) -> Plan {
             let (to, status) = if let Some(m) = owner {
                 let new = new_of.get(m.name.as_str()).cloned().unwrap_or_else(|| m.name.clone());
                 (format!("{new}.{xmp_ext}"), Status::Rename)
-            } else if base == stem {
+            } else if crate::stacks::name_key(base) == *key {
                 // photo.xmp: the sidecar of every file named photo
                 if others {
                     (e.name.clone(), Status::Skipped(Problem::SharedSidecar))
                 } else {
-                    (format!("{new_stem}.{xmp_ext}"), Status::Rename)
+                    (format!("{}.{xmp_ext}", new_stem_of(base)), Status::Rename)
                 }
             } else {
                 continue;
@@ -1091,6 +1107,55 @@ mod tests {
         assert!(plan.rows.iter().all(|r| r.group == plan.rows[0].group));
     }
 
+    /// A folder's files are grouped as stacks group them (`stacks::name_key`): a raw file whose
+    /// name is written in another case is the JPEG's companion, and both kinds of sidecar follow.
+    #[test]
+    fn stacks_are_grouped_as_stacks_find_them() {
+        let d = "/p";
+        let s = fake(d, &["DSC_1.JPG", "dsc_1.NEF", "dsc_1.NEF.xmp", "Dsc_1.xmp", "IMG_2.JPG", "IMG_2.MOV", "IMG_2.JPG.xmp"]);
+        // both pictures chosen, in either case: one group, each file once
+        let plan = plan(&[fk(d, "DSC_1.JPG"), fk(d, "dsc_1.NEF")], &Rule { ignore_case: true, ..rule("dsc_", "Trip-") }, &s);
+        assert_eq!(plan.rows.len(), 4, "{plan:#?}");
+        assert!(plan.rows.iter().all(|r| r.group == plan.rows[0].group && r.status == Status::Rename), "{plan:#?}");
+        assert_eq!(row(&plan, "DSC_1.JPG").to_name(), "Trip-1.JPG");
+        assert_eq!(row(&plan, "dsc_1.NEF").to_name(), "Trip-1.NEF");
+        assert_eq!(row(&plan, "dsc_1.NEF.xmp").to_name(), "Trip-1.NEF.xmp");
+        assert_eq!(row(&plan, "Dsc_1.xmp").to_name(), "Trip-1.xmp");
+        // the JPEG alone: its raw file is still its companion
+        let plan = super::plan(&[fk(d, "DSC_1.JPG")], &Rule { ignore_case: true, ..rule("dsc_", "Trip-") }, &s);
+        assert_eq!(row(&plan, "dsc_1.NEF").role, Role::Companion);
+        // a replacement that keeps the case of what it doesn't match: photo.xmp takes the name
+        // of the stack's cover (the JPEG) when no picture is written exactly like it
+        let plan = super::plan(&[fk(d, "DSC_1.JPG")], &rule("_1", "_7"), &s);
+        assert_eq!(row(&plan, "DSC_1.JPG").to_name(), "DSC_7.JPG");
+        assert_eq!(row(&plan, "dsc_1.NEF").to_name(), "dsc_7.NEF");
+        assert_eq!(row(&plan, "Dsc_1.xmp").to_name(), "DSC_7.xmp");
+        // a photo and its Live Photo video (a picture of the library in builds with videos)
+        let plan = super::plan(&[fk(d, "IMG_2.JPG")], &rule("IMG", "Phone"), &s);
+        assert_eq!(row(&plan, "IMG_2.JPG.xmp").to_name(), "Phone_2.JPG.xmp");
+        if crate::video::is_video_extension("mov") {
+            assert_eq!(row(&plan, "IMG_2.MOV").to_name(), "Phone_2.MOV");
+            assert_eq!(row(&plan, "IMG_2.MOV").role, Role::Companion);
+        } else {
+            assert!(plan.rows.iter().all(|r| r.from_name() != "IMG_2.MOV"));
+        }
+    }
+
+    /// A rule that would give a stack's files names that are no longer one name holds the stack
+    /// back whole, sidecars included: it would otherwise be two stacks sharing one `photo.xmp`.
+    #[test]
+    fn a_rule_that_would_split_a_stack_holds_it_back() {
+        let d = "/p";
+        let s = fake(d, &["DSC_1.JPG", "dsc_1.NEF", "DSC_1.xmp", "DSC_2.JPG"]);
+        let plan = plan(&[fk(d, "DSC_1.JPG"), fk(d, "DSC_2.JPG")], &rule("DSC", "Trip"), &s);
+        assert_eq!(row(&plan, "DSC_1.JPG").status, Status::Skipped(Problem::Split));
+        assert_eq!(row(&plan, "dsc_1.NEF").status, Status::Skipped(Problem::Split));
+        assert_eq!(row(&plan, "DSC_1.xmp").status, Status::Skipped(Problem::Group));
+        assert!(plan.rows.iter().filter(|r| r.from_name().starts_with("DSC_1") || r.from_name().starts_with("dsc_1")).all(|r| r.to == r.from));
+        assert_eq!(row(&plan, "DSC_2.JPG").to_name(), "Trip_2.JPG");
+        assert_eq!(plan.moves().len(), 1);
+    }
+
     #[test]
     fn a_sidecar_shared_with_another_file_stays() {
         let d = "/p";
@@ -1366,6 +1431,10 @@ mod tests {
             (&[("a.jpg", "b.jpg"), ("b.jpg", "a.jpg")][..], 4),
             (&[("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("c.jpg", "a.jpg")][..], 6),
             (&[("Case.jpg", "case.jpg"), ("Case.jpg.xmp", "case.jpg.xmp")][..], 4),
+            // a raw + JPEG stack with both kinds of sidecar, and a Live Photo pair
+            (&[("DSC_1.JPG", "Trip-1.JPG"), ("dsc_1.NEF", "Trip-1.NEF"), ("dsc_1.NEF.xmp", "Trip-1.NEF.xmp"), ("DSC_1.xmp", "Trip-1.xmp"), ("IMG_2.JPG", "Phone-2.JPG"), ("IMG_2.MOV", "Phone-2.MOV"), ("IMG_2.JPG.xmp", "Phone-2.JPG.xmp")][..], 7),
+            // a stack renamed in case only (through temporary names)
+            (&[("DSC_1.JPG", "dsc_1.JPG"), ("DSC_1.NEF", "dsc_1.NEF"), ("DSC_1.xmp", "dsc_1.xmp")][..], 6),
         ] {
             for step in 1..=steps {
                 let dir = tempfile::tempdir().unwrap();
@@ -1405,6 +1474,37 @@ mod tests {
             assert_eq!(std::fs::read(&m.from).unwrap(), crate::files::name_of(&m.from).as_bytes());
             assert_eq!(restored.store.meta[&m.from].caption, crate::files::name_of(&m.from));
         }
+        assert!(restored.store.rename_log.is_empty());
+        assert!(names(&crate::rename_tx::journal_dir(&path)).is_empty());
+    }
+
+    /// A stack's rename fails half way and putting it back fails too: nothing is committed, the
+    /// journal stays, and the next start (`Headless::open` recovers) gives every file of the
+    /// stack its name, bytes and notes back, and the stack its chosen cover.
+    #[test]
+    fn a_stack_left_half_renamed_is_put_back_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let pairs = [("DSC_1.JPG", "Trip-1.JPG"), ("dsc_1.NEF", "Trip-1.NEF"), ("dsc_1.NEF.xmp", "Trip-1.NEF.xmp"), ("DSC_1.xmp", "Trip-1.xmp")];
+        let (mut h, moves) = rollback_fixture(dir.path(), &pairs, 4);
+        let cover = moves[1].from.clone();
+        h.host.store.stack_covers = vec![cover.clone()];
+        h.host.save().unwrap();
+        // the 4th rename fails; putting back the 3rd (call 5) fails too
+        h.block_rollback_at = Some(5);
+        let path = h.host.path.clone();
+        let before = std::fs::read(&path).unwrap();
+        let ex = apply(&mut h, &moves, None, &mut |_, _| panic!("must not commit a partial rollback"));
+        assert!(ex.error.is_some() && ex.done.is_empty() && ex.transaction.is_none(), "{ex:?}");
+        assert!(!ex.stranded.is_empty(), "{ex:?}");
+        assert!(Path::new(ex.journal.as_ref().unwrap()).is_file());
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the library is not saved");
+        let restored = crate::commands::Headless::open(path.clone()).unwrap();
+        for m in &moves {
+            assert_eq!(std::fs::read(&m.from).unwrap(), crate::files::name_of(&m.from).as_bytes());
+            assert!(!Path::new(&m.to).exists());
+            assert_eq!(restored.store.meta[&m.from].caption, crate::files::name_of(&m.from));
+        }
+        assert_eq!(restored.store.stack_covers, vec![cover]);
         assert!(restored.store.rename_log.is_empty());
         assert!(names(&crate::rename_tx::journal_dir(&path)).is_empty());
     }
