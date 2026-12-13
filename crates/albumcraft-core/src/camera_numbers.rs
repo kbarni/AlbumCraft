@@ -287,7 +287,8 @@ pub fn suggest(profiles: &[Profile], facts: &[Facts]) -> Option<u32> {
 /// One picture (or a raw file and its JPEG) of a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capture {
-    /// (folder, name without extension), as `rename::plan_by` names groups.
+    /// (folder, name without extension as stacks compare it, `stacks::name_key`), as
+    /// `rename::plan_by` groups files: a raw file and its JPEG are one capture.
     pub group: (String, String),
     pub frame: u32,
     pub taken: Option<i64>,
@@ -526,7 +527,7 @@ pub fn captures(profile: &Profile, keys: &[String], facts: &HashMap<String, Fact
     let mut refused: HashMap<(String, String), Problem> = HashMap::new();
     for key in keys {
         let Some((dir, name)) = dir_and_name(key) else { continue };
-        let group = (dir, split_name(&name).0.to_string());
+        let group = (dir, crate::stacks::name_key(split_name(&name).0));
         let f = facts.get(key).cloned().unwrap_or_default();
         if !profile.accepts(&f) {
             refused.insert(group.clone(), Problem::OtherCamera);
@@ -570,11 +571,12 @@ pub fn captures(profile: &Profile, keys: &[String], facts: &HashMap<String, Fact
 /// A batch rename by camera numbering: the plan, and how the batch was numbered.
 pub fn plan(profile: &Profile, keys: &[String], rule: &crate::rename::Rule, snap: &crate::rename::Snapshot, facts: &HashMap<String, Facts>, start: Option<u32>) -> (crate::rename::Plan, Numbered) {
     use crate::rename::Problem;
-    let (caps, refused) = captures(profile, keys, facts);
+    // every picture of each group: a raw file and its JPEG must agree, whichever was chosen
+    let (caps, refused) = captures(profile, &crate::rename::with_companions(keys, snap), facts);
     let numbered = number(profile, &caps, start);
     let frames: HashMap<&(String, String), u32> = caps.iter().map(|c| (&c.group, c.frame)).collect();
     let plan = crate::rename::plan_by(keys, rule, snap, &mut |dir, stem| {
-        let group = (dir.to_string(), stem.to_string());
+        let group = (dir.to_string(), crate::stacks::name_key(stem));
         if let Some(p) = refused.get(&group) {
             return Err(p.clone());
         }
@@ -701,7 +703,8 @@ pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>,
         let Some((dir, name)) = dir_and_name(key) else { continue };
         let stem = split_name(&name).0.to_string();
         let f = facts.get(key).cloned().unwrap_or_default();
-        let first = seen.insert((dir, stem.clone()));
+        // a stack (a raw file and its JPEG, names in any case) is one picture
+        let first = seen.insert((dir, crate::stacks::name_key(&stem)));
         if !profile.accepts(&f) {
             out.other_camera += first as usize;
         } else if let Some(place) = profile.numbered(&stem) {
@@ -926,6 +929,67 @@ mod tests {
         assert_eq!(numbered.after, Some(Counter { cycle: 1, frame: 8333, taken: Some(200) }));
     }
 
+    /// Upstream's stacks: a raw file named in other case than its JPEG, and a JPEG with its Live
+    /// Photo video, are one stack each. Each stack is one capture (numbered and counted once,
+    /// whichever of its files were chosen), and all its files and sidecars get that number.
+    #[test]
+    fn a_stack_is_numbered_once_whatever_the_case_of_its_names() {
+        let mut p = nikon();
+        p.counter = Some(Counter { cycle: 1, frame: 8000, taken: Some(100) });
+        let s = snap(&["DSC_8333.JPG", "dsc_8333.NEF", "dsc_8333.NEF.xmp", "Dsc_8333.xmp", "DSC_8334.JPG", "DSC_8334.MOV"]);
+        // both files of the first stack chosen, only the photo of the second
+        let keys: Vec<String> = ["DSC_8333.JPG", "dsc_8333.NEF", "DSC_8334.JPG"].iter().map(|n| pk(n)).collect();
+        let shot = |t| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t), subsec: None };
+        let facts: HashMap<String, Facts> = [(pk("DSC_8333.JPG"), shot(200)), (pk("dsc_8333.NEF"), shot(200)), (pk("DSC_8334.JPG"), shot(300))].into_iter().collect();
+        let (caps, refused) = captures(&p, &keys, &facts);
+        assert_eq!((caps.len(), refused.len()), (2, 0), "{caps:?}");
+        let rule = Rule { lowercase_extension: true, ..Default::default() };
+        let (plan, numbered) = plan(&p, &keys, &rule, &s, &facts, None);
+        let to = |from: &str| plan.rows.iter().find(|r| r.from == pk(from)).map(|r| (r.to_name(), r.status.clone()));
+        assert_eq!(to("DSC_8333.JPG"), Some(("DZZ3018333.jpg".into(), Status::Rename)));
+        assert_eq!(to("dsc_8333.NEF"), Some(("DZZ3018333.nef".into(), Status::Rename)));
+        assert_eq!(to("dsc_8333.NEF.xmp"), Some(("DZZ3018333.nef.xmp".into(), Status::Rename)));
+        assert_eq!(to("Dsc_8333.xmp"), Some(("DZZ3018333.xmp".into(), Status::Rename)));
+        assert_eq!(to("DSC_8334.JPG"), Some(("DZZ3018334.jpg".into(), Status::Rename)));
+        if crate::video::is_video_extension("mov") {
+            assert_eq!(to("DSC_8334.MOV"), Some(("DZZ3018334.mov".into(), Status::Rename)));
+        }
+        assert_eq!(plan.rows.iter().filter(|r| r.from == pk("DSC_8333.JPG") || r.from == pk("dsc_8333.NEF")).count(), 2, "each file once");
+        // the counter counts two pictures, not four files
+        let groups = crate::rename::renamed_groups(&plan);
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        assert_eq!(numbered.only(&groups).after, Some(Counter { cycle: 1, frame: 8334, taken: Some(300) }));
+        let mut ps = vec![p];
+        advance(&mut ps, 1, &numbered.only(&groups), groups.len(), "rename");
+        assert_eq!(ps[0].history.last().map(|h| h.pictures), Some(2));
+    }
+
+    /// Only a stack's cover chosen (a closed tile): its raw file's camera information is read
+    /// too, and a raw file from another shot (another date) holds the stack back.
+    #[test]
+    fn a_stack_whose_files_disagree_is_held_back_when_only_its_cover_is_chosen() {
+        let mut p = nikon();
+        p.counter = Some(Counter { cycle: 1, frame: 8000, taken: Some(100) });
+        let s = snap(&["DSC_8333.JPG", "dsc_8333.NEF"]);
+        let keys = vec![pk("DSC_8333.JPG")];
+        let all = crate::rename::with_companions(&keys, &s);
+        assert_eq!(all, vec![pk("DSC_8333.JPG"), pk("dsc_8333.NEF")]);
+        let shot = |t| Facts { make: Some("NIKON CORPORATION".into()), model: Some("NIKON Z 6".into()), serial: Some("3012345".into()), taken: Some(t), subsec: None };
+        let facts: HashMap<String, Facts> = [(pk("DSC_8333.JPG"), shot(200)), (pk("dsc_8333.NEF"), shot(90_000))].into_iter().collect();
+        let (plan, numbered) = plan(&p, &keys, &Rule::default(), &s, &facts, None);
+        for r in &plan.rows {
+            assert!(matches!(r.status, Status::Skipped(crate::rename::Problem::Disagree)), "{:?}", plan.rows);
+        }
+        assert!(numbered.places.is_empty());
+        // the same shot: one number for both
+        let facts: HashMap<String, Facts> = [(pk("DSC_8333.JPG"), shot(200)), (pk("dsc_8333.NEF"), shot(201))].into_iter().collect();
+        let (plan, _) = plan(&p, &keys, &Rule::default(), &s, &facts, None);
+        assert!(plan.rows.iter().all(|r| r.status == Status::Rename && r.to_name().starts_with("DZZ3018333.")), "{:?}", plan.rows);
+        // learning a counter counts the stack once
+        let learned = learn(&p, &[pk("DZZ3018333.JPG"), pk("dzz3018333.NEF")], &HashMap::new(), None);
+        assert_eq!(learned.renamed, 1);
+    }
+
     #[test]
     fn counters_move_forward_only_and_undo_puts_them_back() {
         let mut ps = vec![nikon()];
@@ -1071,7 +1135,7 @@ mod tests {
         let facts: HashMap<String, Facts> = [(pk("DSC_0200.JPG"), f("3012345", 2_000)), (pk("DSC_0300.JPG"), f("3099999", 3_000))].into_iter().collect();
         let (caps, refused) = captures(&q, &keys, &facts);
         assert_eq!(caps.len(), 1);
-        assert_eq!(refused.get(&("/p".to_string(), "DSC_0300".to_string())), Some(&crate::rename::Problem::OtherCamera));
+        assert_eq!(refused.get(&("/p".to_string(), crate::stacks::name_key("DSC_0300"))), Some(&crate::rename::Problem::OtherCamera));
     }
 
     /// A raw file and its JPEG that disagree on the date, the model or the serial number are
@@ -1094,7 +1158,7 @@ mod tests {
         let (caps, refused) = captures(&p, &keys, &facts);
         assert_eq!(caps.iter().map(|c| c.frame).collect::<Vec<_>>(), [1], "a second apart is the same shot");
         for stem in ["DSC_0002", "DSC_0003"] {
-            assert_eq!(refused.get(&("/p".to_string(), stem.to_string())), Some(&crate::rename::Problem::Disagree), "{stem}");
+            assert_eq!(refused.get(&("/p".to_string(), crate::stacks::name_key(stem))), Some(&crate::rename::Problem::Disagree), "{stem}");
         }
     }
 

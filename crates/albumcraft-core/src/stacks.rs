@@ -26,8 +26,15 @@ pub fn cover_rank(key: &str) -> u8 {
     }
 }
 
+/// How stacks compare the names of files without their extension: in lower case. Batch renaming
+/// (`rename::plan`) groups a folder's files by it too, so a stack's files are renamed together.
+pub fn name_key(stem: &str) -> String {
+    stem.to_lowercase()
+}
+
 /// The name two pictures of one stack share: the folder and the name without its extension,
-/// in lower case. None for pictures that are never stacked by name (samples, the server's).
+/// in lower case (`name_key`). None for pictures that are never stacked by name (samples, the
+/// server's).
 pub fn stack_name(key: &str) -> Option<(&str, String)> {
     if key.starts_with(crate::imaging::SAMPLE_PREFIX) || crate::remote::is_remote(key) {
         return None;
@@ -36,7 +43,7 @@ pub fn stack_name(key: &str) -> Option<(&str, String)> {
     let dir = path.parent()?.to_str()?;
     let stem = path.file_stem()?.to_str()?;
     path.extension()?;
-    Some((dir, stem.to_lowercase()))
+    Some((dir, name_key(stem)))
 }
 
 /// What the user changed about the stacks found by name.

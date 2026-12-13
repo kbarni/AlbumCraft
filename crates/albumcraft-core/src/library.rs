@@ -155,6 +155,20 @@ pub enum Sort {
     Rating,
 }
 
+/// Which colour profile pictures are shown through (`cms::set_display`).
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorProfile {
+    /// The one the system gives the monitor, where AlbumCraft must apply it itself (Windows,
+    /// Linux); on macOS the system already shows the window's colours through it.
+    #[default]
+    System,
+    /// None: pictures are shown as sRGB.
+    Off,
+    /// An ICC profile file chosen by the user.
+    File(String),
+}
+
 /// The bar at the bottom of the library.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -282,6 +296,9 @@ pub struct Store {
     /// Exported and emailed copies carry the picture's notes (rating, caption, tags, people)
     /// in their XMP.
     pub export_notes: bool,
+    /// Exported copies keep the original's colour space and profile (Display P3, Adobe RGB…)
+    /// instead of sRGB (`export::Options.original_colours`). Emailed copies are always sRGB.
+    pub export_original_colours: bool,
     /// Written into exported and emailed copies (EXIF Artist and Copyright) when not empty.
     pub export_creator: String,
     pub export_copyright: String,
@@ -310,6 +327,9 @@ pub struct Store {
     /// The bar at the bottom of the library: compact or the tray.
     #[serde(deserialize_with = "or_default")]
     pub bar_style: BarStyle,
+    /// The colour profile pictures are shown through (Settings › Interface).
+    #[serde(deserialize_with = "or_default")]
+    pub monitor_profile: MonitorProfile,
     /// How the library's scroll bar works: the handle's position or its distance from the middle.
     #[serde(deserialize_with = "or_default")]
     pub scroll_mode: ScrollMode,
@@ -582,6 +602,7 @@ impl Store {
             copyright: self.export_copyright.trim().to_string(),
             signature: self.export_signature.shows().then(|| self.export_signature.clone()),
             notes: self.export_notes,
+            original_colours: self.export_original_colours,
         }
     }
 }
@@ -611,6 +632,7 @@ impl Default for Store {
             export_location: true,
             export_exif: true,
             export_notes: true,
+            export_original_colours: false,
             export_creator: String::new(),
             export_copyright: String::new(),
             export_signature: Default::default(),
@@ -623,6 +645,7 @@ impl Default for Store {
             contact_sheet: Default::default(),
             sort: Sort::Name,
             bar_style: BarStyle::Compact,
+            monitor_profile: MonitorProfile::System,
             scroll_mode: ScrollMode::Speed,
             timeline_oldest_first: false,
             hot_folder: String::new(),
@@ -1501,19 +1524,22 @@ pub fn list_folders(roots: &[String], limit: usize) -> (Vec<(String, usize)>, bo
 
 /// The pictures in `dir` and its folders (four levels down at most, left-out ones passed over):
 /// path, size, date modified. For watching a folder: cheaper than a scan, nothing sorted.
-pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)> {
-    fn walk(dir: &Path, depth: usize, excluded: &[String], out: &mut Vec<(String, u64, i64)>) {
-        if depth > 4 || is_excluded(dir, excluded) {
-            return;
-        }
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+pub fn picture_files(dir: &Path, excluded: &[String]) -> std::io::Result<Vec<(String, u64, i64)>> {
+    picture_files_with_metadata(dir, excluded, &std::fs::DirEntry::metadata)
+}
+
+fn picture_files_with_metadata(dir: &Path, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>) -> std::io::Result<Vec<(String, u64, i64)>> {
+    fn walk(entries: std::fs::ReadDir, depth: usize, excluded: &[String], metadata: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::Metadata>, out: &mut Vec<(String, u64, i64)>) {
+        for entry in entries.flatten() {
             let path = entry.path();
             if is_skipped_name(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            let Ok(md) = entry.metadata() else { continue };
+            let Ok(md) = metadata(&entry) else { continue };
             if md.is_dir() {
-                walk(&path, depth + 1, excluded, out);
+                if depth < 4 && !is_excluded(&path, excluded) && let Ok(entries) = std::fs::read_dir(&path) {
+                    walk(entries, depth + 1, excluded, metadata, out);
+                }
             } else if is_picture_file(&path, &md) {
                 let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 out.push((path.to_string_lossy().into_owned(), md.len(), modified));
@@ -1521,8 +1547,10 @@ pub fn picture_files(dir: &Path, excluded: &[String]) -> Vec<(String, u64, i64)>
         }
     }
     let mut out = vec![];
-    walk(dir, 0, excluded, &mut out);
-    out
+    if !is_excluded(dir, excluded) {
+        walk(std::fs::read_dir(dir)?, 0, excluded, metadata, &mut out);
+    }
+    Ok(out)
 }
 
 /// What watching a folder found since the last look (`Watch::look`).
@@ -1537,9 +1565,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Look at the files now: the new (or changed) ones that have stopped changing. The files
-    /// there at the first look are not new.
-    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Vec<String> {
+    /// Request a refresh for a removal or for files that have stopped changing. The result
+    /// lists the new (or changed) files to announce. The first look only seeds the watcher.
+    pub fn look(&mut self, files: Vec<(String, u64, i64)>) -> Option<Vec<String>> {
         let mut new = vec![];
         let mut growing = HashMap::new();
         let mut known = HashMap::new();
@@ -1551,14 +1579,23 @@ impl Watch {
                 new.push(path.clone());
                 known.insert(path, now);
             } else {
+                if let Some(previous) = self.known.get(&path) {
+                    known.insert(path.clone(), *previous);
+                }
                 growing.insert(path, now);
             }
         }
+        let removed = self.known.keys().any(|path| !known.contains_key(path));
         self.started = true;
         self.known = known;
         self.growing = growing;
         new.sort();
-        new
+        (removed || !new.is_empty()).then_some(new)
+    }
+
+    /// A scan triggered by a removal can overlap new files that are still growing.
+    pub fn is_growing_new(&self, path: &str) -> bool {
+        self.growing.contains_key(path) && !self.known.contains_key(path)
     }
 }
 
@@ -2160,15 +2197,89 @@ mod ini_tests {
     fn watch_reports_new_files_once_they_stop_growing() {
         let f = |p: &str, size: u64| (p.to_string(), size, 100);
         let mut w = Watch::default();
-        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10)]).is_none());
         // b.jpg is being written
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_empty());
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), vec!["/hot/b.jpg"]);
-        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_empty());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 5)]).is_none());
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]), Some(vec!["/hot/b.jpg".into()]));
+        assert!(w.look(vec![f("/hot/a.jpg", 10), f("/hot/b.jpg", 9)]).is_none());
         // written again in place
-        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_empty());
-        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), vec!["/hot/a.jpg"]);
+        assert!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]).is_none());
+        assert_eq!(w.look(vec![f("/hot/a.jpg", 12), f("/hot/b.jpg", 9)]), Some(vec!["/hot/a.jpg".into()]));
+    }
+
+    #[test]
+    fn watch_reports_removals_without_announcing_a_growing_file() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(vec![("old.jpg".into(), 5, 10)]), None);
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec![]));
+        assert!(watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![("shot.jpg".into(), 8, 11)]), Some(vec!["shot.jpg".into()]));
+        assert!(!watch.is_growing_new("shot.jpg"));
+        assert_eq!(watch.look(vec![]), Some(vec![]));
+        assert_eq!(watch.look(vec![]), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hot_folder_skips_an_unreadable_subdirectory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = dir.path().join("unreadable");
+        let old = dir.path().join("old.jpg");
+        let new = dir.path().join("new.jpg");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = std::fs::read_dir(&hidden).err().map(|e| e.kind());
+        let mut watch = Watch::default();
+        let first = picture_files(dir.path(), &[]);
+        std::fs::remove_file(old).unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        let second = picture_files(dir.path(), &[]);
+        let third = picture_files(dir.path(), &[]);
+        let root_error = picture_files(&hidden, &[]).unwrap_err().kind();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied, Some(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(root_error, std::io::ErrorKind::PermissionDenied);
+        assert_eq!(watch.look(first.unwrap()), None);
+        assert_eq!(watch.look(second.unwrap()), Some(vec![]));
+        assert_eq!(watch.look(third.unwrap()), Some(vec![new.to_string_lossy().into_owned()]));
+    }
+
+    #[test]
+    fn hot_folder_skips_a_file_deleted_before_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.jpg");
+        let kept = dir.path().join("kept.jpg");
+        std::fs::write(&gone, b"gone").unwrap();
+        std::fs::write(&kept, b"kept").unwrap();
+        let found = picture_files_with_metadata(dir.path(), &[], &|entry| {
+            if entry.path() == gone {
+                std::fs::remove_file(&gone)?;
+            }
+            // on Windows `DirEntry::metadata` answers from the listing, even for a file gone since
+            std::fs::metadata(entry.path())
+        }).unwrap();
+        assert!(!gone.exists());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, kept.to_string_lossy());
+    }
+
+    #[test]
+    fn hot_folder_keeps_its_observation_when_the_root_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("watched");
+        let unplugged = dir.path().join("unplugged");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("old.jpg"), b"old").unwrap();
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
+        std::fs::rename(&root, &unplugged).unwrap();
+        assert_eq!(picture_files(&root, &[]).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::rename(&unplugged, &root).unwrap();
+        assert_eq!(watch.look(picture_files(&root, &[]).unwrap()), None);
     }
 
     #[test]
@@ -2351,8 +2462,13 @@ impl Job {
             Job::Zoom { id, key, ops } => {
                 let src = imaging::load_source(&key, ZOOM_DIM);
                 let unedited_width = src.as_ref().map(|s| s.width()).unwrap_or(0);
-                let img = src.map(|s| imaging::apply_all(&s, &ops));
-                Done::Zoom { id, key, ops, img, unedited_width }
+                let display = crate::cms::display_generation();
+                let mut img = src.map(|s| imaging::apply_all(&s, &ops));
+                // up to 25 MP: turned into the monitor's colours here, not on the window's thread
+                if let Some(i) = img.as_mut() {
+                    crate::cms::display_rgba8(i);
+                }
+                Done::Zoom { id, key, ops, img, unedited_width, display }
             }
             Job::File { key, dim } => {
                 let img = if dim == THUMB_DIM { cached_thumbnail(&key, dim) } else { imaging::load_source(&key, dim) };
@@ -2372,7 +2488,7 @@ impl Job {
         match self {
             Job::Thumb { id, key, dim } => Done::Thumb { id: *id, key: key.clone(), dim: *dim, img: None },
             Job::Big { id, key } => Done::Big { id: *id, key: key.clone(), img: None },
-            Job::Zoom { id, key, ops } => Done::Zoom { id: *id, key: key.clone(), ops: ops.clone(), img: None, unedited_width: 0 },
+            Job::Zoom { id, key, ops } => Done::Zoom { id: *id, key: key.clone(), ops: ops.clone(), img: None, unedited_width: 0, display: 0 },
             Job::File { key, dim } => Done::File { key: key.clone(), dim: *dim, img: None },
             Job::Dims(batch) => Done::Dims(batch.iter().map(|(id, key)| (*id, key.clone(), Default::default())).collect()),
             // the analysis catches its own failures; should one get through, nothing to tell
@@ -2596,7 +2712,9 @@ pub enum Done {
     Thumb { id: usize, key: String, dim: u32, img: Option<RgbaImage> },
     Big { id: usize, key: String, img: Option<RgbaImage> },
     /// `unedited_width` is the width of the loaded picture before edits (to know its scale).
-    Zoom { id: usize, key: String, ops: Vec<EditOp>, img: Option<RgbaImage>, unedited_width: u32 },
+    /// `img` is in the monitor's colours (`cms::display_rgba8`) as they were at `display`
+    /// (`cms::display_generation`).
+    Zoom { id: usize, key: String, ops: Vec<EditOp>, img: Option<RgbaImage>, unedited_width: u32, display: u64 },
     /// Scanned folders, whether the scan stopped at SCAN_LIMIT, and the `.picasa.ini` notes read
     /// in folders not brought in before (by folder path).
     Scan(Vec<ScannedFolder>, bool, Vec<(String, IniFolder)>),

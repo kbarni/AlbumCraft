@@ -1093,7 +1093,7 @@ impl App {
                     .map(|l| {
                         let mut img = cur.clone();
                         crate::looks::apply(&mut img, *l, 1.0);
-                        self.ctx.load_texture(format!("look{}", l.label()), to_color_image(&img), TextureOptions::LINEAR)
+                        self.ctx.load_texture(format!("look{}", l.label()), crate::app::picture_image(&img), TextureOptions::LINEAR)
                     })
                     .collect();
                 self.look_previews = Some((id, start.clone(), texs));

@@ -2134,6 +2134,9 @@ settings-export-notes = Incluir as notas (XMP)
 settings-export-notes-hint = A classificação, a legenda, as etiquetas e as pessoas, no XMP da cópia, para outros programas de fotos e sites. O local segue a definição acima.
 export-notes = Notas (XMP)
 export-notes-hint = A classificação, a legenda, as etiquetas e as pessoas, no XMP da cópia.
+settings-export-original-colours = Manter o espaço de cor do original
+export-original-colours = Espaço de cor original
+export-original-colours-hint = Cópias de imagens Display P3 ou Adobe RGB mantêm suas cores e seu perfil, para impressão ou edição em outro programa. Desmarcado: toda cópia é sRGB, que todas as telas e sites mostram corretamente. Cópias enviadas por e-mail são sempre sRGB.
 
 # folder_dates.rs: a folder's pictures were taken from one date to another
 folder-dates = { $first } – { $last }
@@ -2351,6 +2354,8 @@ rename-problem-missing = O ficheiro já não está lá.
 rename-problem-not-local = Não é um ficheiro deste computador.
 rename-problem-group = Fica com um ficheiro do mesmo nome que não pode ser renomeado.
 rename-problem-shared-sidecar = Fica: também pertence a um ficheiro que não é renomeado.
+rename-problem-split = Fica: os ficheiros com este nome receberiam nomes diferentes.
+rename-problem-name-in-use = Outros ficheiros já têm esse nome com outra extensão.
 rename-problem-spaces = Um nome não pode começar nem acabar com um espaço.
 rename-problem-no-stem = O nome ficaria vazio.
 rename-failed = Não foi possível renomear { $path }: { $error }
@@ -2462,3 +2467,32 @@ menu-close-stacks = Fechar todas as pilhas
 settings-stacks = Pilhas
 settings-stacks-by-name = Empilhar as fotos que só diferem na extensão
 settings-stacks-by-name-hint = Um ficheiro RAW e o seu JPEG (DSC_0001.NEF e DSC_0001.JPG), ou uma foto e o seu vídeo Live Photo, são mostrados como uma só foto com um número. O JPEG é mostrado no topo.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Perfil de cor da tela
+settings-monitor-system = O perfil do sistema para esta tela
+settings-monitor-off = Nenhum (mostrar as imagens em sRGB)
+settings-monitor-file = Um arquivo de perfil
+settings-monitor-choose = Escolher arquivo…
+settings-monitor-pick-title = Perfil de cor da tela
+settings-monitor-filter = Perfis ICC
+settings-monitor-reading = Lendo o perfil…
+settings-monitor-converted = As imagens são mostradas através de “{ $name }”.
+settings-monitor-same = “{ $name }” descreve sRGB: as imagens são mostradas tal como são.
+settings-monitor-unusable = Este perfil não pode ser usado ({ $why }): as imagens são mostradas em sRGB.
+settings-monitor-problem = Não foi possível ler o perfil: { $why }
+settings-monitor-none = O sistema não indica nenhum perfil: as imagens são mostradas em sRGB.
+settings-monitor-macos = O macOS já mostra cada janela através do perfil da tela.
+settings-monitor-from = De { $from }
+settings-monitor-again = Ler novamente
+settings-monitor-again-hint = Depois de mudar o perfil da tela nas configurações do sistema
+settings-monitor-note = Em uma tela de gama ampla, as imagens parecem saturadas demais sem o seu perfil. O perfil da tela principal é usado em todas as telas.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Cores: ajustadas pelo CUPS ao perfil do driver “{ $name }” (perceptual).
+print-colours-none = Cores: enviadas em sRGB (o driver desta impressora não tem perfil de cor).
+print-colours-unknown = Cores: não foi possível ler o perfil do driver ({ $why }).
+print-colours-hint = { $n ->
+    [one] O driver tem um perfil de cor.
+   *[other] O driver tem { $n } perfis de cor; o CUPS usa o do tipo de papel e da qualidade definidos para esta impressora nas configurações do sistema.
+}

@@ -339,6 +339,15 @@ impl App {
                 *key = n;
             }
         }
+        // an open stack stays open under its cover's new name (a swap: every old name out first)
+        let open: Vec<(String, String)> = self.open_stacks.iter().filter_map(|k| Some((k.clone(), new_path(k)?))).collect();
+        for (from, _) in &open {
+            self.open_stacks.remove(from);
+        }
+        if !open.is_empty() {
+            self.open_stacks.extend(open.into_iter().map(|(_, to)| to));
+            self.stacks_rev += 1;
+        }
         self.list_rev += 1;
     }
 

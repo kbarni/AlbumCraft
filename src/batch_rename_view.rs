@@ -189,7 +189,7 @@ impl App {
     /// point to when nothing is chosen yet.
     fn batch_rename_use_cameras(&mut self, st: &mut BatchRename) {
         if st.facts.is_none() {
-            st.facts = Some(self.lib.camera_facts(&st.keys));
+            st.facts = Some(self.lib.camera_facts(&rename::with_companions(&st.keys, &st.snapshot)));
         }
         if st.rule.camera.is_none_or(|id| !self.store.camera_profiles.iter().any(|p| p.id == id)) {
             let facts: Vec<Facts> = st.facts.iter().flat_map(|f| f.values().cloned()).collect();

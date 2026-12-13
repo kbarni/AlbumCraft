@@ -173,6 +173,26 @@ pub fn paper_sizes(_: &str) -> Vec<String> {
     vec![]
 }
 
+/// The colour profiles of a printer's driver, the default one first (title, what it is for:
+/// `RGB.Glossy.300dpi`). CUPS on Linux / BSD: colord's device for the queue, which cups-filters
+/// converts the pages with (perceptual, `print-rendering-intent`). Empty elsewhere (Windows
+/// drivers and macOS manage the printer's colours themselves) and when the driver has none.
+/// Blocks (D-Bus): call off the window's thread.
+pub fn driver_profiles(queue: &str) -> Result<Vec<(String, String)>, String> {
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+    return Ok(crate::colord::printer_profiles(queue)?.into_iter().map(|p| (p.title, p.qualifier)).collect());
+    #[allow(unreachable_code)]
+    {
+        let _ = queue;
+        Ok(vec![])
+    }
+}
+
+/// Whether the print screen says which driver profile CUPS uses (see `driver_profiles`).
+pub fn shows_driver_profiles() -> bool {
+    cfg!(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))
+}
+
 #[cfg(not(windows))]
 use cups::submit;
 #[cfg(not(windows))]

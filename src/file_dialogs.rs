@@ -45,6 +45,8 @@ pub enum FileJob {
     MoveTo,
     /// Locations from a GPS track: the GPX files (several).
     Gpx,
+    /// Settings › Interface: the monitor's colour profile (an ICC file).
+    MonitorProfile,
 }
 
 /// Whose slideshow music the user picked.
@@ -177,6 +179,7 @@ impl App {
                 self.slide_settings_changed(viewer, true);
             }
             FileJob::Gpx => self.gpx_chosen(vec![path]),
+            FileJob::MonitorProfile => self.set_monitor_profile(crate::library::MonitorProfile::File(text)),
             FileJob::MoveTo => {
                 let Some(crate::app::Dialog::MoveTo { what, .. }) = &self.dialog else { return };
                 let sources = match what {

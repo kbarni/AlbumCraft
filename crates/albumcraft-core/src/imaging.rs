@@ -38,13 +38,14 @@ pub fn load_source(key: &str, max_dim: u32) -> Option<RgbaImage> {
     // the camera's "this way up" (EXIF orientation), applied after scaling down (cheaper)
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let icc = decoder.icc_profile().ok().flatten();
+    let adobe_rgb = icc.is_none() && decoder.exif_metadata().ok().flatten().is_some_and(|e| crate::cms::exif_adobe_rgb(&e));
     let mut dynimg = image::DynamicImage::from_decoder(decoder).ok()?;
     if max_dim > 0 && (dynimg.width() > max_dim || dynimg.height() > max_dim) {
         dynimg = dynimg.thumbnail(max_dim, max_dim);
     }
     dynimg.apply_orientation(orientation);
     let mut img = dynimg.to_rgba8();
-    crate::cms::rgba8_to_srgb(&mut img, icc.as_deref().map(crate::cms::Source::Icc));
+    crate::cms::rgba8_to_srgb(&mut img, crate::cms::source_of(icc.as_deref(), adobe_rgb));
     Some(img)
 }
 
@@ -92,9 +93,16 @@ pub struct JpegHead {
     pub exif: Option<Vec<u8>>,
     /// The ICC profile (from its APP2 segments), when there is a whole one.
     pub icc: Option<Vec<u8>>,
+    /// The EXIF marks the picture Adobe RGB (`cms::exif_adobe_rgb`); used when there is no `icc`.
+    pub adobe_rgb: bool,
 }
 
 impl JpegHead {
+    /// Where the picture's colours are described (None: sRGB).
+    pub fn colours(&self) -> Option<crate::cms::Source<'_>> {
+        crate::cms::source_of(self.icc.as_deref(), self.adobe_rgb)
+    }
+
     pub fn oriented_dims(&self) -> (u32, u32) {
         if (5..=8).contains(&self.orientation) { (self.height, self.width) } else { (self.width, self.height) }
     }
@@ -158,7 +166,8 @@ pub fn jpeg_head_of(mut r: impl std::io::Read) -> Option<JpegHead> {
             let exif = exif_block.and_then(|b| b.get(6..).map(|t| t.to_vec()));
             let orientation = exif.as_deref().map_or(1, |t| craft_metadata::edit::exif_orientation(t) as u8);
             let icc = crate::cms::icc_from_jpeg_chunks(&icc_chunks);
-            return Some(JpegHead { width, height, orientation, exif, icc });
+            let adobe_rgb = exif.as_deref().is_some_and(crate::cms::exif_adobe_rgb);
+            return Some(JpegHead { width, height, orientation, exif, icc, adobe_rgb });
         }
         let mut body = vec![0u8; body_len];
         r.read_exact(&mut body).ok()?;
@@ -192,7 +201,7 @@ pub fn embedded_preview(path: &str, min_side: u32) -> Option<RgbaImage> {
     }
     // the camera's preview is in the colours of the picture it shows
     let mut thumb = thumb.to_rgba8();
-    crate::cms::rgba8_to_srgb(&mut thumb, head.icc.as_deref().map(crate::cms::Source::Icc));
+    crate::cms::rgba8_to_srgb(&mut thumb, head.colours());
     Some(thumb)
 }
 
@@ -241,7 +250,7 @@ pub fn decode_jpeg_scaled(stream: impl std::io::Read, head: &JpegHead, max_dim: 
         img.apply_orientation(o);
     }
     let mut img = img.to_rgba8();
-    crate::cms::rgba8_to_srgb(&mut img, head.icc.as_deref().map(crate::cms::Source::Icc));
+    crate::cms::rgba8_to_srgb(&mut img, head.colours());
     Some(img)
 }
 
@@ -286,6 +295,38 @@ mod orientation_tests {
         assert_eq!((small.width(), small.height()), (5, 10));
         // turned clockwise: the left (red) half is now on top
         assert!(loaded.get_pixel(10, 5)[0] > 200 && loaded.get_pixel(10, 35)[2] > 200);
+    }
+
+    #[test]
+    fn pictures_marked_adobe_rgb_in_their_exif_are_shown_in_srgb() {
+        // no profile, only the camera's EXIF mark: read as Adobe RGB, so a mid green loses its red
+        // (more saturated in sRGB); the same file without the mark is left as it is
+        let rgb = image::RgbImage::from_pixel(64, 48, image::Rgb([60, 180, 60]));
+        let mut jpeg = Vec::new();
+        rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)).unwrap();
+        let mut seen = vec![];
+        for (name, cs) in [("adobe", 0xFFFF), ("srgb", 1)] {
+            let exif = crate::cms::tests::exif_marked(cs, Some(b"R03\0"));
+            let file = crate::filemeta::jpeg_with_exif(&jpeg, &exif).unwrap();
+            let path = std::env::temp_dir().join(format!("albumcraft-{name}-{}.jpg", std::process::id()));
+            std::fs::write(&path, file).unwrap();
+            let key = path.to_string_lossy().to_string();
+            let head = jpeg_head(&key).unwrap();
+            let full = load_source(&key, 0).unwrap();
+            let scaled = load_source(&key, 16).unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(head.adobe_rgb, cs == 0xFFFF);
+            for img in [&full, &scaled] {
+                seen.push((name, *img.get_pixel(img.width() / 2, img.height() / 2)));
+            }
+        }
+        for (name, p) in seen {
+            if name == "adobe" {
+                assert!(p[0] < 10 && p[1].abs_diff(181) <= 4 && p[2].abs_diff(42) <= 5, "{p:?}");
+            } else {
+                assert!(p[0].abs_diff(60) <= 3 && p[1].abs_diff(180) <= 3, "{p:?}");
+            }
+        }
     }
 
     #[test]
