@@ -208,6 +208,56 @@ pub fn with_claims(mut snap: Snapshot, store: &crate::library::Store) -> Snapsho
     snap
 }
 
+/// `snap` with the files `keys` may rename told apart by their content where the system gives
+/// no file numbers (`file_id_at`; on Unix it is `snap` as it was). Windows gives a file made
+/// under a name soon after another left it the old one's creation time ("tunnelling"), so a
+/// replaced file of the same size and date would pass for the one previewed. Reads the first
+/// and last 64 KB of the files named like the keys' pictures only.
+pub fn identified(mut snap: Snapshot, keys: &[String]) -> Snapshot {
+    if file_numbers() {
+        return snap;
+    }
+    let mut stems: HashMap<String, Vec<String>> = HashMap::new();
+    for (dir, name) in keys.iter().filter_map(|k| dir_and_name(k)) {
+        stems.entry(dir).or_default().push(fold(split_name(&name).0));
+    }
+    for (dir, list) in &mut snap.dirs {
+        let Some(stems) = stems.get(dir) else { continue };
+        for e in list.iter_mut().filter(|e| e.is_file) {
+            let name = fold(&e.name);
+            if stems.iter().any(|s| name.starts_with(s.as_str())) {
+                let path = join(dir, &e.name);
+                e.id = std::fs::symlink_metadata(&path).map_or(0, |m| file_id_at(Path::new(&path), &m));
+            }
+        }
+    }
+    snap
+}
+
+/// Whether the system numbers files (Unix: disk and file number); else a file is told apart by
+/// when it was made and its content (`file_id_at`). Tests act as on Windows with
+/// `rename_tx`'s `NO_FILE_NUMBERS`.
+fn file_numbers() -> bool {
+    #[cfg(test)]
+    if crate::rename_tx::no_file_numbers() {
+        return false;
+    }
+    cfg!(unix)
+}
+
+/// A file's identity for `check` and `identified`: `file_id`, and where there are no file
+/// numbers (`file_numbers`) when it was made with a fingerprint of its content.
+pub(crate) fn file_id_at(path: &Path, m: &std::fs::Metadata) -> u128 {
+    if file_numbers() {
+        return file_id(m);
+    }
+    let made = if cfg!(windows) { file_id(m) } else { 0 };
+    match crate::rename_tx::fingerprint(path, m.len()).filter(|_| m.is_file()) {
+        Some(content) => (content ^ made).max(1),
+        None => made,
+    }
+}
+
 /// What tells a file apart from another of the same size and date at the same path: on Unix its
 /// disk and number, on Windows when it was made (0: unknown).
 pub(crate) fn file_id(m: &std::fs::Metadata) -> u128 {
@@ -242,7 +292,7 @@ pub(crate) fn nanos(t: std::io::Result<std::time::SystemTime>) -> i128 {
 pub fn entry_of(path: &Path) -> Option<Entry> {
     let m = std::fs::symlink_metadata(path).ok()?;
     let name = path.file_name()?.to_string_lossy().into_owned();
-    Some(Entry { name, is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: file_id(&m) })
+    Some(Entry { name, is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: file_id_at(path, &m) })
 }
 
 /// Read the listings of these folders (one that can't be read is left out: its pictures are
@@ -258,7 +308,7 @@ pub fn snapshot(dirs: &[String]) -> Snapshot {
         let mut list = vec![];
         for e in rd.flatten() {
             let Ok(m) = e.metadata() else { continue };
-            list.push(Entry { name: e.file_name().to_string_lossy().into_owned(), is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: file_id(&m) });
+            list.push(Entry { name: e.file_name().to_string_lossy().into_owned(), is_file: m.is_file(), len: m.len(), modified: nanos(m.modified()), id: if file_numbers() { file_id(&m) } else { 0 } });
         }
         snap.dirs.insert(dir.clone(), list);
     }
@@ -846,7 +896,7 @@ pub fn check(moves: &[Move]) -> Result<Checked, String> {
             return Err(crate::msg!("move-sample", "Sample pictures can't be moved or renamed.").into());
         }
         let (dir, k, _) = place(&m.from)?;
-        let same_file = m.id == 0 || std::fs::symlink_metadata(&m.from).is_ok_and(|md| file_id(&md) == m.id);
+        let same_file = m.id == 0 || std::fs::symlink_metadata(&m.from).is_ok_and(|md| file_id_at(Path::new(&m.from), &md) == m.id);
         let id = match Ident::of(Path::new(&m.from)) {
             Some(id) if id.len == m.len && id.modified == m.modified && same_file => id,
             Some(_) => return Err(crate::msg!("rename-changed", "{name} changed since the preview: look again.", name = crate::files::name_of(&m.from)).into()),

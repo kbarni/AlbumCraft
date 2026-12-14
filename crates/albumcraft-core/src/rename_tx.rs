@@ -57,7 +57,13 @@ fn is_zero(n: &u128) -> bool {
 }
 
 /// The first 16 bytes of the SHA-1 of a file's size, first 64 KB and last 64 KB (never 0).
-fn fingerprint(path: &Path, len: u64) -> Option<u128> {
+/// Whether this thread's tests act as on Windows (`tests::NO_FILE_NUMBERS`).
+#[cfg(test)]
+pub(crate) fn no_file_numbers() -> bool {
+    tests::NO_FILE_NUMBERS.with(|n| n.get())
+}
+
+pub(crate) fn fingerprint(path: &Path, len: u64) -> Option<u128> {
     use sha1::Digest;
     use std::io::{Read, Seek, SeekFrom};
     const PART: u64 = 64 * 1024;
@@ -666,7 +672,7 @@ pub fn undo_check(log: &[Record], id: &str, accept_sidecars: bool, in_library: &
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
@@ -701,8 +707,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Set this thread's `NO_FILE_NUMBERS` (from other modules' tests).
+    pub(crate) fn set_no_file_numbers(on: bool) {
+        NO_FILE_NUMBERS.with(|n| n.set(on));
+    }
+
     thread_local! {
-        /// This thread's `Ident::of` acts as on Windows: no disk and file numbers.
+        /// This thread's `Ident::of` (and `rename::file_id_at`) acts as on Windows: no disk and
+        /// file numbers.
         pub(super) static NO_FILE_NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
