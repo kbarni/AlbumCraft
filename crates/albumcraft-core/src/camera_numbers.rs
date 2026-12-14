@@ -733,6 +733,9 @@ pub struct Learned {
     pub doubts: Vec<Doubt>,
 }
 
+/// A renamed picture found by `learn`: its place (cycle, frame), date and fraction of a second.
+type Placed = ((u32, u32), Option<i64>, Option<u32>);
+
 /// Read a counter from pictures already named (an archive): the highest cycle and frame of the
 /// names this profile gives, then the camera's own names taken after it, numbered on from there
 /// (or from `start`, the cycle the user says the oldest of them is in, when there is no renamed
@@ -740,7 +743,7 @@ pub struct Learned {
 pub fn learn(profile: &Profile, keys: &[String], facts: &HashMap<String, Facts>, start: Option<u32>) -> Learned {
     use crate::rename::{dir_and_name, split_name};
     let mut out = Learned::default();
-    let mut renamed: Vec<((u32, u32), Option<i64>, Option<u32>)> = vec![];
+    let mut renamed: Vec<Placed> = vec![];
     let mut camera_keys: Vec<String> = vec![];
     let mut seen: std::collections::HashSet<(String, String)> = Default::default();
     for key in keys {

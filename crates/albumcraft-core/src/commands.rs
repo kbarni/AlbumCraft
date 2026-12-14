@@ -3652,7 +3652,7 @@ mod tests {
         assert!(call(&mut h, "camera_profiles", json!({ "action": "save", "name": "Bad", "patterns": ["DSC_"] })).is_err());
         let keys = json!([path("DSC_9998.JPG"), path("DSC_9999.JPG"), path("DSC_0001.JPG")]);
         let listed = call(&mut h, "camera_profiles", json!({ "action": "list", "keys": keys })).unwrap();
-        assert_eq!(listed["suggested"], 1, "{listed}");
+        assert_eq!(listed["suggested"], saved["profiles"][0]["id"], "{listed}");
         // the first batch: no counter yet, so the cycle is a guess to confirm
         let args = json!({ "keys": keys, "camera_profile": "Z6", "lowercase_extension": true });
         let preview = call(&mut h, "preview_rename", args.clone()).unwrap();
