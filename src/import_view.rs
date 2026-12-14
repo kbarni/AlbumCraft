@@ -448,7 +448,14 @@ impl App {
         let dest = st.dest();
         // a named import copies the plan shown: its captures, once approved
         let named = st.named.is_named();
-        let chosen = if named { crate::import_naming_view::ready(st).unwrap_or(0) } else { st.chosen().len() };
+        // the count shown is what the plan copies; the button waits for the doubts and conflicts
+        // to be answered
+        let (chosen, ready) = if named {
+            let planned = st.named.plan.as_ref().map_or(0, |p| p.totals.captures);
+            (planned, crate::import_naming_view::ready(st).is_some())
+        } else {
+            (st.chosen().len(), true)
+        };
         egui::Panel::bottom("import_bottom")
             .frame(egui::Frame::new().fill(t().toolbar_bg).inner_margin(egui::Margin::symmetric(16, 10)).stroke(Stroke::new(1.0, t().border)))
             .show(ui, |ui| {
@@ -495,7 +502,7 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = tr!("import-go", n = chosen);
-                        let ok = chosen > 0 && dest.is_ok();
+                        let ok = ready && chosen > 0 && dest.is_ok();
                         let b = egui::Button::new(RichText::new(label).strong().color(if ok { Color32::WHITE } else { t().text_weak }))
                             .fill(if ok { t().accent } else { t().surface })
                             .min_size(egui::vec2(150.0, 32.0));

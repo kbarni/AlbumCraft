@@ -404,23 +404,34 @@ impl App {
     /// numbering across its counter's end, a name taken in the folder, the pictures the library
     /// has left out (a made-up plan: the sample pictures are not files).
     pub(crate) fn demo_naming(&mut self) {
-        use crate::camera_numbers::Counter;
+        use crate::camera_numbers::{Counter, Doubt};
         use crate::import_plan::{Cameras, File, Group, Known, ProfilePlan, Reason, Resolved, Totals};
         let Some(st) = self.import.as_mut() else { return };
-        st.named.profiles = vec![(7, "Nikon Z 8".into())];
-        st.named.naming = Naming { mode: Mode::Camera, profile: Some(7), lowercase_extension: true, ..Default::default() };
+        // two cameras on one card, each capture numbered by its own: a Nikon going round from
+        // 9999 to 0001 (one name already in the folder), a Canon whose counter was never set
+        st.named.profiles = vec![(7, "Nikon Z 8".into()), (8, "Canon EOS R5".into())];
+        st.named.naming = Naming { mode: Mode::Camera, profile: None, lowercase_extension: true, ..Default::default() };
         let Some(req) = request(st) else { return };
         let dest = req.destination.clone();
         let chosen: Vec<usize> = st.chosen();
         let mut groups = vec![];
-        let mut frame = (1u32, 9990u32);
+        let mut nikon = (1u32, 9996u32);
+        let mut canon = (1u32, 412u32);
+        let (mut on_nikon, mut on_canon) = (0, 0);
         for (id, &i) in chosen.iter().enumerate() {
             let Some(c) = st.items.get(i) else { continue };
-            let skip = (id == 6).then_some(Reason::Taken);
+            let is_canon = id >= 7;
+            let skip = (id == 4).then_some(Reason::Taken);
+            let (frame, prefix, profile) = if is_canon { (&mut canon, "R5A", 8) } else { (&mut nikon, "DZZ30", 7) };
             let place = Counter { cycle: frame.0, frame: frame.1, taken: Some(c.taken) };
-            let to = format!("{dest}/DZZ30{}{:04}.jpg", frame.0, frame.1);
+            let to = format!("{dest}/{prefix}{}{:04}.jpg", frame.0, frame.1);
             if skip.is_none() {
-                frame = if frame.1 == 9999 { (frame.0 + 1, 1) } else { (frame.0, frame.1 + 1) };
+                *frame = if frame.1 == 9999 { (frame.0 + 1, 1) } else { (frame.0, frame.1 + 1) };
+                if is_canon {
+                    on_canon += 1;
+                } else {
+                    on_nikon += 1;
+                }
             }
             groups.push(Group {
                 id,
@@ -429,13 +440,31 @@ impl App {
                 stem: c.name.clone(),
                 files: vec![File { from: c.path.clone(), to, role: crate::rename::Role::Picture, len: c.bytes, modified: 0, id: 0, facts: None }],
                 left: vec![],
-                profile: Some(7),
-                suggested: Some(7),
+                profile: Some(profile),
+                suggested: Some(profile),
                 place: skip.is_none().then_some(place),
                 known: Known::New,
                 skip,
             });
         }
+        let profile = |id: u32, name: &str, prefix: &str, make: &str, model: &str, pattern: &str, before: Option<Counter>, at: (u32, u32), doubts: Vec<Doubt>, captures: usize| ProfilePlan {
+            id,
+            name: name.into(),
+            prefix: prefix.into(),
+            make: make.into(),
+            model: model.into(),
+            serial: String::new(),
+            patterns: vec![pattern.into()],
+            cycle_digits: 1,
+            first_cycle: 1,
+            before,
+            after: Some(Counter { cycle: if at.1 == 1 { at.0 - 1 } else { at.0 }, frame: if at.1 == 1 { 9999 } else { at.1 - 1 }, taken: None }),
+            start_cycle: 1,
+            start_given: false,
+            span: None,
+            doubts,
+            captures,
+        };
         let copied = groups.iter().filter(|g| g.skip.is_none()).count();
         let plan = Plan {
             version: crate::import_plan::PLAN_VERSION,
@@ -445,28 +474,14 @@ impl App {
             destination: dest,
             destination_exists: false,
             destination_id: 0,
-            naming: Resolved { rule: crate::rename::Rule { camera: Some(7), lowercase_extension: true, ..Default::default() }, cameras: Cameras::Fixed(7), preset: None },
+            naming: Resolved { rule: crate::rename::Rule { lowercase_extension: true, ..Default::default() }, cameras: Cameras::PerCapture, preset: None },
             skip_duplicates: true,
             import_partial: false,
             truncated: false,
-            profiles: vec![ProfilePlan {
-                id: 7,
-                name: "Nikon Z 8".into(),
-                prefix: "DZZ30".into(),
-                make: "NIKON".into(),
-                model: "Z 8".into(),
-                serial: String::new(),
-                patterns: vec!["DSC_####".into()],
-                cycle_digits: 1,
-                first_cycle: 1,
-                before: Some(Counter { cycle: 1, frame: 9989, taken: None }),
-                after: Some(Counter { cycle: frame.0, frame: frame.1.saturating_sub(1).max(1), taken: None }),
-                start_cycle: 1,
-                start_given: false,
-                span: None,
-                doubts: vec![],
-                captures: copied,
-            }],
+            profiles: vec![
+                profile(7, "Nikon Z 8", "DZZ30", "NIKON", "Z 8", "DSC_####", Some(Counter { cycle: 1, frame: 9995, taken: None }), nikon, vec![], on_nikon),
+                profile(8, "Canon EOS R5", "R5A", "Canon", "Canon EOS R5", "IMG_####", None, canon, vec![Doubt::NoCounter], on_canon),
+            ],
             totals: Totals { captures: copied, files: copied, bytes: 0, skipped: groups.len() - copied, duplicates: 3, conflicts: groups.len() - copied },
             groups,
         };
