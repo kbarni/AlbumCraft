@@ -182,6 +182,7 @@ dependencies = [
  "rodio",
  "rust-embed",
  "serde_json",
+ "tempfile",
  "unicode-properties",
  "ureq",
  "windows",
