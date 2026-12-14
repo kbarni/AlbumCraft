@@ -935,7 +935,6 @@ fn source_now(path: &str) -> Option<(u64, i128, u128)> {
     Some((m.len(), crate::rename::nanos(m.modified()), crate::rename::file_id(&m)))
 }
 
-/// Copy, check, publish and commit one capture; on any failure take back what it made.
 // ---------------------------------------------------------------------------------------------
 // what other windows and programs change meanwhile
 
@@ -959,9 +958,12 @@ fn numbering(profiles: &[crate::camera_numbers::Profile], id: u32) -> Option<cra
     profiles.iter().find(|p| p.id == id).map(|p| crate::camera_numbers::Profile { history: vec![], ..p.clone() })
 }
 
-/// The library file now (the caller holds the writer lock): its identity, its profiles with
-/// the committed imports applied, and its notes' names in `dirs`, folded.
-fn library_now(library: &Path, dirs: &HashSet<String>) -> Result<(Option<Ident>, Vec<crate::camera_numbers::Profile>, HashSet<String>), String> {
+/// The library file as an import sees it: its identity, its profiles with the committed
+/// imports applied, and the names in the destination it keeps notes for, folded.
+type LibraryNow = (Option<Ident>, Vec<crate::camera_numbers::Profile>, HashSet<String>);
+
+/// The library file now (the caller holds the writer lock).
+fn library_now(library: &Path, dirs: &HashSet<String>) -> Result<LibraryNow, String> {
     let file = Ident::of(library);
     let bytes = match std::fs::read(library) {
         Ok(b) => b,
@@ -1020,6 +1022,7 @@ impl Watch {
     }
 }
 
+/// Copy, check, publish and commit one capture; on any failure take back what it made.
 fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &Path, run: &Run, watch: &mut Watch) -> Result<Commit, GroupError> {
     let evidence = live.join(format!("s{}.json", g.group));
     let mut staged: Vec<StagedFile> = vec![];
