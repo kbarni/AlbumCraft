@@ -438,7 +438,7 @@ impl App {
                 key: format!("/media/card/DCIM/{}", c.name.to_lowercase()),
                 folder: "/media/card/DCIM".into(),
                 stem: c.name.clone(),
-                files: vec![File { from: c.path.clone(), to, role: crate::rename::Role::Picture, len: c.bytes, modified: 0, id: 0, facts: None }],
+                files: vec![File { from: c.path.clone(), to, role: crate::rename::Role::Picture, len: c.bytes, modified: 0, id: 0, sample: 1, facts: None }],
                 left: vec![],
                 profile: Some(profile),
                 suggested: Some(profile),

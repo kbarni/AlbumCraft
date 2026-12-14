@@ -206,6 +206,8 @@ pub enum Reason {
     /// A file of the capture can't be read as this build reads files (a video without video
     /// support, a name that isn't text): the capture is not split.
     Unsupported(String),
+    /// A file of the capture can't be read on the card.
+    Unreadable(String),
     /// The library has the same pictures (same size and the same first and last 64 KB).
     InLibrary,
     /// An earlier import copied these pictures (`transaction`).
@@ -225,6 +227,7 @@ impl Reason {
             Reason::NoProfile => crate::msg!("import-reason-no-profile", "No camera profile fits without doubt: choose one.").into(),
             Reason::UnknownProfile => crate::msg!("import-reason-unknown-profile", "Its camera profile is not there any more.").into(),
             Reason::Unsupported(name) => crate::msg!("import-reason-unsupported", "{name} can't be imported by this version, and the picture is not split from it.", name = name.clone()).into(),
+            Reason::Unreadable(name) => crate::msg!("import-reason-unreadable", "{name} can't be read on the card.", name = name.clone()).into(),
             Reason::InLibrary => crate::msg!("import-reason-in-library", "The library has these pictures already.").into(),
             Reason::Imported { .. } => crate::msg!("import-reason-imported", "An earlier import copied these pictures.").into(),
             Reason::PartlyInLibrary => crate::msg!("import-reason-partly", "The library has some of these files, not all: copy the whole picture, or leave it.").into(),
@@ -250,6 +253,12 @@ pub struct File {
     /// Which file it is (`rename::file_id`), as hex.
     #[serde(with = "hex_id")]
     pub id: u128,
+    /// Its content as previewed: SHA-1 of its size and its first and last 64 KiB
+    /// (`rename_tx::fingerprint`; a file up to 128 KiB, a sidecar, whole), as hex. Part of the
+    /// plan's fingerprint, so a file replaced in place since the preview (same size, date and
+    /// file number) makes the approval stale; the copy is checked against it again.
+    #[serde(with = "hex_id")]
+    pub sample: u128,
     /// The camera facts read from it (camera numbering).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facts: Option<Facts>,
@@ -528,6 +537,57 @@ fn stopped(r: &Reader) -> Result<(), String> {
 /// Plan a named import. Reads the source (names, sizes, the sampled duplicate check, camera
 /// facts) and the destination's listing; writes nothing.
 pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String> {
+    plan_reading(req, lib, read, Samples::Cached)
+}
+
+/// How a plan reads the content samples of the card's files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Samples {
+    /// A preview: a sample read before for a file of the same path, size, date and number is
+    /// used again (the plan is made again at each change of the choices).
+    Cached,
+    /// The plan an import checks its approval against: every sample read now (a file replaced
+    /// in place keeps its size, date and number).
+    Fresh,
+}
+
+/// Samples read for previews, by (path, size, date, number).
+fn sample_cache() -> &'static std::sync::Mutex<HashMap<(String, u64, i128, u128), u128>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, u64, i128, u128), u128>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The content samples of these files (path, size, date, number); 0 for a file that can't be
+/// read (its capture is then held back).
+fn read_samples(files: &[(String, u64, i128, u128)], how: Samples) -> HashMap<String, u128> {
+    use rayon::prelude::*;
+    let cache = sample_cache();
+    let known: HashMap<String, u128> = if how == Samples::Cached {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        files.iter().filter_map(|f| c.get(f).map(|s| (f.0.clone(), *s))).collect()
+    } else {
+        HashMap::new()
+    };
+    let read: Vec<((String, u64, i128, u128), u128)> = files
+        .par_iter()
+        .filter(|f| !known.contains_key(&f.0))
+        .map(|f| (f.clone(), crate::rename_tx::fingerprint(Path::new(&f.0), f.1).unwrap_or(0)))
+        .collect();
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() > 400_000 {
+        c.clear();
+    }
+    let mut out = known;
+    for (f, s) in read {
+        if s != 0 {
+            c.insert(f.clone(), s);
+        }
+        out.insert(f.0, s);
+    }
+    out
+}
+
+pub(crate) fn plan_reading(req: &Request, lib: &Library, read: &Reader, how: Samples) -> Result<Plan, String> {
     let library = lib.file.as_ref().ok_or_else(|| crate::msg!("import-name-no-library", "Naming while importing needs a library that is saved.").to_string())?;
     let naming = req.naming.resolve(&lib.presets, &lib.profiles)?;
     let source = Path::new(&req.source);
@@ -578,15 +638,25 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
         }
     }
     keys.sort();
-    let pictures_of = |g: usize| -> Vec<String> { groups0.iter().filter(|r| r.group == g && r.role != Role::Sidecar).map(|r| r.from.clone()).collect() };
+    // each capture's pictures, and each file's size, indexed once (not looked for per capture)
+    let mut pictures: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut size_of: HashMap<&str, u64> = HashMap::new();
+    for r in &groups0 {
+        size_of.insert(r.from.as_str(), r.len);
+        if r.role != Role::Sidecar {
+            pictures.entry(r.group).or_default().push(r.from.clone());
+        }
+    }
+    let pictures_of = |g: usize| -> Vec<String> { pictures.get(&g).cloned().unwrap_or_default() };
 
     // duplicates, by capture: all its pictures known, some, none; and earlier imports
     let earlier = crate::import_tx::imported_sources(library);
+    let earlier_sizes: HashSet<u64> = earlier.keys().map(|k| k.0).collect();
     let mut known: HashMap<usize, (Known, Option<String>)> = HashMap::new();
     for (_, _, g) in &keys {
         let pics = pictures_of(*g);
         let dup = pics.iter().filter(|p| in_library.get(p.as_str()).copied().unwrap_or(false)).count();
-        let imported = earlier_import(&pics, &groups0, &earlier);
+        let imported = earlier_import(&pics, &size_of, &earlier, &earlier_sizes);
         let k = match (imported, dup) {
             (Some(tx), _) => (Known::Imported, Some(tx)),
             (None, 0) => (Known::New, None),
@@ -671,7 +741,13 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
             _ => numbering.get(&group).cloned().unwrap_or(Ok(stem.to_string())),
         }
     });
-    let unsupported = unsupported_companions(&snap, &keys);
+    // what each file to copy holds now (see `File::sample`)
+    let to_sample: Vec<(String, u64, i128, u128)> = rows.iter().filter(|r| left_out(r.group).is_none() && !r.from.is_empty()).map(|r| (r.from.clone(), r.len, r.modified, r.id)).collect();
+    (read.progress)(Phase::Checking, 0, to_sample.len());
+    let samples = read_samples(&to_sample, how);
+    stopped(read)?;
+    let stems = stems_of(&snap);
+    let unsupported = unsupported_companions(&stems, &keys);
     let mut groups: Vec<Group> = vec![];
     let by_group: HashMap<usize, Vec<&rename::Row>> = rows.iter().fold(HashMap::new(), |mut m, r| {
         m.entry(r.group).or_default().push(r);
@@ -691,6 +767,7 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
                     len: r.len,
                     modified: r.modified,
                     id: r.id,
+                    sample: samples.get(&r.from).copied().unwrap_or(0),
                     facts: facts.get(&r.from).cloned(),
                 }
             })
@@ -706,6 +783,7 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
         let skip = left_out(*g0)
             .or_else(|| unsupported.get(&capture).map(|n| Reason::Unsupported(n.clone())))
             .or_else(|| files.iter().find(|f| f.from.contains('\u{FFFD}')).map(|f| Reason::Unsupported(crate::files::name_of(&f.from))))
+            .or_else(|| files.iter().find(|f| f.sample == 0).map(|f| Reason::Unreadable(crate::files::name_of(&f.from))))
             .or_else(|| profile_of_group.get(g0).and_then(|r| r.as_ref().err().cloned()))
             .or_else(|| problem.map(Reason::Name));
         groups.push(Group {
@@ -714,7 +792,7 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
             folder: dir.clone(),
             stem: stem.clone(),
             files,
-            left: left_on_card(&snap, dir, stem),
+            left: left_on_card(&stems, dir, stem),
             profile,
             suggested: suggested.get(g0).copied().flatten(),
             place: places.get(&capture).copied().filter(|_| profile.is_some()),
@@ -790,14 +868,13 @@ pub fn plan(req: &Request, lib: &Library, read: &Reader) -> Result<Plan, String>
 /// The transaction that already imported all of these pictures (same size and the same first
 /// and last 64 KB as a source it recorded), if any. Only files of a size an earlier import
 /// copied are read.
-fn earlier_import(pics: &[String], rows: &[rename::Row], earlier: &HashMap<(u64, u128), String>) -> Option<String> {
+fn earlier_import(pics: &[String], size_of: &HashMap<&str, u64>, earlier: &HashMap<(u64, u128), String>, sizes: &HashSet<u64>) -> Option<String> {
     if pics.is_empty() || earlier.is_empty() {
         return None;
     }
-    let sizes: HashSet<u64> = earlier.keys().map(|k| k.0).collect();
     let mut tx = None;
     for p in pics {
-        let len = rows.iter().find(|r| r.from == *p).map(|r| r.len)?;
+        let len = *size_of.get(p.as_str())?;
         if !sizes.contains(&len) {
             return None;
         }
@@ -808,15 +885,32 @@ fn earlier_import(pics: &[String], rows: &[rename::Row], earlier: &HashMap<(u64,
     tx
 }
 
+/// The card's files by folder and name as stacks compare it, made once: looking at a capture's
+/// neighbours then costs its own files, not its folder's (a card folder holds thousands).
+type Stems<'a> = HashMap<(&'a str, String), Vec<&'a Entry>>;
+
+fn stems_of(snap: &Snapshot) -> Stems<'_> {
+    let mut out: Stems = HashMap::new();
+    for (dir, list) in &snap.dirs {
+        for e in list {
+            out.entry((dir.as_str(), crate::stacks::name_key(rename::split_name(&e.name).0))).or_default().push(e);
+        }
+    }
+    out
+}
+
+fn neighbours<'a>(stems: &'a Stems<'a>, dir: &'a str, stem: &str) -> &'a [&'a Entry] {
+    stems.get(&(dir, stem.to_string())).map(Vec::as_slice).unwrap_or_default()
+}
+
 /// Captures with a file of the same name this build can't import: a video when it can't show
 /// videos. Holding them back keeps a Live Photo whole.
-fn unsupported_companions(snap: &Snapshot, keys: &[(String, String, usize)]) -> HashMap<(String, String), String> {
+fn unsupported_companions(stems: &Stems, keys: &[(String, String, usize)]) -> HashMap<(String, String), String> {
     let mut out = HashMap::new();
     for (dir, stem, _) in keys {
-        for e in snap.dirs.get(dir).map(Vec::as_slice).unwrap_or_default() {
-            let (s, ext) = rename::split_name(&e.name);
-            let ext = ext.map(str::to_ascii_lowercase).unwrap_or_default();
-            if e.is_file && crate::stacks::name_key(s) == *stem && crate::video::VIDEO_EXTENSIONS.contains(&ext.as_str()) && !crate::video::is_video_extension(&ext) {
+        for e in neighbours(stems, dir, stem) {
+            let ext = rename::split_name(&e.name).1.map(str::to_ascii_lowercase).unwrap_or_default();
+            if e.is_file && crate::video::VIDEO_EXTENSIONS.contains(&ext.as_str()) && !crate::video::is_video_extension(&ext) {
                 out.entry((dir.clone(), stem.clone())).or_insert_with(|| e.name.clone());
             }
         }
@@ -825,16 +919,12 @@ fn unsupported_companions(snap: &Snapshot, keys: &[(String, String, usize)]) -> 
 }
 
 /// Files of the capture's name that are neither pictures nor sidecars: they stay on the card.
-fn left_on_card(snap: &Snapshot, dir: &str, stem: &str) -> Vec<String> {
-    let mut out: Vec<String> = snap
-        .dirs
-        .get(dir)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+fn left_on_card(stems: &Stems, dir: &str, stem: &str) -> Vec<String> {
+    let mut out: Vec<String> = neighbours(stems, dir, stem)
         .iter()
         .filter(|e| {
-            let (s, ext) = rename::split_name(&e.name);
-            crate::stacks::name_key(s) == stem && !rename::is_picture(ext) && !rename::is_xmp(ext) && !(e.is_file && ext.is_some_and(|x| crate::video::VIDEO_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str())))
+            let ext = rename::split_name(&e.name).1;
+            !rename::is_picture(ext) && !rename::is_xmp(ext) && !(e.is_file && ext.is_some_and(|x| crate::video::VIDEO_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str())))
         })
         .map(|e| e.name.clone())
         .collect();

@@ -459,7 +459,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
                     "fingerprint": { "type": "string", "description": "With `naming`, required: the `fingerprint` of `preview_import`; the import plans again and refuses when the plan came out different" },
                     "confirm_profiles": { "type": "array", "items": { "type": "integer" }, "description": "With `naming`: profiles whose doubts (`to_confirm`) were checked and are accepted" },
                     "accept_skips": { "type": "boolean", "description": "With `naming`: import even though some captures are held back for a conflict (they stay on the card)" },
-                    "request_id": { "type": "string", "description": "With `naming`: your own id for this request; asked again (a lost reply), the first import's receipt is answered instead of importing twice" }
+                    "request_id": { "type": "string", "description": "With `naming`: your own id for this request; asked again with the same `fingerprint` (a lost reply), the first import's receipt is answered instead of importing twice. An id already used for another import is refused" }
                 }, "required": ["source", "destination"] })
             },
         },

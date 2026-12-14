@@ -2524,6 +2524,7 @@ import-reason-notes = The library keeps notes for a picture of that name there.
 import-reason-no-profile = No camera profile fits without doubt: choose one.
 import-reason-unknown-profile = Its camera profile is not there any more.
 import-reason-unsupported = { $name } can't be imported by this version, and the picture is not split from it.
+import-reason-unreadable = { $name } can't be read on the card.
 import-reason-in-library = The library has these pictures already.
 import-reason-imported = An earlier import copied these pictures.
 import-reason-partly = The library has some of these files, not all: copy the whole picture, or leave it.
@@ -2556,6 +2557,9 @@ import-commit-failed = The import could not be recorded ({ $error }): the pictur
 import-recover-unreadable = The record of an import in { $path } can't be read: look at it before removing it.
 import-recover-changed = { $path } changed since AlbumCraft made it: look at it before removing it.
 import-recover-unproven = { $path } is at a name an import reserved, but AlbumCraft did not make it: look at it before removing it.
+import-recover-evidence = The record { $path } of an import can't be read ({ $error }): its copies are kept.
+import-request-reused = The request id { $id } was used for another import ({ $transaction }): use a new id for a new import.
+import-unresolved = An earlier import into this library could not be finished; nothing is imported until these are looked at:
 import-recovered = AlbumCraft stopped during this import; it was finished when the library was opened again.
 library-import-pending = An import is under way or stopped half way: let it end (or start AlbumCraft again), then move the library.
 

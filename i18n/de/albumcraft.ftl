@@ -2516,6 +2516,7 @@ import-reason-notes = Die Bibliothek hat dort Notizen zu einem Bild mit diesem N
 import-reason-no-profile = Kein Kameraprofil passt eindeutig: Wählen Sie eines.
 import-reason-unknown-profile = Sein Kameraprofil gibt es nicht mehr.
 import-reason-unsupported = { $name } kann von dieser Version nicht importiert werden, und das Bild wird nicht davon getrennt.
+import-reason-unreadable = { $name } kann auf der Karte nicht gelesen werden.
 import-reason-in-library = Die Bibliothek hat diese Bilder schon.
 import-reason-imported = Ein früherer Import hat diese Bilder kopiert.
 import-reason-partly = Die Bibliothek hat einige dieser Dateien, nicht alle: Kopieren Sie das ganze Bild oder lassen Sie es aus.
@@ -2548,6 +2549,9 @@ import-commit-failed = Der Import konnte nicht festgehalten werden ({ $error }):
 import-recover-unreadable = Der Eintrag eines Imports in { $path } kann nicht gelesen werden: Sehen Sie ihn sich an, bevor Sie ihn löschen.
 import-recover-changed = { $path } hat sich geändert, seit AlbumCraft es angelegt hat: Sehen Sie es sich an, bevor Sie es löschen.
 import-recover-unproven = { $path } trägt einen Namen, den ein Import reserviert hat, wurde aber nicht von AlbumCraft angelegt: Sehen Sie es sich an, bevor Sie es löschen.
+import-recover-evidence = Der Eintrag { $path } eines Imports kann nicht gelesen werden ({ $error }): seine Kopien bleiben erhalten.
+import-request-reused = Die Anfrage-ID { $id } wurde für einen anderen Import verwendet ({ $transaction }): Verwenden Sie für einen neuen Import eine neue ID.
+import-unresolved = Ein früherer Import in diese Bibliothek konnte nicht abgeschlossen werden; es wird nichts importiert, bis diese geprüft sind:
 import-recovered = AlbumCraft wurde während dieses Imports beendet; er wurde abgeschlossen, als die Bibliothek wieder geöffnet wurde.
 library-import-pending = Ein Import läuft oder wurde mittendrin unterbrochen: Lassen Sie ihn enden (oder starten Sie AlbumCraft neu) und verschieben Sie dann die Bibliothek.
 
