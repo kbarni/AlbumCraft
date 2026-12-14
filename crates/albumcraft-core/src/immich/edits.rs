@@ -16,7 +16,7 @@
 //! of the picture as shown (its EXIF orientation applied); then the rotation (0, 90, 180, 270,
 //! clockwise) and the mirror (`horizontal`: left and right swapped) in their order.
 
-use crate::imaging::EditOp;
+use crate::imaging::{Axis, EditOp};
 use albumcraft_immich::sync::{Edit, Mirror};
 
 /// The metadata key of AlbumCraft's recipe.
@@ -101,36 +101,49 @@ pub fn to_immich(ops: &[EditOp], dims: (u32, u32)) -> Vec<Action> {
             out.push(Action::Crop([x, y, cw, ch]));
         }
     }
-    let turns: i32 = ops.iter().map(|o| if let EditOp::Rotate(n) = o { *n } else { 0 }).sum();
-    let turns = turns.rem_euclid(4);
-    if turns != 0 {
-        out.push(Action::Rotate(turns as u32 * 90));
+    // Immich applies them in the order of the list, as AlbumCraft does
+    for o in crate::steps::orientation(ops) {
+        match o {
+            EditOp::Rotate(n) => out.push(Action::Rotate(n.rem_euclid(4) as u32 * 90)),
+            EditOp::Mirror(Axis::Horizontal) => out.push(Action::Mirror("horizontal".into())),
+            EditOp::Mirror(Axis::Vertical) => out.push(Action::Mirror("vertical".into())),
+            _ => {}
+        }
     }
     out
 }
 
-/// Immich's edits as AlbumCraft steps: a turn, then a crop of the turned picture. A mirror
-/// has no AlbumCraft step and is left out (it stays on the server).
+/// An Immich mirror's axis (None: one this version doesn't know).
+fn axis_of(name: &str) -> Option<Axis> {
+    match name {
+        "horizontal" => Some(Axis::Horizontal),
+        "vertical" => Some(Axis::Vertical),
+        _ => None,
+    }
+}
+
+/// Immich's edits as AlbumCraft steps: a turn and a mirror, then a crop of the picture turned
+/// and mirrored that way. Immich crops first, wherever the crop stands in its list.
 pub fn from_immich(list: &[Action], dims: (u32, u32)) -> Vec<EditOp> {
     let (w, h) = (dims.0.max(1) as f32, dims.1.max(1) as f32);
-    let mut crop = None;
-    let mut turns = 0;
+    let mut out = vec![];
     for a in list {
-        match a {
-            Action::Crop([x, y, cw, ch]) => {
-                let r = [*x as f32 / w, *y as f32 / h, (*x + *cw) as f32 / w, (*y + *ch) as f32 / h];
-                crop = Some(r.map(|v| v.clamp(0.0, 1.0)));
-            }
-            Action::Rotate(a) => turns = (*a / 90) as i32 % 4,
-            Action::Mirror(_) => {}
+        if let Action::Crop([x, y, cw, ch]) = a {
+            let r = [*x as f32 / w, *y as f32 / h, (*x + *cw) as f32 / w, (*y + *ch) as f32 / h].map(|v| v.clamp(0.0, 1.0));
+            let whole = r[2] - r[0] >= 0.9999 && r[3] - r[1] >= 0.9999;
+            crate::steps::set_crop(&mut out, (!whole).then_some(r));
         }
     }
-    let mut out = vec![];
-    if turns != 0 {
-        out.push(EditOp::Rotate(if turns == 3 { -1 } else { turns }));
-    }
-    if let Some(r) = crop.filter(|r| r[2] - r[0] < 0.9999 || r[3] - r[1] < 0.9999) {
-        out.push(EditOp::Crop(crate::steps::turn_rect(r, turns)));
+    for a in list {
+        match a {
+            Action::Rotate(a) => crate::steps::turn(&mut out, (*a / 90) as i32 % 4),
+            Action::Mirror(name) => {
+                if let Some(axis) = axis_of(name) {
+                    crate::steps::mirror(&mut out, axis);
+                }
+            }
+            Action::Crop(_) => {}
+        }
     }
     out
 }
@@ -175,7 +188,20 @@ pub fn server_edits(m: &Mirror, asset: &str, dims: Option<(u32, u32)>) -> Server
     let h = hash(&list);
     match recipe_of(m, asset) {
         Recipe::Newer => ServerEdits { newer: true, ..Default::default() },
-        Recipe::Ops { ops, immich } if immich == h => ServerEdits { ops, ..Default::default() },
+        Recipe::Ops { mut ops, immich } if immich == h => {
+            // written before AlbumCraft had a mirror step: an Immich mirror was kept on the
+            // server, after the recipe's own turn and crop
+            if !ops.iter().any(|o| matches!(o, EditOp::Mirror(_))) {
+                for a in &list {
+                    if let Action::Mirror(name) = a
+                        && let Some(axis) = axis_of(name)
+                    {
+                        crate::steps::mirror(&mut ops, axis);
+                    }
+                }
+            }
+            ServerEdits { ops, ..Default::default() }
+        }
         Recipe::None if list.is_empty() => ServerEdits::default(),
         recipe => {
             let Some(dims) = dims else {
@@ -187,7 +213,7 @@ pub fn server_edits(m: &Mirror, asset: &str, dims: Option<(u32, u32)>) -> Server
             if let Recipe::Ops { ops: mine, .. } = recipe {
                 // the rest of the recipe after the new framing (a red-eye fix was placed on
                 // the old one: it goes)
-                ops.extend(mine.into_iter().filter(|o| !matches!(o, EditOp::Rotate(_) | EditOp::Straighten(_) | EditOp::Perspective { .. } | EditOp::Crop(_) | EditOp::Redeye(_))));
+                ops.extend(mine.into_iter().filter(|o| !matches!(o, EditOp::Rotate(_) | EditOp::Mirror(_) | EditOp::Straighten(_) | EditOp::Perspective { .. } | EditOp::Crop(_) | EditOp::Redeye(_))));
             }
             ServerEdits { ops, from_immich: !list.is_empty() || matches!(recipe_of(m, asset), Recipe::Ops { .. }), newer: false }
         }
@@ -216,6 +242,16 @@ mod tests {
         // a turn alone, a quarter left
         assert_eq!(to_immich(&[EditOp::Rotate(-1)], dims), vec![Action::Rotate(270)]);
         assert_eq!(from_immich(&[Action::Rotate(270)], dims), vec![EditOp::Rotate(-1)]);
+        // mirrored: after the turn, and the crop found again
+        let ops = vec![EditOp::Rotate(1), EditOp::Mirror(Axis::Horizontal), EditOp::Crop([0.0, 0.0, 0.25, 0.5])];
+        let list = to_immich(&ops, dims);
+        assert_eq!(list, vec![Action::Crop([0, 0, 2000, 750]), Action::Rotate(90), Action::Mirror("horizontal".into())]);
+        let back = from_immich(&list, dims);
+        assert_eq!(back[..2], ops[..2]);
+        let (EditOp::Crop(a), EditOp::Crop(b)) = (&back[2], &ops[2]) else { panic!("{back:?}") };
+        assert!(close(a, b), "{a:?} {b:?}");
+        // both mirrors, as Immich's editor can write them: half a turn
+        assert_eq!(from_immich(&[Action::Mirror("horizontal".into()), Action::Mirror("vertical".into())], dims), vec![EditOp::Rotate(2)]);
         // colour steps only: nothing for Immich
         assert!(to_immich(&[EditOp::Lucky], dims).is_empty());
         // a crop of the whole picture is none
@@ -257,7 +293,14 @@ mod tests {
         assert!(matches!(s.ops.as_slice(), [EditOp::Crop(_), EditOp::Lucky]), "{:?}", s.ops);
         // Immich's edits alone
         let m = mirror_with(None, &[Action::Rotate(180), Action::Mirror("horizontal".into())]);
-        assert_eq!(server_edits(&m, "a", dims).ops, vec![EditOp::Rotate(2)]);
+        assert_eq!(server_edits(&m, "a", dims).ops, vec![EditOp::Rotate(2), EditOp::Mirror(Axis::Horizontal)]);
+        // a recipe from before the mirror step, beside a mirror kept on the server
+        let mut kept = written.clone();
+        kept.push(Action::Mirror("horizontal".into()));
+        let m = mirror_with(Some(recipe_value(&mine, &hash(&kept))), &kept);
+        let s = server_edits(&m, "a", dims);
+        assert_eq!(s.ops, [mine.clone(), vec![EditOp::Mirror(Axis::Horizontal)]].concat(), "after the old colour step");
+        assert!(!s.from_immich);
         // nothing at all
         assert_eq!(server_edits(&mirror_with(None, &[]), "a", dims), ServerEdits::default());
         // a newer format is left alone

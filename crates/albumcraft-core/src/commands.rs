@@ -306,6 +306,7 @@ fn keys_schema(extra: Value) -> Value {
 }
 
 const EDIT_DOC: &str = "An edit step, as JSON. Forms: {\"Rotate\": n} (quarter turns, + = clockwise); \
+{\"Mirror\": \"Horizontal\" (left and right change places) or \"Vertical\" (top and bottom)}; \
 {\"Crop\": [x0, y0, x1, y1]} (fractions 0-1 of the picture at this point); {\"Straighten\": degrees}; \
 {\"Perspective\": {\"vertical\": -1..1 (> 0 widens the top: straightens buildings shot from below), \"horizontal\": -1..1 (> 0 makes the right side taller)}}; \
 \"AutoContrast\"; \"AutoColor\"; \
@@ -315,9 +316,9 @@ const EDIT_DOC: &str = "An edit step, as JSON. Forms: {\"Rotate\": n} (quarter t
 {\"Decor\": {\"kind\": \"vignette\", \"amount\": -1..1, \"size\": 0..1}} | {\"kind\": \"border\", \"width\": 0..0.5, \"bottom\": 0..0.5, \"color\": [r,g,b]} | \
 {\"kind\": \"shadow\", \"size\", \"opacity\", \"background\": [r,g,b]} | {\"kind\": \"rounded\", \"radius\", \"background\"} | \
 {\"kind\": \"text\", \"text\", \"anchor\": 0-8 (top-left..bottom-right), \"size\": fraction of height, \"color\": [r,g,b], \"halo\": bool}. \
-A picture's steps are kept in a fixed order whatever the order they are added in: turn, straighten, perspective, crop, adjustment, look, \
+A picture's steps are kept in a fixed order whatever the order they are added in: turn, mirror, straighten, perspective, crop, adjustment, look, \
 then vignette, rounded corners, border, text, shadow. A picture has one of each (texts excepted): adding a step of a kind it has replaces that one \
-(an Adjust replaces the whole adjustment, a Rotate is added to the turn).";
+(an Adjust replaces the whole adjustment, a Rotate is added to the turn, the same Mirror twice is none).";
 
 pub fn specs() -> Vec<Spec> {
     vec![
@@ -1963,9 +1964,9 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 let mut edits = edits_of(host, id);
                 let base = imaging::load_source(&key, library::BIG_DIM).ok_or_else(|| format!("{key}: the picture can't be read"))?;
                 if fix == "straighten" {
-                    // looks at the picture with only its quarter turns, and sets the straighten
+                    // looks at the picture with only its turn and mirror, and sets the straighten
                     // angle and the vertical perspective as a whole
-                    let turns: Vec<EditOp> = edits.iter().filter(|e| matches!(e, EditOp::Rotate(_))).cloned().collect();
+                    let turns = crate::steps::orientation(&edits);
                     let found = crate::auto::geometry(&imaging::apply_all(&base, &turns));
                     results.push(json!({ "key": key, "straighten": found.map(|g| g.angle), "vertical_perspective": found.map(|g| g.vertical) }));
                     if let (Some(g), Some(m)) = (found, meta_mut(host, id)) {

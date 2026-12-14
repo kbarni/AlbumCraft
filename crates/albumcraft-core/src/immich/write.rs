@@ -733,14 +733,14 @@ impl Engine {
         Ok(sent)
     }
 
-    /// Write a picture's recipe to its metadata, and its turns and crop as Immich's own edits
-    /// (an Immich mirror there is kept: AlbumCraft has no such step).
+    /// Write a picture's recipe to its metadata, and its turns, mirror and crop as Immich's
+    /// own edits.
     fn send_edits(&self, asset: &str, recipe: &[crate::imaging::EditOp]) -> Result<(), api::Error> {
         use super::edits::{self, Action};
         let current = edits::immich_of(&self.mirror.read().unwrap_or_else(PoisonError::into_inner), asset);
         let dims = self.plain_dims(asset);
         let list: Vec<Action> = match dims {
-            Some(d) => edits::to_immich(recipe, d).into_iter().chain(current.iter().filter(|a| matches!(a, Action::Mirror(_))).cloned()).collect(),
+            Some(d) => edits::to_immich(recipe, d),
             // the size unknown: Immich's edits stay as they are
             None => current.clone(),
         };
