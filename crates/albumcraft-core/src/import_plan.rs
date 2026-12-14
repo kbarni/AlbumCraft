@@ -551,15 +551,18 @@ pub(crate) enum Samples {
     Fresh,
 }
 
-/// Samples read for previews, by (path, size, date, number).
-fn sample_cache() -> &'static std::sync::Mutex<HashMap<(String, u64, i128, u128), u128>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, u64, i128, u128), u128>>> = std::sync::OnceLock::new();
+/// A file as a sample is read for it: (path, size, date, number).
+type SampleKey = (String, u64, i128, u128);
+
+/// Samples read for previews, by file.
+fn sample_cache() -> &'static std::sync::Mutex<HashMap<SampleKey, u128>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<SampleKey, u128>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
 /// The content samples of these files (path, size, date, number); 0 for a file that can't be
 /// read (its capture is then held back).
-fn read_samples(files: &[(String, u64, i128, u128)], how: Samples) -> HashMap<String, u128> {
+fn read_samples(files: &[SampleKey], how: Samples) -> HashMap<String, u128> {
     use rayon::prelude::*;
     let cache = sample_cache();
     let known: HashMap<String, u128> = if how == Samples::Cached {
@@ -568,7 +571,7 @@ fn read_samples(files: &[(String, u64, i128, u128)], how: Samples) -> HashMap<St
     } else {
         HashMap::new()
     };
-    let read: Vec<((String, u64, i128, u128), u128)> = files
+    let read: Vec<(SampleKey, u128)> = files
         .par_iter()
         .filter(|f| !known.contains_key(&f.0))
         .map(|f| (f.clone(), crate::rename_tx::fingerprint(Path::new(&f.0), f.1).unwrap_or(0)))
@@ -742,7 +745,7 @@ pub(crate) fn plan_reading(req: &Request, lib: &Library, read: &Reader, how: Sam
         }
     });
     // what each file to copy holds now (see `File::sample`)
-    let to_sample: Vec<(String, u64, i128, u128)> = rows.iter().filter(|r| left_out(r.group).is_none() && !r.from.is_empty()).map(|r| (r.from.clone(), r.len, r.modified, r.id)).collect();
+    let to_sample: Vec<SampleKey> = rows.iter().filter(|r| left_out(r.group).is_none() && !r.from.is_empty()).map(|r| (r.from.clone(), r.len, r.modified, r.id)).collect();
     (read.progress)(Phase::Checking, 0, to_sample.len());
     let samples = read_samples(&to_sample, how);
     stopped(read)?;
