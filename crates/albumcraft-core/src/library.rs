@@ -457,6 +457,10 @@ pub struct Store {
     /// not decided (`rename_tx::recover`), never taken for one that was not saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rename_log_unreadable: Vec<serde_json::Value>,
+    /// How far the commits of named imports (`import_tx`, kept in the library's ledger) are
+    /// applied to this library: a save behind the ledger applies the rest first.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "crate::import_tx::Applied::is_empty")]
+    pub imports: crate::import_tx::Applied,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -699,6 +703,7 @@ impl Default for Store {
             camera_profiles: vec![],
             rename_log: vec![],
             rename_log_unreadable: vec![],
+            imports: Default::default(),
             gallery: Default::default(),
             check_updates: true,
             immich: None,
@@ -1035,6 +1040,9 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     if crate::rename_tx::pending(&old) {
         return Err(crate::msg!("library-rename-pending", "A batch rename stopped half way must be finished first: start AlbumCraft again, then move the library.").into());
     }
+    if crate::import_tx::pending(&old) {
+        return Err(crate::msg!("library-import-pending", "An import is under way or stopped half way: let it end (or start AlbumCraft again), then move the library.").into());
+    }
     if same_file(&old, &new) {
         return Ok(Relocated::Moved(new));
     }
@@ -1046,6 +1054,9 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     {
         return Err(crate::msg!("library-not-a-folder", "{folder} is not a folder.", folder = f.display().to_string()).into());
     }
+    // under the old library's writer lock: no import commits while it moves
+    let _held = crate::import_tx::writer_lock(&old)?;
+    let bytes = &crate::import_tx::reconciled(&old, bytes)?[..];
     write_library(&new, bytes)?;
     if let Err(e) = remember(folder) {
         let _ = std::fs::remove_file(&new);
@@ -1053,6 +1064,7 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     }
     // the new file is in place and found from now on: the old one would only mislead
     let _ = std::fs::remove_file(&old);
+    crate::import_tx::move_receipts(&old, &new);
     Ok(Relocated::Moved(new))
 }
 
@@ -1076,11 +1088,17 @@ pub fn open_library_in(folder: Option<&Path>) -> Result<Store, String> {
         }
     };
     set_library_folder(folder)?;
-    // batch renames stopped half way are finished or undone before the library is used
+    // batch renames and imports stopped half way are finished or undone before the library is used
     let r = crate::rename_tx::recover_store(&path, &store);
     if !r.kept.is_empty() {
         eprintln!("{}", r.kept.join("\n"));
     }
+    let mut store = store;
+    let r = crate::import_tx::recover(&path);
+    if !r.kept.is_empty() {
+        eprintln!("{}", r.kept.join("\n"));
+    }
+    crate::import_tx::reconcile(&mut store, &path);
     Ok(store)
 }
 
@@ -1197,8 +1215,9 @@ impl Store {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
+        crate::import_tx::reconcile(self, path);
         let bytes = self.snapshot()?;
-        write_library(path, &bytes)
+        crate::import_tx::save_library_file(path, &bytes, &self.imports)
     }
 
     /// The library as compact JSON, dropping notes that became empty. Quick next to writing it:
@@ -2817,6 +2836,12 @@ pub enum Done {
     ImportProgress { done: usize, total: usize },
     /// The import into `dest` finished: what to tell the user, and whether anything was copied.
     ImportDone { dest: std::path::PathBuf, summary: String, copied: usize, problems: bool },
+    /// A named import's plan (`import_plan::plan`), for the window's request number `round`
+    /// (an older one is dropped).
+    ImportPlan { round: u64, plan: Result<Box<crate::import_plan::Plan>, String> },
+    /// A named import into `dest` ended (`import_tx::run`): its receipt, or why it did not
+    /// start, with the new plan when the old one no longer held.
+    ImportNamed { dest: std::path::PathBuf, result: Result<Box<crate::import_tx::Receipt>, String>, plan: Option<Box<crate::import_plan::Plan>> },
     /// Bytes used on disk by the thumbnail cache and the map tile cache.
     CacheSizes { thumbs: u64, tiles: u64 },
     /// Every folder under the library folders, left-out ones included (`list_folders`), and

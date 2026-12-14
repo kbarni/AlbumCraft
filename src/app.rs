@@ -558,6 +558,8 @@ pub struct App {
     pub unsaved: bool,
     pub last_save: f64,
     pub persist: bool,
+    /// `import_tx::generation` when the import ledger was last applied to `store`.
+    pub import_gen: u64,
     /// The question about faces was shown in this session (closed without an answer, it comes
     /// back at the next start).
     pub faces_asked: bool,
@@ -833,6 +835,16 @@ impl App {
             Some(path) if persist => crate::rename_tx::recover_store(&path, &store),
             _ => Default::default(),
         };
+        // and named imports: what they committed counts (camera counters, the new folder),
+        // what they left half way is taken back
+        let import_kept = match library::store_path() {
+            Some(path) if persist => {
+                let r = crate::import_tx::recover(&path);
+                crate::import_tx::reconcile(&mut store, &path);
+                r.kept
+            }
+            _ => vec![],
+        };
         if let Ok(v) = std::env::var("ALBUMCRAFT_THEME") {
             store.theme = v;
         }
@@ -853,6 +865,7 @@ impl App {
             unsaved: false,
             last_save: 0.0,
             persist,
+            import_gen: crate::import_tx::generation(),
             faces_asked: false,
             face_groups: Default::default(),
             server_people: Default::default(),
@@ -1025,7 +1038,7 @@ impl App {
                 app.start_control();
             }
         }
-        for text in recovered.kept {
+        for text in recovered.kept.into_iter().chain(import_kept) {
             app.error(text);
         }
         if let Some(text) = load_problem {
@@ -2885,6 +2898,8 @@ impl App {
                     }
                 }
                 Done::ImportDone { dest, summary, copied, problems } => self.on_import_done(dest, summary, copied, problems),
+                Done::ImportPlan { round, plan } => self.on_import_plan(round, plan),
+                Done::ImportNamed { dest, result, plan } => self.on_import_named(dest, result, plan),
                 Done::CacheSizes { thumbs, tiles } => self.cache_sizes = Some((thumbs, tiles)),
                 Done::FolderList(list, truncated) => self.folder_list(list, truncated),
                 Done::HotFolder { folder, found, new } => self.hot_pictures(&folder, found, new),
@@ -3084,6 +3099,7 @@ impl eframe::App for App {
         self.geo_tick();
         library::trace_since("frame: geo", t0, 30);
         self.run_control_requests();
+        let _ = self.import_ledger_tick();
         if self.analysis_paused != self.store.analysis_paused {
             self.analysis_paused = self.store.analysis_paused;
             self.lib.pause_analysis(self.analysis_paused);

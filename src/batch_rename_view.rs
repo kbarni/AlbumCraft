@@ -170,7 +170,7 @@ fn row_look(role: Role, status: &Status) -> (egui::Color32, String) {
 }
 
 /// "Counter: cycle 1, frame 8333 (May 1, 2024)", or that it is not set.
-fn counter_text(c: Option<Counter>) -> String {
+pub(crate) fn counter_text(c: Option<Counter>) -> String {
     match c {
         None => tr!("batch-camera-counter-none"),
         Some(c) => {

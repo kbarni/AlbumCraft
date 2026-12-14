@@ -24,6 +24,7 @@ mod hot_folder;
 mod geotag_view;
 mod icons;
 mod import_view;
+mod import_naming_view;
 mod collage_view;
 #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
 mod colord;
@@ -58,7 +59,7 @@ mod xmp_view;
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, camera_numbers, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
+pub use albumcraft_core::{ai, analysis, auto, camera_numbers, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, import_plan, import_tx, library, locale, looks, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 

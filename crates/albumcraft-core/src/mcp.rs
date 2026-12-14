@@ -91,8 +91,12 @@ fn call(name: &str, args: &Value, cfg: &Config, headless: &mut Option<Headless>)
     let h = match headless.take() {
         Some(mut h) => match crate::library::Store::load_from(&cfg.library) {
             crate::library::Loaded::Store(s) => {
+                let mut s = *s;
+                // imports another process committed (or left half way) count from now on
+                let _ = crate::import_tx::recover(&cfg.library);
+                crate::import_tx::reconcile(&mut s, &cfg.library);
                 let rescan = s.roots != h.store.roots || s.excluded != h.store.excluded;
-                h.store = *s;
+                h.store = s;
                 if rescan {
                     commands::Host::rescan(&mut h);
                 }
@@ -105,10 +109,18 @@ fn call(name: &str, args: &Value, cfg: &Config, headless: &mut Option<Headless>)
     };
     let h = headless.insert(h);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commands::run(h, name, args))).unwrap_or_else(|_| Err("unexpected error".into()))?;
+    // the work is finished first (an import commits into the library's ledger), then what it
+    // committed is applied and the library saved once
+    let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome.finish())).unwrap_or_else(|_| Err("unexpected error".into()));
     if !commands::read_only(name) {
+        let before = h.store.roots.clone();
+        crate::import_tx::reconcile(&mut h.store, &cfg.library);
+        if h.store.roots != before {
+            commands::Host::rescan(h);
+        }
         h.save()?;
     }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome.finish())).unwrap_or_else(|_| Err("unexpected error".into()))
+    reply
 }
 
 fn tool_result(r: Result<Reply, String>) -> Value {

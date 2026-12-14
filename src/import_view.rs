@@ -28,25 +28,27 @@ const MAX_THUMBS: usize = 600;
 pub struct ImportState {
     back: View,
     sources: Vec<(String, PathBuf)>,
-    source: Option<PathBuf>,
-    listing: bool,
-    items: Vec<Candidate>,
+    pub(crate) source: Option<PathBuf>,
+    pub(crate) listing: bool,
+    pub(crate) items: Vec<Candidate>,
     groups: Vec<Range<usize>>,
-    checked: Vec<bool>,
-    truncated: bool,
+    pub(crate) checked: Vec<bool>,
+    pub(crate) truncated: bool,
     hide_dups: bool,
-    current: Option<usize>,
+    pub(crate) current: Option<usize>,
     scroll_to_current: bool,
     thumbs: HashMap<String, (TextureHandle, f64)>,
     thumb_req: HashSet<String>,
     thumb_failed: HashSet<String>,
     preview: Option<(String, TextureHandle)>,
-    dest_root: String,
+    pub(crate) dest_root: String,
     /// Folders offered as the place of the new folder.
     dest_roots: Vec<String>,
-    name: String,
+    pub(crate) name: String,
     /// The user typed the name: a new source doesn't replace it.
     name_edited: bool,
+    /// How the copies are named, and the plan of a named import (`import_naming_view`).
+    pub(crate) named: crate::import_naming_view::Named,
 }
 
 /// A copy running in the background.
@@ -66,8 +68,13 @@ impl ImportState {
     }
 
     /// The pictures to copy: checked and shown, oldest first.
-    fn chosen(&self) -> Vec<usize> {
+    pub(crate) fn chosen(&self) -> Vec<usize> {
         (0..self.items.len()).filter(|&i| self.visible(i) && self.checked.get(i).copied().unwrap_or(false)).collect()
+    }
+
+    /// Pictures the library has stay hidden (and are not imported).
+    pub(crate) fn hide_dups_on(&self) -> bool {
+        self.hide_dups
     }
 
     fn duplicates(&self) -> usize {
@@ -94,7 +101,7 @@ impl ImportState {
         }
     }
 
-    fn dest(&self) -> Result<PathBuf, String> {
+    pub(crate) fn dest(&self) -> Result<PathBuf, String> {
         let name = import::check_folder_name(&self.name)?;
         if self.dest_root.is_empty() {
             return Err(tr!("import-pick-dest"));
@@ -143,6 +150,7 @@ impl App {
             dest_roots,
             name: String::new(),
             name_edited: false,
+            named: crate::import_naming_view::Named::from_store(&self.store),
         }));
         self.view = View::Import;
         if let Some(s) = only {
@@ -150,7 +158,7 @@ impl App {
         }
     }
 
-    fn leave_import(&mut self) {
+    pub(crate) fn leave_import(&mut self) {
         let back = self.import.as_ref().map(|s| s.back).unwrap_or(View::Library);
         self.import = None;
         self.view = back;
@@ -257,6 +265,10 @@ impl App {
 
     fn start_import(&mut self) {
         let Some(st) = self.import.as_ref() else { return };
+        if st.named.is_named() {
+            self.start_named_import();
+            return;
+        }
         let dest = match st.dest() {
             Ok(d) => d,
             Err(e) => {
@@ -316,6 +328,7 @@ impl App {
                 }
             }
         }
+        self.import_naming_tick(ctx.input(|i| i.time));
         self.import_top_bar(ui);
         self.import_bottom_bar(ui);
         let has_items = self.import.as_ref().is_some_and(|s| !s.items.is_empty());
@@ -432,11 +445,15 @@ impl App {
         let mut cancel = false;
         let mut choose_dest = false;
         let Some(st) = self.import.as_mut() else { return };
-        let chosen = st.chosen().len();
         let dest = st.dest();
+        // a named import copies the plan shown: its captures, once approved
+        let named = st.named.is_named();
+        let chosen = if named { crate::import_naming_view::ready(st).unwrap_or(0) } else { st.chosen().len() };
         egui::Panel::bottom("import_bottom")
             .frame(egui::Frame::new().fill(t().toolbar_bg).inner_margin(egui::Margin::symmetric(16, 10)).stroke(Stroke::new(1.0, t().border)))
             .show(ui, |ui| {
+                crate::import_naming_view::naming_ui(ui, st);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("import-copy-into")).color(t().text_weak));
                     let shown = if st.dest_root.is_empty() { tr!("import-choose") } else { st.dest_root.clone() };
@@ -466,10 +483,11 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let shown = (0..st.items.len()).filter(|&i| st.visible(i)).count();
+                    let checked = st.chosen().len();
                     match &dest {
                         _ if st.items.is_empty() => {}
                         Ok(_) => {
-                            ui.label(RichText::new(tr!("import-checked", chosen = chosen, shown = shown)).size(12.5).color(t().text_weak));
+                            ui.label(RichText::new(tr!("import-checked", chosen = checked, shown = shown)).size(12.5).color(t().text_weak));
                         }
                         Err(e) => {
                             ui.label(RichText::new(e).size(12.5).color(t().bad));
@@ -675,6 +693,11 @@ impl App {
                             } else {
                                 p.circle(dot, 10.0, Color32::from_black_alpha(90), Stroke::new(1.5, Color32::WHITE));
                             }
+                            if checked && matches!(crate::import_naming_view::row_of(st, &c.path), Some(crate::import_naming_view::Row::Held(_))) {
+                                let mark = rect.right_top() + Vec2::new(-17.0, 17.0);
+                                p.circle_filled(mark, 10.0, t().bad);
+                                p.text(mark, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(13.0), Color32::WHITE);
+                            }
                             if st.current == Some(i) {
                                 p.rect_stroke(rect, 6, Stroke::new(2.5, t().accent), StrokeKind::Inside);
                             }
@@ -781,6 +804,15 @@ impl App {
                     line += &format!("  ·  {}", tr!("import-already"));
                 }
                 ui.label(RichText::new(line).size(12.5).color(t().text_weak));
+                match crate::import_naming_view::row_of(st, &c.path) {
+                    Some(crate::import_naming_view::Row::To(name)) => {
+                        ui.label(RichText::new(tr!("import-names-new", name = name.clone())).size(12.5).color(t().text_strong));
+                    }
+                    Some(crate::import_naming_view::Row::Held(why)) => {
+                        ui.label(RichText::new(tr!("import-names-held-one", why = why.clone())).size(12.5).color(t().bad));
+                    }
+                    None => {}
+                }
             });
         if toggle && let Some(i) = st.current {
             st.toggle(i);
@@ -820,6 +852,10 @@ impl App {
             st.checked[4] = false;
             st.current = Some(2);
             st.hide_dups = false;
+        }
+        // the names: ALBUMCRAFT_SHOT_NAMES=keep shows the import as before
+        if std::env::var("ALBUMCRAFT_SHOT_NAMES").as_deref() != Ok("keep") {
+            self.demo_naming();
         }
     }
 }

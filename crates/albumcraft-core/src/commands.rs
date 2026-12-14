@@ -451,8 +451,50 @@ Call `rescan` afterwards to see the new pictures in the library.",
                     "source": { "type": "string", "description": "The folder to import from, e.g. a card's DCIM folder" },
                     "destination": { "type": "string", "description": "The folder to copy into (made if missing; its parent must exist)" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Only these files of the source (paths); default: all" },
-                    "skip_duplicates": { "type": "boolean", "description": "Leave out pictures the library already has (same content); default true" }
+                    "skip_duplicates": { "type": "boolean", "description": "Leave out pictures the library already has (same content); default true" },
+                    "naming": NAMING_SCHEMA(),
+                    "import_partial": { "type": "boolean", "description": "With `naming`: copy whole a capture only some of whose files the library has" },
+                    "profile_of": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "With `naming`: a capture's camera profile (capture key → profile id)" },
+                    "start_cycles": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "With `naming`: the cycle a profile's captures start in (profile id → cycle)" },
+                    "fingerprint": { "type": "string", "description": "With `naming`, required: the `fingerprint` of `preview_import`; the import plans again and refuses when the plan came out different" },
+                    "confirm_profiles": { "type": "array", "items": { "type": "integer" }, "description": "With `naming`: profiles whose doubts (`to_confirm`) were checked and are accepted" },
+                    "accept_skips": { "type": "boolean", "description": "With `naming`: import even though some captures are held back for a conflict (they stay on the card)" },
+                    "request_id": { "type": "string", "description": "With `naming`: your own id for this request; asked again (a lost reply), the first import's receipt is answered instead of importing twice" }
                 }, "required": ["source", "destination"] })
+            },
+        },
+        Spec {
+            name: "preview_import",
+            description: "Plan an import that names the copies (`naming`), read-only: every capture (a picture with its raw file or JPEG, Live \
+Photo clip and XMP sidecars, copied whole) with its new names, why one is held back, each camera's counter before and after, and a \
+`fingerprint` that `import_pictures` needs. Captures are paged (`offset`, `limit`, `show`).",
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "source": { "type": "string" },
+                    "destination": { "type": "string", "description": "An existing folder, or a new one in an existing folder" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Only these pictures of the source; default: all" },
+                    "naming": NAMING_SCHEMA(),
+                    "skip_duplicates": { "type": "boolean", "description": "Leave out captures the library or an earlier import already has; default true" },
+                    "import_partial": { "type": "boolean" },
+                    "profile_of": { "type": "object", "additionalProperties": { "type": "integer" } },
+                    "start_cycles": { "type": "object", "additionalProperties": { "type": "integer" } },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Captures answered; default 200" },
+                    "show": { "type": "string", "enum": ["all", "copied", "held_back"], "description": "Which captures are listed; default all" }
+                }, "required": ["source", "destination", "naming"] })
+            },
+        },
+        Spec {
+            name: "import_receipts",
+            description: "What named imports did (read-only): the latest ones, or one by `transaction` or `request_id` with its copies \
+paged (each with its source, SHA-1 and new name), the outcome of each capture and the camera counters before and after.",
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "transaction": { "type": "string" },
+                    "request_id": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Receipts, or a receipt's copies; default 20" }
+                } })
             },
         },
         Spec {
@@ -947,6 +989,99 @@ Call `rescan` afterwards to see the new pictures in the library.",
 }
 
 // ------------------------------------------------------------------ parameter helpers
+
+/// The `naming` parameter of a named import.
+#[allow(non_snake_case)]
+fn NAMING_SCHEMA() -> Value {
+    json!({ "type": "object", "description": "How the copies are named", "properties": {
+        "mode": { "type": "string", "enum": ["keep", "preset", "camera", "replace"], "description": "keep: the card's names; preset: a saved rename preset; camera: a camera profile's numbering; replace: find and replace in the name" },
+        "preset": { "type": "string", "description": "mode preset: its name (`rename_presets`)" },
+        "profile": { "type": "integer", "description": "mode camera: this profile for every capture; left out: each capture's own (`profile_of`, else the one its EXIF points to)" },
+        "find": { "type": "string" },
+        "replace": { "type": "string" },
+        "ignore_case": { "type": "boolean", "description": "Find ignoring case; default false" },
+        "lowercase_extension": { "type": "boolean" },
+        "jpeg_to_jpg": { "type": "boolean" }
+    }, "required": ["mode"] })
+}
+
+/// A named import's request from a command's parameters.
+fn import_request(args: &Value) -> Result<crate::import_plan::Request, String> {
+    let source = existing_dir(str_arg(args, "source")?)?;
+    let destination = str_arg(args, "destination")?;
+    if !Path::new(destination).is_absolute() {
+        return Err("`destination` must be a full folder path".into());
+    }
+    let files = match args.get("files") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| "`files` must be a list of paths")?),
+    };
+    let flag = |name: &str, default: bool| match args.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| format!("`{name}` must be true or false")),
+    };
+    let naming = serde_json::from_value(args.get("naming").cloned().unwrap_or(Value::Null)).map_err(|e| format!("`naming`: {e}"))?;
+    let map = |name: &str| -> Result<Value, String> {
+        match args.get(name) {
+            None | Some(Value::Null) => Ok(json!({})),
+            Some(v) if v.is_object() => Ok(v.clone()),
+            Some(_) => Err(format!("`{name}` must be an object")),
+        }
+    };
+    Ok(crate::import_plan::Request {
+        source: source.to_string_lossy().into_owned(),
+        destination: destination.to_string(),
+        files,
+        naming,
+        skip_duplicates: flag("skip_duplicates", true)?,
+        import_partial: flag("import_partial", false)?,
+        profile_of: serde_json::from_value(map("profile_of")?).map_err(|e| format!("`profile_of`: {e}"))?,
+        start_cycles: serde_json::from_value(map("start_cycles")?).map_err(|e| format!("`start_cycles`: {e}"))?,
+    })
+}
+
+/// `offset` and `limit` of a paged answer.
+fn page_args(args: &Value, default: usize) -> Result<(usize, usize), String> {
+    let get = |name: &str| match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(|n| Some(n as usize)).ok_or_else(|| format!("`{name}` must be a whole number")),
+    };
+    Ok((get("offset")?.unwrap_or(0), get("limit")?.unwrap_or(default).clamp(1, 1000)))
+}
+
+/// One capture of a plan, compact (an answer stays under the control connection's 1 MB).
+fn group_json(g: &crate::import_plan::Group) -> Value {
+    json!({
+        "id": g.id,
+        "capture": g.key,
+        "files": g.files.iter().map(|f| json!({ "from": f.from, "to": f.to, "role": f.role, "bytes": f.len })).collect::<Vec<_>>(),
+        "left_on_card": g.left,
+        "profile": g.profile,
+        "suggested_profile": g.suggested,
+        "number": g.place.map(|c| json!({ "cycle": c.cycle, "frame": c.frame })),
+        "known": g.known,
+        "held_back": g.skip.as_ref().map(|r| json!({ "why": r, "text": r.text() })),
+    })
+}
+
+/// A receipt's summary.
+fn receipt_json(r: &crate::import_tx::Receipt) -> Value {
+    json!({
+        "transaction": r.id,
+        "request_id": r.request_id,
+        "status": r.status,
+        "message": r.message,
+        "source": r.source,
+        "destination": r.destination,
+        "started": r.started,
+        "finished": r.finished,
+        "captures_copied": r.committed.len(),
+        "files_copied": r.files(),
+        "held_back": r.outcomes.iter().filter(|o| o.outcome != "committed").count(),
+        "counters": r.counters,
+        "attention": r.attention,
+    })
+}
 
 fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
     args.get(name).and_then(|v| v.as_str()).ok_or_else(|| format!("`{name}` (text) is required"))
@@ -2004,6 +2139,94 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             host.rescan();
             now(json!({ "pictures": host.photos().len() }))
         }
+        "import_pictures" if args.get("naming").is_some_and(|n| !n.is_null()) => {
+            let req = import_request(args)?;
+            let fingerprint = str_arg(args, "fingerprint").map_err(|_| "`fingerprint` (from `preview_import`) is required with `naming`".to_string())?.to_string();
+            let confirmed: Vec<u32> = match args.get("confirm_profiles") {
+                None | Some(Value::Null) => vec![],
+                Some(v) => serde_json::from_value(v.clone()).map_err(|_| "`confirm_profiles` must be a list of profile ids")?,
+            };
+            let accept_skips = args.get("accept_skips").map(|v| v.as_bool().ok_or("`accept_skips` must be true or false")).transpose()?.unwrap_or(false);
+            let request_id = match args.get("request_id") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().filter(|s| !s.is_empty() && s.len() <= 200).ok_or("`request_id` must be text (at most 200 characters)")?.to_string()),
+            };
+            let file = host.library_file().ok_or("naming while importing needs a saved library")?;
+            let pictures: std::sync::Arc<Vec<(String, u64)>> = std::sync::Arc::new(host.photos().iter().map(|p| (p.key.clone(), p.bytes)).collect());
+            let lib = crate::import_plan::Library::of(host.store(), Some(file), pictures, &req.destination);
+            let applied = host.store().imports.clone();
+            let approval = crate::import_tx::Approval { fingerprint, confirmed, accept_skips, request_id };
+            Ok(Outcome::Later(Box::new(move || {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let reader = crate::import_plan::Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+                let run = crate::import_tx::Run { progress: &|_, _, _| {}, stop: &stop, publish: &|a, b| crate::rename::rename_no_replace(a, b) };
+                match crate::import_tx::run(&req, &approval, &lib, &applied, &reader, &run) {
+                    Ok(r) => Ok(Reply::json(receipt_json(&r))),
+                    Err(crate::import_tx::Refused::Stale(p)) => Err(format!("{} New fingerprint: {} ({} captures to copy).", crate::import_tx::Refused::Stale(p.clone()).text(), p.fingerprint(), p.totals.captures)),
+                    Err(crate::import_tx::Refused::Confirm(ids)) => Err(format!("{} Profiles: {ids:?} (`confirm_profiles`).", crate::import_tx::Refused::Confirm(ids.clone()).text())),
+                    Err(e) => Err(e.text()),
+                }
+            })))
+        }
+        "preview_import" => {
+            let req = import_request(args)?;
+            let (offset, limit) = page_args(args, 200)?;
+            // None: all; Some(true): copied only; Some(false): held back only
+            let show: Option<bool> = match args.get("show").and_then(Value::as_str) {
+                None | Some("all") => None,
+                Some("copied") => Some(true),
+                Some("held_back") => Some(false),
+                Some(_) => return Err("`show` must be all, copied or held_back".into()),
+            };
+            let pictures: std::sync::Arc<Vec<(String, u64)>> = std::sync::Arc::new(host.photos().iter().map(|p| (p.key.clone(), p.bytes)).collect());
+            let lib = crate::import_plan::Library::of(host.store(), host.library_file(), pictures, &req.destination);
+            Ok(Outcome::Later(Box::new(move || {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let reader = crate::import_plan::Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+                let plan = crate::import_plan::plan(&req, &lib, &reader)?;
+                let shown: Vec<&crate::import_plan::Group> = plan.groups.iter().filter(|g| show.is_none_or(|c| c == g.copied())).collect();
+                let page: Vec<Value> = shown.iter().skip(offset).take(limit).map(|g| group_json(g)).collect();
+                let next = (offset + page.len() < shown.len()).then_some(offset + page.len());
+                Ok(Reply::json(json!({
+                    "fingerprint": plan.fingerprint(),
+                    "source": plan.source,
+                    "destination": plan.destination,
+                    "destination_exists": plan.destination_exists,
+                    "truncated": plan.truncated,
+                    "can_import": lib.file.is_some() && !plan.truncated && plan.totals.captures > 0,
+                    "totals": plan.totals,
+                    "profiles": plan.profiles,
+                    "to_confirm": plan.to_confirm(),
+                    "held_back_for_conflicts": plan.conflicts(),
+                    "undo": "Not offered: the receipt (`import_receipts`) lists every copy.",
+                    "captures_total": shown.len(),
+                    "offset": offset,
+                    "next_offset": next,
+                    "captures": page,
+                })))
+            })))
+        }
+        "import_receipts" => {
+            let file = host.library_file().ok_or("no saved library")?;
+            let (offset, limit) = page_args(args, 20)?;
+            let id = args.get("transaction").and_then(Value::as_str);
+            let rid = args.get("request_id").and_then(Value::as_str);
+            if id.is_some() || rid.is_some() {
+                let r = crate::import_tx::receipt(&file, id, rid).ok_or("no such import")?;
+                let mut v = receipt_json(&r);
+                let copies: Vec<Value> = r.committed.iter().flat_map(|c| c.files.iter().map(move |f| json!({ "capture": c.key, "from": f.from, "to": f.to, "bytes": f.len, "sha1": f.sha1 }))).collect();
+                let page: Vec<&Value> = copies.iter().skip(offset).take(limit).collect();
+                v["copies_total"] = json!(copies.len());
+                v["offset"] = json!(offset);
+                v["next_offset"] = json!((offset + page.len() < copies.len()).then_some(offset + page.len()));
+                v["copies"] = json!(page);
+                v["held_back_captures"] = json!(r.outcomes.iter().filter(|o| o.outcome != "committed").take(limit).collect::<Vec<_>>());
+                return now(v);
+            }
+            let all = crate::import_tx::receipts(&file, usize::MAX);
+            let page: Vec<Value> = all.iter().skip(offset).take(limit).map(receipt_json).collect();
+            now(json!({ "total": all.len(), "pending": crate::import_tx::pending(&file), "offset": offset, "receipts": page }))
+        }
         "import_pictures" => {
             let source = existing_dir(str_arg(args, "source")?)?;
             let dest = PathBuf::from(str_arg(args, "destination")?);
@@ -2917,6 +3140,13 @@ impl Headless {
         if !r.kept.is_empty() {
             eprintln!("{}", r.kept.join("\n"));
         }
+        // and imports: their commits apply to the library (counters, the new folder)
+        let r = crate::import_tx::recover(&path);
+        if !r.kept.is_empty() {
+            eprintln!("{}", r.kept.join("\n"));
+        }
+        let mut store = store;
+        crate::import_tx::reconcile(&mut store, &path);
         let mut h = Headless { path, store, photos: vec![], folders: vec![], index: Default::default(), gps: None, gps_cache: geo::gps_cache_path(), faces: Default::default() };
         h.rescan();
         Ok(h)
@@ -3004,7 +3234,7 @@ impl Host for Headless {
 pub fn read_only(name: &str) -> bool {
     matches!(
         name,
-        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals" | "preview_rename"
+        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals" | "preview_rename" | "preview_import" | "import_receipts"
     )
 }
 
@@ -3306,6 +3536,65 @@ mod tests {
         assert_eq!(h.photos().len(), 4);
         // the card is untouched
         assert!(card.join("IMG_0001.JPG").is_file() && card.join("IMG_0002.JPG").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A named import through the commands: preview (read-only, paged), the fingerprint
+    /// required and checked, the doubts and conflicts refused until accepted, the receipt
+    /// answered again for the same `request_id` (a lost reply) without importing twice.
+    #[test]
+    fn named_import_through_commands() {
+        let dir = crate::import_tx::tests::temp("cmd-named");
+        let (card, library) = crate::import_tx::tests::card(&dir);
+        let dest = dir.join("Photos/Trip");
+        std::fs::create_dir_all(dir.join("Photos")).unwrap();
+        let mut h = Headless::open(library.clone()).unwrap();
+        let base = json!({ "source": card.to_string_lossy(), "destination": dest.to_string_lossy(), "naming": { "mode": "camera", "profile": 7, "lowercase_extension": true } });
+        assert!(read_only("preview_import") && read_only("import_receipts") && !read_only("import_pictures"));
+        let mut paged = base.clone();
+        paged["limit"] = json!(2);
+        let p = run(&mut h, "preview_import", &paged).and_then(|o| o.finish()).unwrap().value;
+        assert_eq!(p["captures_total"], 3);
+        assert_eq!(p["captures"].as_array().unwrap().len(), 2);
+        assert_eq!(p["next_offset"], 2);
+        let mut all = base.clone();
+        all["show"] = json!("copied");
+        let every = run(&mut h, "preview_import", &all).and_then(|o| o.finish()).unwrap().value;
+        let mut tos: Vec<String> = every["captures"].as_array().unwrap().iter().flat_map(|c| c["files"].as_array().unwrap().iter().map(|f| crate::files::name_of(f["to"].as_str().unwrap()))).collect();
+        tos.sort();
+        assert_eq!(tos, ["DZZ3019998.jpg", "DZZ3019999.jpg", "DZZ3020001.jpg", "DZZ3020001.jpg.xmp"]);
+        assert!(!dest.exists(), "a preview makes nothing");
+        let fingerprint = p["fingerprint"].as_str().unwrap().to_string();
+        // the fingerprint is required, and must be the plan's
+        assert!(run(&mut h, "import_pictures", &base).is_err());
+        let mut wrong = base.clone();
+        wrong["fingerprint"] = json!("import-v1-0");
+        assert!(run(&mut h, "import_pictures", &wrong).and_then(|o| o.finish()).unwrap_err().contains("changed"));
+        assert!(!dest.exists());
+        let mut go = base.clone();
+        go["fingerprint"] = json!(fingerprint);
+        go["request_id"] = json!("agent-1");
+        let r = run(&mut h, "import_pictures", &go).and_then(|o| o.finish()).unwrap().value;
+        assert_eq!(r["status"], "complete");
+        assert_eq!(r["captures_copied"], 3);
+        assert_eq!(r["files_copied"], 4);
+        let tx = r["transaction"].as_str().unwrap().to_string();
+        // asked again: the same import, nothing copied twice
+        let again = run(&mut h, "import_pictures", &go).and_then(|o| o.finish()).unwrap().value;
+        assert_eq!(again["transaction"], tx.as_str());
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 4);
+        let receipts = run(&mut h, "import_receipts", &json!({})).and_then(|o| o.finish()).unwrap().value;
+        assert_eq!(receipts["total"], 1);
+        let one = run(&mut h, "import_receipts", &json!({ "transaction": tx, "limit": 3 })).and_then(|o| o.finish()).unwrap().value;
+        assert_eq!(one["copies_total"], 4);
+        assert_eq!(one["copies"].as_array().unwrap().len(), 3);
+        // the library follows: counter and folder, after a fresh open
+        let back = Headless::open(library).unwrap();
+        assert_eq!(back.store().camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((2, 1)));
+        assert!(back.store().roots.iter().any(|r| Path::new(r) == dest));
+        // the legacy import is unchanged by `naming` being possible: no fingerprint asked
+        let legacy = run(&mut h, "import_pictures", &json!({ "source": card.to_string_lossy(), "destination": dir.join("Plain").to_string_lossy() }));
+        assert!(legacy.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

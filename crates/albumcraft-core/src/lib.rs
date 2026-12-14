@@ -30,6 +30,8 @@ pub mod geotag;
 pub mod heif;
 pub mod imaging;
 pub mod import;
+pub mod import_plan;
+pub mod import_tx;
 #[cfg(test)]
 mod perf_tests;
 pub mod library;

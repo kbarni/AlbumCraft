@@ -2503,3 +2503,95 @@ print-colours-hint = { $n ->
     [one] O driver tem um perfil de cor.
    *[other] O driver tem { $n } perfis de cor; o CUPS usa o do tipo de papel e da qualidade definidos para esta impressora nas configurações do sistema.
 }
+
+## Named imports (core)
+import-name-no-camera = O perfil de câmara escolhido para os nomes já não existe: escolha outro.
+import-name-no-cameras = Ainda não há nenhum perfil de câmara: crie primeiro um em Mudar o nome das imagens…
+import-name-no-preset = Não há nenhuma predefinição de nomes chamada { $name }.
+import-name-preset-camera = A predefinição { $name } indica um perfil de câmara que já não existe: altere a predefinição.
+import-reason-taken = Já existe um ficheiro com esse nome na pasta.
+import-reason-twice = Outra imagem receberia o mesmo nome.
+import-reason-in-use = Já existem imagens com esse nome na pasta, ou outra imagem também o recebe.
+import-reason-notes = A biblioteca guarda notas de uma imagem com esse nome nesse local.
+import-reason-no-profile = Nenhum perfil de câmara corresponde sem dúvida: escolha um.
+import-reason-unknown-profile = O seu perfil de câmara já não existe.
+import-reason-unsupported = { $name } não pode ser importado por esta versão, e a imagem não é separada dele.
+import-reason-in-library = A biblioteca já tem estas imagens.
+import-reason-imported = Uma importação anterior copiou estas imagens.
+import-reason-partly = A biblioteca tem alguns destes ficheiros, não todos: copie a imagem inteira ou deixe-a.
+import-dest-bad = O destino tem de ser o caminho completo de uma pasta dentro de uma pasta existente.
+import-dest-name = O nome da pasta de destino não pode ser lido como texto: escolha outro.
+import-dest-parent = Não é possível usar { $folder }: { $error }
+import-dest-unreadable = Não é possível ler a pasta { $folder }: { $error }
+import-dest-not-folder = { $folder } não é uma pasta.
+import-dest-overlap = O destino não pode estar dentro da pasta de origem nem contê-la.
+import-name-no-library = Dar nomes ao importar precisa de uma biblioteca guardada.
+import-source-bad = A origem tem de ser o caminho completo de uma pasta.
+import-source-unreadable = Não é possível ler { $folder }: { $error }
+import-source-not-folder = { $folder } não é uma pasta.
+import-files-unknown = Não são imagens da origem: { $files }
+import-commit-unreadable = Não é possível ler o registo { $path }: veja-o antes de o apagar.
+import-busy = Está a decorrer outra importação para esta biblioteca: tente de novo quando terminar.
+import-stale = Algo mudou desde a pré-visualização (um ficheiro, um nome, o contador de uma câmara): veja a nova pré-visualização.
+import-confirm = Verifique primeiro as dúvidas da numeração da câmara e confirme-as.
+import-conflicts = { $n } imagens não podem ser copiadas com os nomes mostrados: deixe-as de fora ou mude os nomes.
+import-named-truncated = A pasta tem mais imagens do que uma importação lista: escolha uma pasta mais pequena.
+import-nothing = Nada para copiar.
+import-dest-unsafe = Em { $folder } não é possível dar nome às cópias sem o risco de substituir um ficheiro ({ $error }): escolha uma pasta noutro disco.
+import-source-changed = { $name } mudou no cartão desde a pré-visualização.
+import-source-gone = Já não é possível ler { $name }.
+import-copy-failed = Não foi possível copiar { $name }: { $error }
+import-verify-failed = A cópia de { $name } não é igual ao original: o disco pode estar a falhar.
+import-name-appeared = { $name } apareceu na pasta desde a pré-visualização.
+import-publish-failed = Não foi possível dar o nome a { $name }: { $error }
+import-commit-failed = Não foi possível registar a importação ({ $error }): a imagem foi retirada.
+import-recover-unreadable = Não é possível ler o registo de uma importação em { $path }: veja-o antes de o apagar.
+import-recover-changed = { $path } mudou desde que o AlbumCraft o criou: veja-o antes de o apagar.
+import-recover-unproven = { $path } tem um nome que uma importação reservou, mas o AlbumCraft não o criou: veja-o antes de o apagar.
+import-recovered = O AlbumCraft parou durante esta importação; foi concluída quando a biblioteca voltou a ser aberta.
+library-import-pending = Há uma importação em curso ou parada a meio: deixe-a terminar (ou abra de novo o AlbumCraft) e depois mova a biblioteca.
+
+## Named imports (window)
+import-names = Nomes
+import-names-keep = Manter os nomes do cartão
+import-names-preset = Predefinição de nomes
+import-names-camera = Numeração da câmara
+import-names-replace = Localizar e substituir
+import-names-each-camera = A câmara de cada imagem
+import-names-no-presets = Ainda não há nenhuma predefinição de nomes guardada.
+import-names-no-cameras = Ainda não há perfis de câmara: crie um em Mudar o nome das imagens…
+import-names-find = Localizar
+import-names-replace-with = Substituir por
+import-names-match-case = Diferenciar maiúsculas
+import-names-lower-ext = Extensão em minúsculas
+import-names-jpg = .jpeg como .jpg
+import-names-planning = A calcular os nomes…
+import-names-summary = { $n ->
+    [one] Uma imagem ({ $files } ficheiros) será copiada com o novo nome.
+   *[other] { $n } imagens ({ $files } ficheiros) serão copiadas com os novos nomes.
+}
+import-names-example = { $from } → { $to }
+import-names-counter = { $camera }: { $before } → { $after }
+import-names-dups = { $n ->
+    [one] Uma imagem já está na biblioteca.
+   *[other] { $n } imagens já estão na biblioteca.
+}
+import-names-held = { $n ->
+    [one] Uma imagem não pode ser copiada como previsto: { $why }
+   *[other] { $n } imagens não podem ser copiadas como previsto, por exemplo: { $why }
+}
+import-names-skip = Copiar as outras e deixar essas no cartão
+import-names-doubts = { $camera }: { $doubts }
+import-names-confirm = Verifiquei a numeração: está certa
+import-names-no-undo = Uma importação não pode ser anulada; o seu recibo lista cada cópia.
+import-names-new = Novo nome: { $name }
+import-names-held-one = Fica no cartão: { $why }
+import-named-done = { $n ->
+    [one] Uma imagem ({ $files } ficheiros) copiada para { $path }.
+   *[other] { $n } imagens ({ $files } ficheiros) copiadas para { $path }.
+}
+import-named-held = { $n ->
+    [one] Uma imagem ficou no cartão.
+   *[other] { $n } imagens ficaram no cartão.
+}
+import-named-failed = A importação não começou: { $error }

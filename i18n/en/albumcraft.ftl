@@ -2511,3 +2511,95 @@ print-colours-hint = { $n ->
     [one] The driver has one colour profile.
    *[other] The driver has { $n } colour profiles; CUPS uses the one for the paper type and quality set for this printer in the system's settings.
 }
+
+## Named imports (core)
+import-name-no-camera = The camera profile chosen for the names is not there any more: choose another one.
+import-name-no-cameras = There is no camera profile yet: make one in Rename pictures… first.
+import-name-no-preset = There is no rename preset named { $name }.
+import-name-preset-camera = The preset { $name } names a camera profile that is not there any more: change the preset.
+import-reason-taken = A file of that name is in the folder already.
+import-reason-twice = Another picture would get the same name.
+import-reason-in-use = Pictures of that name are in the folder already, or another picture gets it too.
+import-reason-notes = The library keeps notes for a picture of that name there.
+import-reason-no-profile = No camera profile fits without doubt: choose one.
+import-reason-unknown-profile = Its camera profile is not there any more.
+import-reason-unsupported = { $name } can't be imported by this version, and the picture is not split from it.
+import-reason-in-library = The library has these pictures already.
+import-reason-imported = An earlier import copied these pictures.
+import-reason-partly = The library has some of these files, not all: copy the whole picture, or leave it.
+import-dest-bad = The destination must be a full folder path in an existing folder.
+import-dest-name = The destination folder's name can't be read as text: choose another one.
+import-dest-parent = { $folder } can't be used: { $error }
+import-dest-unreadable = The folder { $folder } can't be read: { $error }
+import-dest-not-folder = { $folder } is not a folder.
+import-dest-overlap = The destination can't be inside the folder imported from, or hold it.
+import-name-no-library = Naming while importing needs a library that is saved.
+import-source-bad = The source must be a full folder path.
+import-source-unreadable = { $folder } can't be read: { $error }
+import-source-not-folder = { $folder } is not a folder.
+import-files-unknown = Not pictures of the source: { $files }
+import-commit-unreadable = The record { $path } can't be read: look at it before removing it.
+import-busy = Another import into this library is running: try again when it ends.
+import-stale = Something changed since the preview (a file, a name, a camera's counter): look at the new preview.
+import-confirm = Check the camera numbering's doubts and confirm them first.
+import-conflicts = { $n } pictures can't be copied under the names shown: leave them out, or change the names.
+import-named-truncated = The folder has more pictures than one import lists: choose a smaller folder.
+import-nothing = Nothing to copy.
+import-dest-unsafe = Copies can't be named in { $folder } without the risk of replacing a file ({ $error }): choose a folder on another disk.
+import-source-changed = { $name } changed on the card since the preview.
+import-source-gone = { $name } can't be read any more.
+import-copy-failed = { $name } could not be copied: { $error }
+import-verify-failed = The copy of { $name } is not the same as the original: the disk may be failing.
+import-name-appeared = { $name } appeared in the folder since the preview.
+import-publish-failed = { $name } could not be given its name: { $error }
+import-commit-failed = The import could not be recorded ({ $error }): the picture was taken back.
+import-recover-unreadable = The record of an import in { $path } can't be read: look at it before removing it.
+import-recover-changed = { $path } changed since AlbumCraft made it: look at it before removing it.
+import-recover-unproven = { $path } is at a name an import reserved, but AlbumCraft did not make it: look at it before removing it.
+import-recovered = AlbumCraft stopped during this import; it was finished when the library was opened again.
+library-import-pending = An import is under way or stopped half way: let it end (or start AlbumCraft again), then move the library.
+
+## Named imports (window)
+import-names = Names
+import-names-keep = Keep the card's names
+import-names-preset = Rename preset
+import-names-camera = Camera numbering
+import-names-replace = Find and replace
+import-names-each-camera = Each picture's own camera
+import-names-no-presets = No rename preset is saved yet.
+import-names-no-cameras = No camera profile yet: make one in Rename pictures…
+import-names-find = Find
+import-names-replace-with = Replace with
+import-names-match-case = Match case
+import-names-lower-ext = Lower-case extension
+import-names-jpg = .jpeg as .jpg
+import-names-planning = Working out the names…
+import-names-summary = { $n ->
+    [one] One picture ({ $files } files) will be copied under its new name.
+   *[other] { $n } pictures ({ $files } files) will be copied under their new names.
+}
+import-names-example = { $from } → { $to }
+import-names-counter = { $camera }: { $before } → { $after }
+import-names-dups = { $n ->
+    [one] One picture is in the library already.
+   *[other] { $n } pictures are in the library already.
+}
+import-names-held = { $n ->
+    [one] One picture can't be copied as planned: { $why }
+   *[other] { $n } pictures can't be copied as planned, for example: { $why }
+}
+import-names-skip = Copy the others and leave those on the card
+import-names-doubts = { $camera }: { $doubts }
+import-names-confirm = I checked the numbering: it is right
+import-names-no-undo = An import can't be undone; its receipt lists every copy.
+import-names-new = New name: { $name }
+import-names-held-one = Stays on the card: { $why }
+import-named-done = { $n ->
+    [one] One picture ({ $files } files) copied into { $path }.
+   *[other] { $n } pictures ({ $files } files) copied into { $path }.
+}
+import-named-held = { $n ->
+    [one] One picture stayed on the card.
+   *[other] { $n } pictures stayed on the card.
+}
+import-named-failed = The import did not start: { $error }

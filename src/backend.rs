@@ -149,6 +149,13 @@ pub trait Library {
     fn import(&self, files: Vec<String>, dest: PathBuf, stop: Arc<AtomicBool>);
     /// Memory cards, cameras and USB drives plugged in now, as (label, folder).
     fn import_sources(&self) -> Vec<(String, PathBuf)>;
+    /// Work out a named import (`import_plan::plan`, read-only); the plan arrives as
+    /// `Done::ImportPlan` with `round`.
+    fn plan_import(&self, round: u64, req: crate::import_plan::Request, lib: crate::import_plan::Library);
+    /// Copy a named import the user approved (`import_tx::run`: planned again, checked against
+    /// the approval, one capture at a time); progress as `Done::ImportProgress`, the end as
+    /// `Done::ImportNamed`.
+    fn import_named(&self, req: crate::import_plan::Request, approval: crate::import_tx::Approval, lib: crate::import_plan::Library, applied: crate::import_tx::Applied, stop: Arc<AtomicBool>);
 
     /// These are the library's pictures now: the AI features analyse the new and changed ones
     /// in the background, whenever nothing else is waiting. Progress arrives as
@@ -404,9 +411,11 @@ impl Library for LocalLibrary {
         let job = library::store_path()
             .ok_or_else(|| tr!("backend-no-data-dir"))
             .and_then(|path| Ok((path, store.snapshot()?)));
+        // under the library's writer lock, with any import committed since applied first
+        let applied = store.imports.clone();
         match job {
-            Ok((path, bytes)) if now => self.saved = Some(library::write_library(&path, &bytes)),
-            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || library::write_library(&path, &bytes))),
+            Ok((path, bytes)) if now => self.saved = Some(albumcraft_core::import_tx::save_library_file(&path, &bytes, &applied)),
+            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || albumcraft_core::import_tx::save_library_file(&path, &bytes, &applied))),
             Err(e) => self.saved = Some(Err(e)),
         }
     }
@@ -803,6 +812,38 @@ impl Library for LocalLibrary {
                 },
                 Ok(Err(e)) => Done::ImportDone { dest, summary: e, copied: 0, problems: true },
                 Err(_) => Done::ImportDone { dest, summary: tr!("import-unexpected"), copied: 0, problems: true },
+            };
+            send(done);
+        });
+    }
+
+    fn plan_import(&self, round: u64, req: crate::import_plan::Request, lib: crate::import_plan::Library) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let reader = crate::import_plan::Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+            let plan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::import_plan::plan(&req, &lib, &reader))).unwrap_or_else(|_| Err(tr!("import-unexpected")));
+            send(Done::ImportPlan { round, plan: plan.map(Box::new) });
+        });
+    }
+
+    fn import_named(&self, req: crate::import_plan::Request, approval: crate::import_tx::Approval, lib: crate::import_plan::Library, applied: crate::import_tx::Applied, stop: Arc<AtomicBool>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let dest = PathBuf::from(&req.destination);
+            let reader = crate::import_plan::Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+            let progress = |phase, done, total| {
+                if phase == crate::import_plan::Phase::Copying {
+                    send(Done::ImportProgress { done, total });
+                }
+            };
+            let run = crate::import_tx::Run { progress: &progress, stop: &stop, publish: &|a, b| crate::rename::rename_no_replace(a, b) };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::import_tx::run(&req, &approval, &lib, &applied, &reader, &run)));
+            let done = match result {
+                Ok(Ok(r)) => Done::ImportNamed { dest, result: Ok(Box::new(r)), plan: None },
+                Ok(Err(crate::import_tx::Refused::Stale(p))) => Done::ImportNamed { dest, result: Err(crate::import_tx::Refused::Stale(p.clone()).text()), plan: Some(p) },
+                Ok(Err(e)) => Done::ImportNamed { dest, result: Err(e.text()), plan: None },
+                Err(_) => Done::ImportNamed { dest, result: Err(tr!("import-unexpected")), plan: None },
             };
             send(done);
         });
