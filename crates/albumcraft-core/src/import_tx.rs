@@ -480,6 +480,25 @@ pub fn save_library_file(library: &Path, bytes: &[u8], applied: &Applied) -> Res
     crate::library::write_library(library, bytes)
 }
 
+/// The library file with every committed import applied, written only when it misses some
+/// (under the writer lock): what a process that changed nothing but importing does after an
+/// import, in place of saving the copy it loaded before (edits others saved meanwhile stay).
+/// A library of a newer format is left as it is.
+pub fn settle(library: &Path) -> Result<(), String> {
+    let _held = writer_lock(library)?;
+    let bytes = match std::fs::read(library) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut store: crate::library::Store = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if store.version > crate::library::FORMAT_VERSION || !behind(library, &store.imports) {
+        return Ok(());
+    }
+    reconcile(&mut store, library);
+    crate::library::write_library(library, &store.snapshot()?)
+}
+
 /// The library moved from `old` to `new` (`library::relocate_library`): its receipts go with it
 /// (an earlier import is still known when the same card comes again). Never over a receipt there.
 pub fn move_receipts(old: &Path, new: &Path) {
@@ -612,7 +631,7 @@ pub fn run(req: &crate::import_plan::Request, approval: &Approval, lib: &crate::
         return Err(Refused::Error(crate::msg!("import-nothing", "Nothing to copy.").into()));
     }
     let before: BTreeMap<u32, Option<Counter>> = plan.profiles.iter().map(|p| (p.id, p.before)).collect();
-    Ok(execute(&plan, &library, approval.request_id.clone(), before, run))
+    Ok(execute(&plan, &library, approval.request_id.clone(), before, &lib.profiles, run))
 }
 
 /// The staging name of a file: hidden (scans pass over it), in the destination, named by the
@@ -651,7 +670,7 @@ struct GroupError {
 
 /// Copy a plan as one import (see the module's documentation). The caller holds the import
 /// lock and checked the plan is the one approved.
-pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: BTreeMap<u32, Option<Counter>>, run: &Run) -> Receipt {
+pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: BTreeMap<u32, Option<Counter>>, profiles: &[crate::camera_numbers::Profile], run: &Run) -> Receipt {
     let id = crate::rename_tx::new_id();
     let dest = PathBuf::from(&plan.destination);
     let mut receipt = Receipt {
@@ -747,6 +766,7 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
         return fail(receipt, e);
     }
     let total = groups.len();
+    let mut watch = Watch::start(library, profiles, &plan.destination);
     let mut status = Status::Complete;
     let mut message = None;
     let mut stuck: Vec<String> = vec![];
@@ -762,7 +782,7 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
             break;
         }
         (run.progress)(Phase::Copying, i, total);
-        match copy_group(g, library, &live, receipt.committed.len(), &dest, run) {
+        match copy_group(g, library, &live, receipt.committed.len(), &dest, run, &mut watch) {
             Ok(c) => {
                 if let Some(o) = outcome.get_mut(&g.group) {
                     o.outcome = "committed".into();
@@ -916,7 +936,91 @@ fn source_now(path: &str) -> Option<(u64, i128, u128)> {
 }
 
 /// Copy, check, publish and commit one capture; on any failure take back what it made.
-fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &Path, run: &Run) -> Result<Commit, GroupError> {
+// ---------------------------------------------------------------------------------------------
+// what other windows and programs change meanwhile
+
+/// What another window or program may change in the library while an import copies: the
+/// cameras' profiles it numbers with (a counter set by hand, a camera removed, a batch rename
+/// numbering with it) and notes put on the names it is giving. Looked at before each commit,
+/// under the writer lock; the library file is read again only when it changed since.
+struct Watch {
+    file: Option<Ident>,
+    /// The profiles as the file had them when last read, moved on by the commits since.
+    disk: Vec<crate::camera_numbers::Profile>,
+    /// The profiles the plan numbered with, moved on by the import's commits.
+    planned: Vec<crate::camera_numbers::Profile>,
+    /// The names in the destination the library keeps notes for, folded.
+    claims: HashSet<String>,
+    dirs: HashSet<String>,
+}
+
+/// A profile as numbering sees it (its history is only a record).
+fn numbering(profiles: &[crate::camera_numbers::Profile], id: u32) -> Option<crate::camera_numbers::Profile> {
+    profiles.iter().find(|p| p.id == id).map(|p| crate::camera_numbers::Profile { history: vec![], ..p.clone() })
+}
+
+/// The library file now (the caller holds the writer lock): its identity, its profiles with
+/// the committed imports applied, and its notes' names in `dirs`, folded.
+fn library_now(library: &Path, dirs: &HashSet<String>) -> Result<(Option<Ident>, Vec<crate::camera_numbers::Profile>, HashSet<String>), String> {
+    let file = Ident::of(library);
+    let bytes = match std::fs::read(library) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, vec![], HashSet::new())),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut store: crate::library::Store = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    reconcile(&mut store, library);
+    let claims = store.claims_in(dirs).iter().map(|c| crate::rename::fold(c)).collect();
+    Ok((file, store.camera_profiles, claims))
+}
+
+impl Watch {
+    fn start(library: &Path, planned: &[crate::camera_numbers::Profile], dest: &str) -> Watch {
+        let mut dirs = HashSet::new();
+        dirs.insert(dest.to_string());
+        if let Ok((_, d)) = crate::import_plan::destination_of(dest) {
+            dirs.insert(d.to_string_lossy().into_owned());
+        }
+        let mut w = Watch { file: None, disk: planned.to_vec(), planned: planned.to_vec(), claims: HashSet::new(), dirs };
+        if let Ok(_held) = writer_lock(library)
+            && let Ok((file, disk, claims)) = library_now(library, &w.dirs)
+        {
+            (w.file, w.disk, w.claims) = (file, disk, claims);
+        }
+        w
+    }
+
+    /// Before committing `g`, the writer lock held: why the import must stop, if it must. A
+    /// profile of the plan that is now neither as it was nor as the plan has it was changed by
+    /// someone else (a save of this window's own newer profile is the plan's: no stop).
+    fn check(&mut self, library: &Path, g: &IntentGroup) -> Option<String> {
+        if Ident::of(library) != self.file {
+            let (file, disk, claims) = match library_now(library, &self.dirs) {
+                Ok(x) => x,
+                Err(e) => return Some(crate::msg!("import-library-unreadable", "The library could not be read during the import ({error}): the pictures copied so far stay.", error = e).into()),
+            };
+            for p in &self.planned {
+                let (was, is, planned) = (numbering(&self.disk, p.id), numbering(&disk, p.id), numbering(&self.planned, p.id));
+                if is != was && is != planned {
+                    return Some(crate::msg!("import-profile-changed", "The camera {name} was changed in another window or program during the import: the pictures copied so far stay; preview again to import the rest.", name = p.name.clone()).into());
+                }
+            }
+            (self.file, self.disk, self.claims) = (file, disk, claims);
+        }
+        g.files.iter().find(|f| self.claims.contains(&crate::rename::fold(&f.to))).map(|f| crate::msg!("import-name-claimed", "{name} got notes in the library during the import: preview again to import the rest.", name = crate::files::name_of(&f.to)).into())
+    }
+
+    /// A capture committed: its counter moves on as `reconcile` moves it.
+    fn committed(&mut self, c: &Commit) {
+        if let (Some(id), Some(place)) = (c.profile, c.place) {
+            let places = [((c.folder.clone(), c.stem.clone()), place)];
+            crate::camera_numbers::advance_places(&mut self.disk, id, &places, "import");
+            crate::camera_numbers::advance_places(&mut self.planned, id, &places, "import");
+        }
+    }
+}
+
+fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &Path, run: &Run, watch: &mut Watch) -> Result<Commit, GroupError> {
     let evidence = live.join(format!("s{}.json", g.group));
     let mut staged: Vec<StagedFile> = vec![];
     let mut copied: Vec<Copied> = vec![];
@@ -1054,16 +1158,24 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
         root: (seq == 0).then(|| dest.to_string_lossy().into_owned()),
         at: now(),
     };
+    // Err((true, why)): something changed under the import; Err((false, error)): not written
     let written = (|| {
-        let _held = writer_lock(library)?;
-        let bytes = serde_json::to_vec_pretty(&commit).map_err(|e| e.to_string())?;
-        craft_atomic::write_new(&live.join(format!("c{seq}.json")), &bytes).map_err(|e| e.to_string())?;
+        let _held = writer_lock(library).map_err(|e| (false, e))?;
+        // nothing another window or program changed since the plan stands in its way
+        if let Some(why) = watch.check(library, g) {
+            return Err((true, why));
+        }
+        let bytes = serde_json::to_vec_pretty(&commit).map_err(|e| (false, e.to_string()))?;
+        craft_atomic::write_new(&live.join(format!("c{seq}.json")), &bytes).map_err(|e| (false, e.to_string()))?;
         sync_dir(live);
-        Ok::<(), String>(())
+        Ok::<(), (bool, String)>(())
     })();
-    if let Err(e) = written {
-        return Err(take_back(&staged, staged.len(), crate::msg!("import-commit-failed", "The import could not be recorded ({error}): the picture was taken back.", error = e).into(), false));
+    match written {
+        Ok(()) => {}
+        Err((true, why)) => return Err(take_back(&staged, staged.len(), why, true)),
+        Err((false, e)) => return Err(take_back(&staged, staged.len(), crate::msg!("import-commit-failed", "The import could not be recorded ({error}): the picture was taken back.", error = e).into(), false)),
     }
+    watch.committed(&commit);
     bump();
     crash_point();
     let _ = std::fs::remove_file(&evidence);
@@ -1334,7 +1446,7 @@ pub(crate) mod tests {
         run(req, approval, &lib, &store.imports, &reader, &Run { progress: &|_, _, _| {}, stop: &stop, publish })
     }
 
-    fn open(library: &Path) -> crate::library::Store {
+    pub(crate) fn open(library: &Path) -> crate::library::Store {
         crate::commands::Headless::open(library.to_path_buf()).unwrap().store
     }
 
@@ -1344,7 +1456,7 @@ pub(crate) mod tests {
         v
     }
 
-    fn approve(p: &Plan) -> Approval {
+    pub(crate) fn approve(p: &Plan) -> Approval {
         Approval { fingerprint: p.fingerprint(), confirmed: p.to_confirm(), accept_skips: false, request_id: None }
     }
 
@@ -1882,6 +1994,211 @@ pub(crate) mod tests {
             assert_eq!(listing(&dir.join("out-b")).len(), 3);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The child of the tests below: an import that waits before its second capture until the
+    /// test (another process) has changed the library. With `ALBUMCRAFT_PAUSE_UNSAVED`, it plans
+    /// with a camera name its own copy has and the file not yet, as the window does before its
+    /// next save.
+    #[test]
+    #[ignore]
+    fn import_pause_child() {
+        let Ok(dir) = std::env::var("ALBUMCRAFT_PAUSE_DIR") else { return };
+        let dir = PathBuf::from(dir);
+        let library = dir.join("library.json");
+        let dest = dir.join("out");
+        let req = request(&dir.join("card"), &dest);
+        let mut s = open(&library);
+        if std::env::var("ALBUMCRAFT_PAUSE_UNSAVED").is_ok() {
+            s.camera_profiles[0].name = "D850 (renamed here)".into();
+        }
+        let lib = lib_of(&s, &library, &dest);
+        let p = preview(&req, &lib);
+        let stop = AtomicBool::new(false);
+        let reader = Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+        let pause = |phase: Phase, i: usize, _: usize| {
+            if phase == Phase::Copying && i == 1 {
+                std::fs::write(dir.join("paused"), b"").unwrap();
+                let t0 = std::time::Instant::now();
+                while !dir.join("go").exists() && t0.elapsed().as_secs() < 60 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        };
+        let r = run(&req, &approve(&p), &lib, &s.imports, &reader, &Run { progress: &pause, stop: &stop, publish: &|a, b| crate::rename::rename_no_replace(a, b) }).unwrap();
+        println!("PAUSE-RECEIPT {}", serde_json::to_string(&r).unwrap());
+    }
+
+    /// An import in another process, paused after its first capture while `edit` changes the
+    /// library here; its receipt.
+    fn paused_import(name: &str, unsaved: bool, edit: impl FnOnce(&Path, &Path)) -> Option<(PathBuf, PathBuf, Receipt)> {
+        let exe = std::env::current_exe().ok()?;
+        let d = temp(name);
+        let (_, library) = card(&d);
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["--exact", "import_tx::tests::import_pause_child", "--ignored", "--test-threads=1", "--nocapture"]).env("ALBUMCRAFT_PAUSE_DIR", &d);
+        if unsaved {
+            cmd.env("ALBUMCRAFT_PAUSE_UNSAVED", "1");
+        }
+        let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let t0 = std::time::Instant::now();
+        while !d.join("paused").exists() {
+            if let Ok(Some(_)) = child.try_wait() {
+                let out = child.wait_with_output().unwrap();
+                panic!("the import ended before pausing: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            }
+            assert!(t0.elapsed().as_secs() < 60, "the import never paused");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let live = std::fs::read_dir(live_dir(&library)).unwrap().flatten().next().unwrap().path();
+        edit(&library, &live);
+        std::fs::write(d.join("go"), b"").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}");
+        let json = text.lines().find_map(|l| Some(l[l.find("PAUSE-RECEIPT ")? + 14..].to_string())).expect(&text);
+        Some((d.clone(), library, serde_json::from_str(&json).unwrap()))
+    }
+
+    /// The child of `a_named_import_keeps_what_others_saved_meanwhile` (mcp.rs): another
+    /// process's edits, a note and another camera, saved into the library.
+    #[test]
+    #[ignore]
+    fn library_edit_child() {
+        let Ok(library) = std::env::var("ALBUMCRAFT_EDIT_LIBRARY") else { return };
+        edit_elsewhere(Path::new(&library), |s| {
+            s.meta.entry("/x.jpg".into()).or_default().caption = "unrelated".into();
+            let mut other = dzz(None);
+            other.id = 9;
+            s.camera_profiles.push(other);
+        });
+    }
+
+    /// The library as another process saves it: loaded now, changed, saved.
+    pub(crate) fn edit_elsewhere(library: &Path, change: impl FnOnce(&mut crate::library::Store)) {
+        let mut s = open(library);
+        change(&mut s);
+        s.save_to(library).unwrap();
+    }
+
+    pub(crate) fn caption_of(s: &crate::library::Store) -> Option<&str> {
+        s.meta.get("/x.jpg").map(|m| m.caption.as_str())
+    }
+
+    /// The pictures of the commits are in the destination under their names, and nothing else.
+    fn only_committed(d: &Path, r: &Receipt) {
+        let mut want: Vec<String> = r.committed.iter().flat_map(|c| c.files.iter().map(|f| crate::files::name_of(&f.to))).collect();
+        want.sort();
+        assert_eq!(listing(&d.join("out")), want);
+        assert!(!live_dir(&d.join("library.json")).read_dir().is_ok_and(|mut rd| rd.next().is_some()), "the import is finished");
+    }
+
+    /// A counter set by hand in another process while an import copies: the import stops before
+    /// its next commit (a new preview is needed), keeps what it committed, and the counter set
+    /// by hand and the other process's other edits stay.
+    #[test]
+    fn a_counter_set_by_hand_meanwhile_stops_the_import() {
+        let Some((d, library, r)) = paused_import("hand-counter", false, |library, _| {
+            edit_elsewhere(library, |s| {
+                crate::camera_numbers::set_counter(&mut s.camera_profiles, 7, Some(Counter { cycle: 3, frame: 50, taken: None }), "hand");
+                s.meta.entry("/x.jpg".into()).or_default().caption = "unrelated".into();
+            })
+        }) else {
+            return;
+        };
+        assert_eq!(r.status, Status::Diverged, "{:?}", r.message);
+        assert_eq!(r.committed.len(), 1);
+        assert!(r.message.as_deref().is_some_and(|m| m.contains("was changed in another window")), "{:?}", r.message);
+        only_committed(&d, &r);
+        for _ in 0..2 {
+            let s = open(&library);
+            assert_eq!(s.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((3, 50)));
+            assert_eq!(caption_of(&s), Some("unrelated"));
+            assert!(s.roots.iter().any(|x| Path::new(x) == d.join("out")));
+        }
+        assert_eq!(receipts(&library, 10).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A camera removed in another process while an import numbers with it: the import stops,
+    /// the camera stays removed (its commits don't bring it back), the other edits stay.
+    #[test]
+    fn a_camera_removed_meanwhile_stops_the_import() {
+        let Some((d, library, r)) = paused_import("removed-camera", false, |library, _| {
+            edit_elsewhere(library, |s| {
+                s.camera_profiles.retain(|p| p.id != 7);
+                s.meta.entry("/x.jpg".into()).or_default().caption = "unrelated".into();
+            })
+        }) else {
+            return;
+        };
+        assert_eq!(r.status, Status::Diverged, "{:?}", r.message);
+        assert_eq!(r.committed.len(), 1);
+        only_committed(&d, &r);
+        for _ in 0..2 {
+            let s = open(&library);
+            assert!(s.camera_profiles.iter().all(|p| p.id != 7), "{:?}", s.camera_profiles);
+            assert_eq!(caption_of(&s), Some("unrelated"));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Notes put in another process on a name the import is about to give: it stops there.
+    #[test]
+    fn notes_on_a_coming_name_meanwhile_stop_the_import() {
+        let Some((d, _library, r)) = paused_import("claimed", false, |library, live| {
+            let intent = intent_of(live);
+            let next = intent.groups[1].files[0].to.clone();
+            edit_elsewhere(library, |s| s.meta.entry(next).or_default().caption = "a note".into())
+        }) else {
+            return;
+        };
+        assert_eq!(r.status, Status::Diverged, "{:?}", r.message);
+        assert_eq!(r.committed.len(), 1);
+        assert!(r.message.as_deref().is_some_and(|m| m.contains("got notes")), "{:?}", r.message);
+        only_committed(&d, &r);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Edits in another process that change nothing the import uses (notes, another camera):
+    /// the import goes on to the end, and those edits stay.
+    #[test]
+    fn unrelated_edits_meanwhile_leave_the_import_alone() {
+        let Some((d, library, r)) = paused_import("unrelated", false, |library, _| {
+            edit_elsewhere(library, |s| {
+                s.meta.entry("/x.jpg".into()).or_default().caption = "unrelated".into();
+                let mut other = dzz(None);
+                other.id = 9;
+                other.name = "Another camera".into();
+                s.camera_profiles.push(other);
+            })
+        }) else {
+            return;
+        };
+        assert_eq!(r.status, Status::Complete, "{:?}", r.message);
+        assert_eq!(r.committed.len(), 3);
+        only_committed(&d, &r);
+        for _ in 0..2 {
+            let s = open(&library);
+            assert_eq!(s.camera_profiles.iter().find(|p| p.id == 7).and_then(|p| p.counter).map(|c| (c.cycle, c.frame)), Some((2, 1)));
+            assert!(s.camera_profiles.iter().any(|p| p.id == 9));
+            assert_eq!(caption_of(&s), Some("unrelated"));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The window importing with a camera changed in its own copy, saved while it imports: that
+    /// is the plan's camera, not someone else's change; the import goes on.
+    #[test]
+    fn the_importing_window_saving_its_own_camera_is_no_change() {
+        let Some((d, _library, r)) = paused_import("own-save", true, |library, _| {
+            edit_elsewhere(library, |s| s.camera_profiles[0].name = "D850 (renamed here)".into())
+        }) else {
+            return;
+        };
+        assert_eq!(r.status, Status::Complete, "{:?}", r.message);
+        assert_eq!(r.committed.len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn peak_rss_mib() -> f64 {
