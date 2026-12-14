@@ -28,7 +28,7 @@ fn rule(new: &str) -> Rule {
 
 fn plan(p: &Path, new: &str) -> rename::Plan {
     let keys = [key(p)];
-    rename::plan(&keys, &rule(new), &rename::snapshot(&rename::dirs_of(&keys)))
+    rename::plan(&keys, &rule(new), &rename::identified(rename::snapshot(&rename::dirs_of(&keys)), &keys))
 }
 
 fn open(d: &Path) -> Headless {
@@ -192,10 +192,19 @@ fn shared_sidecar_does_not_clear_notes_on_rescan() {
 }
 
 /// Another file put at the picture's path after the preview, with the same size and date, is
-/// not the one previewed.
+/// not the one previewed: by its file number, and without numbers (Windows, which may even give
+/// it the old file's creation time) by its content.
 #[test]
 fn replacement_with_same_length_and_timestamp_invalidates_preview() {
-    let d = dir("replaced");
+    for numbers in [true, false] {
+        crate::rename_tx::tests::set_no_file_numbers(!numbers);
+        replaced_file_is_refused(numbers);
+    }
+    crate::rename_tx::tests::set_no_file_numbers(false);
+}
+
+fn replaced_file_is_refused(numbers: bool) {
+    let d = dir(if numbers { "replaced" } else { "replaced-no-numbers" });
     let p = d.join("old.jpg");
     fs::write(&p, b"one").unwrap();
     let before = plan(&p, "new");
@@ -206,6 +215,8 @@ fn replacement_with_same_length_and_timestamp_invalidates_preview() {
     let after = plan(&p, "new");
     assert_ne!(before.fingerprint(), after.fingerprint());
     assert!(rename::check(&before.moves()).is_err());
+    // the file previewed, untouched, still passes
+    assert!(rename::check(&after.moves()).is_ok(), "numbers: {numbers}");
     let _ = fs::remove_dir_all(&d);
 }
 

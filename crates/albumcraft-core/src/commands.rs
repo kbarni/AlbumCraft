@@ -1376,7 +1376,8 @@ struct Planned {
 fn rename_plan(host: &mut dyn Host, args: &Value) -> Result<Planned, String> {
     let keys = rename_keys(host, args)?;
     let rule = rename_rule(host, args)?;
-    let snap = crate::rename::with_claims(host.rename_snapshot(&crate::rename::dirs_of(&keys)), host.store());
+    // an agent may rename long after its preview: the files told apart by content where needed
+    let snap = crate::rename::identified(crate::rename::with_claims(host.rename_snapshot(&crate::rename::dirs_of(&keys)), host.store()), &keys);
     let Some(id) = rule.camera else {
         let plan = crate::rename::plan(&keys, &rule, &snap);
         return Ok(Planned { fingerprint: plan.fingerprint(), plan, numbering: None });
