@@ -648,6 +648,16 @@ pub fn advance(profiles: &mut [Profile], id: u32, numbered: &Numbered, pictures:
     Some(CounterChange { profile: id, before, after: p.counter })
 }
 
+/// `advance` for captures committed by an import (`import_tx::reconcile`): their places, as
+/// planned; the counter goes to the furthest when it is further on, by number and by date
+/// (`Numbered::only`), and the batch goes into the history once.
+pub fn advance_places(profiles: &mut [Profile], id: u32, places: &[((String, String), Counter)], how: &str) -> Option<CounterChange> {
+    let before = profiles.iter().find(|p| p.id == id)?.counter;
+    let numbered = Numbered { places: places.iter().cloned().collect(), before, ..Default::default() };
+    let groups: std::collections::HashSet<(String, String)> = places.iter().map(|(g, _)| g.clone()).collect();
+    advance(profiles, id, &numbered.only(&groups), groups.len(), how)
+}
+
 /// Undo `advance`: the counter goes back when nothing moved it since. False when it was left.
 pub fn put_back(profiles: &mut [Profile], change: &CounterChange) -> bool {
     let Some(p) = profiles.iter_mut().find(|p| p.id == change.profile) else { return false };

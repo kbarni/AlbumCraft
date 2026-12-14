@@ -508,12 +508,12 @@ impl Plan {
 }
 
 /// The extension marks an XMP sidecar.
-fn is_xmp(ext: Option<&str>) -> bool {
+pub(crate) fn is_xmp(ext: Option<&str>) -> bool {
     ext.is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
 }
 
 /// The extension marks a picture or video the library shows.
-fn is_picture(ext: Option<&str>) -> bool {
+pub(crate) fn is_picture(ext: Option<&str>) -> bool {
     ext.is_some_and(|e| crate::library::is_picture_extension(&e.to_ascii_lowercase()))
 }
 
@@ -523,7 +523,7 @@ fn join(dir: &str, name: &str) -> String {
 
 /// Check a new name: one a file can have, not starting or ending with spaces, not only an
 /// extension.
-fn check_new_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_new_name(name: &str) -> Result<(), String> {
     let checked = crate::files::check_name(name)?;
     if checked != name {
         return Err(crate::msg!("rename-problem-spaces", "A name can't start or end with a space.").into());
@@ -567,6 +567,18 @@ pub fn with_extension(stem: &str, ext: Option<&str>, rule: &Rule) -> String {
 /// it refuses stays, with that reason; one whose pictures would get names that are no longer one
 /// name stays too (`Problem::Split`). The extensions follow `rule`.
 pub fn plan_by(keys: &[String], rule: &Rule, snap: &Snapshot, new_stem: &mut dyn FnMut(&str, &str) -> Result<String, Problem>) -> Plan {
+    let mut rows = group_rows(keys, rule, snap, new_stem);
+    resolve(&mut rows, snap);
+    rows.sort_by_key(|r| (r.group, r.role as u8, r.from.clone()));
+    Plan { rows }
+}
+
+/// `plan_by` before the names are checked against the folders (`resolve`): each chosen picture's
+/// group (its companions and sidecars, as stacks compare names) with the new names the rule and
+/// `new_stem` give, and the problems found within a group (an invalid name, a split stack, a
+/// shared sidecar, what `new_stem` refuses). Importing gives the rows other folders
+/// (`import_plan`), so it checks the names there itself.
+pub(crate) fn group_rows(keys: &[String], rule: &Rule, snap: &Snapshot, new_stem: &mut dyn FnMut(&str, &str) -> Result<String, Problem>) -> Vec<Row> {
     let mut rows: Vec<Row> = vec![];
     // each folder's listing indexed once: by name, and by name without its extension compared as
     // stacks compare it (`stacks::name_key`: `DSC_1.NEF` and `dsc_1.jpg` are one stack). A sidecar
@@ -707,9 +719,7 @@ pub fn plan_by(keys: &[String], rule: &Rule, snap: &Snapshot, new_stem: &mut dyn
             r.status = Status::CaseOnly;
         }
     }
-    resolve(&mut rows, snap);
-    rows.sort_by_key(|r| (r.group, r.role as u8, r.from.clone()));
-    Plan { rows }
+    rows
 }
 
 /// Mark the names that are taken or given twice, and keep the groups together, until nothing
