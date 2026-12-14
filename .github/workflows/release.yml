@@ -163,6 +163,8 @@ jobs:
   windows:
     needs: version
     runs-on: windows-latest
+    env:
+      ALBUMCRAFT_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: storytold/craft-common-actions/actions/install-wix@main
@@ -192,7 +194,14 @@ jobs:
       - name: Build and package (msi, zip)
         shell: pwsh
         run: ./packaging/windows/package.ps1
-      - name: Check the MSI installs and uninstalls
+      - name: Check the portable copy launches from the ZIP
+        shell: pwsh
+        run: |
+          $name = "albumcraft-$env:ALBUMCRAFT_VERSION-windows-x64-portable"
+          $dir = Join-Path $env:RUNNER_TEMP 'AlbumCraft portable'
+          Expand-Archive -LiteralPath "dist\release\$name.zip" -DestinationPath $dir
+          ./packaging/windows/check-launch.ps1 -Exe (Join-Path $dir "$name\albumcraft.exe") -Version $env:ALBUMCRAFT_VERSION
+      - name: Check the MSI installs, launches and uninstalls
         shell: pwsh
         run: |
           $msi = (Get-Item dist\release\*.msi).FullName
@@ -203,8 +212,12 @@ jobs:
           if (-not (Get-ChildItem (Split-Path $exe) -Filter 'avcodec-*.dll')) { throw 'the FFmpeg DLLs are missing' }
           $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\AlbumCraft.lnk'
           if (-not (Test-Path $lnk)) { throw "$lnk is missing" }
-          $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
+          try {
+            ./packaging/windows/check-launch.ps1 -Exe $exe -Version $env:ALBUMCRAFT_VERSION
+          } finally {
+            $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
+          }
           if (Test-Path $exe) { throw "$exe is still there after uninstalling" }
           Write-Output 'ok: installed, found the exe, the FFmpeg DLLs and the shortcut, uninstalled'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
