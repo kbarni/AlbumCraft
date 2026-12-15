@@ -35,7 +35,7 @@ Every edit is non-destructive: it is stored in the library and applied when a pi
 
 - **Basic**: I'm feeling lucky, auto exposure, auto colour, auto contrast and auto straighten. Crop, straighten, red-eye, white balance from a gray point, rotate.
 - **Advanced**:
-  - geometry: crop to a free or fixed shape, straighten, vertical and horizontal perspective, with an alignment grid while you adjust;
+  - geometry: crop to a free or fixed shape, rotate, mirror horizontally or vertically, straighten, vertical and horizontal perspective, with an alignment grid while you adjust;
   - white balance: presets, temperature, tint;
   - tone and colour: exposure, highlights, shadows, blacks, contrast, saturation, vibrance;
   - detail: clarity, sharpening and noise reduction;
@@ -66,7 +66,7 @@ AlbumCraft can also show the pictures of an [Immich](https://immich.app) server,
 
 - **Side by side.** The server gets its own section in the sidebar, *Immich – your name*, with all its pictures, its albums and its months by year. *All pictures* and the Timeline show both libraries. Hide or show the server's pictures from the menu at any time.
 - **The same tools.** Server pictures are culled, rated, captioned, tagged, dated, placed, edited, exported and shared like local ones. Ratings, favourites (= picks), captions, tags, dates, places, albums, people's names and trash are sent back to the server, so the Immich apps show them too, and changes made in Immich come back to AlbumCraft. Rejected pictures get the tag `albumcraft/rejected`.
-- **Edits** are kept on the server with the picture, so another AlbumCraft finds them. Crops and turns are also given to Immich as its own edits. *Publish edited version to Immich* uploads the picture as you edited it, stacked on the original.
+- **Edits** are kept on the server with the picture, so another AlbumCraft finds them. Crops, turns and mirrors are also given to Immich as its own edits. *Publish edited version to Immich* uploads the picture as you edited it, stacked on the original.
 - **Send to Immich** (picture or folder menu, or drag onto the server's section): uploads the pictures the server doesn't have yet, with their notes, edits and albums. Pictures already there are skipped. Drag server pictures onto one of your folders to copy them there, with their notes.
 - **Works offline.** Changes made while the server can't be reached are kept on your computer and sent when it answers again.
 

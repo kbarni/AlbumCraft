@@ -8,7 +8,7 @@ use crate::develop::Adjust;
 use crate::collage::{Format, Gradient, ShapeKind, Style as CollageStyle};
 use crate::gallery::{Layout, Theme};
 use crate::i18n::tr;
-use crate::imaging::{Effect, EditOp};
+use crate::imaging::{Axis, Effect, EditOp};
 use crate::looks::Look;
 use crate::import::Report as ImportReport;
 use crate::print::{Paper, PrintLayout};
@@ -118,6 +118,8 @@ pub fn op(e: &EditOp) -> String {
         EditOp::Rotate(n) if n.rem_euclid(4) == 2 => tr!("op-rotate-half"),
         EditOp::Rotate(n) if *n > 0 => tr!("op-rotate-right"),
         EditOp::Rotate(_) => tr!("op-rotate-left"),
+        EditOp::Mirror(Axis::Horizontal) => tr!("op-mirror-horizontal"),
+        EditOp::Mirror(Axis::Vertical) => tr!("op-mirror-vertical"),
         EditOp::Crop(_) => tr!("op-crop"),
         EditOp::Straighten(a) => tr!("op-straighten", angle = crate::locale::decimal(&format!("{a:+.1}"))),
         EditOp::Perspective { vertical, horizontal } => {

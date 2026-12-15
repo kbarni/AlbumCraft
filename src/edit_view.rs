@@ -4,7 +4,7 @@ use crate::icons;
 use crate::app::*;
 use crate::i18n::tr;
 use crate::develop::{self, Adjust};
-use crate::imaging::{self, EditOp};
+use crate::imaging::{self, Axis, EditOp};
 use crate::decor::{Decor, TextOverlay};
 use crate::looks::Look;
 use crate::library_view::paint_thumb;
@@ -181,6 +181,20 @@ fn tool_button(ui: &mut egui::Ui, w: f32, icon: &str, label: &str) -> egui::Resp
     ui.add_sized([w, 46.0], egui::Button::new(RichText::new(format!("{icon}\n{label}")).size(12.5)))
 }
 
+/// A small button with only an icon, drawn a quarter turn round when `turned` (the icon font has
+/// no upside-down mirror).
+fn small_icon_button(ui: &mut egui::Ui, icon: &str, turned: bool, tip: &str) -> egui::Response {
+    let r = ui.add_sized([34.0, 26.0], egui::Button::new(""));
+    let color = ui.style().interact(&r).text_color();
+    let galley = ui.painter().layout_no_wrap(icon.to_owned(), egui::FontId::proportional(17.0), color);
+    // the middle of what is drawn (not of the line of text) in the middle of the button
+    let angle = if turned { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+    let middle = egui::emath::Rot2::from_angle(angle) * galley.mesh_bounds.center().to_vec2();
+    ui.painter().add(egui::epaint::TextShape::new(r.rect.center() - middle, galley, color).with_angle(angle));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    r.on_hover_text(tip)
+}
+
 impl App {
     /// The picture's adjustment (the Advanced sliders): all neutral when it has none.
     fn current_adjust(&self, id: usize) -> Adjust {
@@ -202,12 +216,11 @@ impl App {
         Some(imaging::apply_all(base, &ops))
     }
 
-    /// The picture with only its quarter turns (what auto straighten looks at: it sets the
+    /// The picture with only its turn and mirror (what auto straighten looks at: it sets the
     /// straighten angle and the perspective as a whole, not on top of the ones there).
     fn geometry_image(&self, id: usize) -> Option<image::RgbaImage> {
         let base = self.big.get(&id).map(|b| &b.base).or_else(|| self.thumb_base.get(&id))?;
-        let turns: Vec<EditOp> = self.edits(id).into_iter().filter(|e| matches!(e, EditOp::Rotate(_))).collect();
-        Some(imaging::apply_all(base, &turns))
+        Some(imaging::apply_all(base, &crate::steps::orientation(&self.edits(id))))
     }
 
     /// A one-click fix: it sets sliders of the Advanced panel (the adjustment, or the straighten
@@ -964,7 +977,7 @@ impl App {
         }
     }
 
-    /// Crop, straighten and perspective, at the top of the Advanced tab (the most used fixes). The
+    /// Crop, turns and mirrors, straighten and perspective, at the top of the Advanced tab (the most used fixes). The
     /// sliders edit the picture's own straighten / perspective step (one of each) and show the
     /// alignment grid on the picture while they move.
     fn geometry_section(&mut self, ui: &mut egui::Ui, id: usize) {
@@ -977,6 +990,20 @@ impl App {
             }
             if has_crop && ui.button(tr!("edit-remove-crop")).on_hover_text(tr!("edit-remove-crop-hint")).clicked() {
                 self.change_edits(id, "", |e| crate::steps::set_crop(e, None));
+            }
+        });
+        ui.horizontal(|ui| {
+            if small_icon_button(ui, icons::ROTATE_LEFT, false, &tr!("bar-rotate-left")).clicked() {
+                self.rotate(&[id], -1);
+            }
+            if small_icon_button(ui, icons::ROTATE_RIGHT, false, &tr!("bar-rotate-right")).clicked() {
+                self.rotate(&[id], 1);
+            }
+            if small_icon_button(ui, icons::MIRROR, false, &tr!("op-mirror-horizontal")).clicked() {
+                self.change_edits(id, "", |e| crate::steps::mirror(e, Axis::Horizontal));
+            }
+            if small_icon_button(ui, icons::MIRROR, true, &tr!("op-mirror-vertical")).clicked() {
+                self.change_edits(id, "", |e| crate::steps::mirror(e, Axis::Vertical));
             }
         });
         let (mut angle, mut persp) = self.current_geometry(id);

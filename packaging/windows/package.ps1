@@ -15,6 +15,12 @@
     dotnet tool install --global wix --version 5.0.2
     wix extension add -g WixToolset.UI.wixext/5.0.2
 
+  The AI features use Microsoft's ONNX Runtime, loaded from onnxruntime.dll beside the exe (the
+  `onnx-dynamic` feature): the build `ort` links in otherwise needs AVX2 and stops the program at
+  start on older processors (0xc000001d, illegal instruction); Microsoft's picks its code for the
+  processor it runs on. The NuGet package is downloaded once into the target folder, the version
+  and checksum read from packaging/linux/package.sh (one pin for every platform).
+
   Videos (the `video` feature) need the FFmpeg libraries of packaging/ffmpeg/build.sh, built in
   an MSYS2 UCRT64 shell (or unpacked from its --archive) into .tools\ffmpeg\windows-x86_64, or
   the folder named by $env:ALBUMCRAFT_FFMPEG; and libclang for the bindings (LLVM, found in
@@ -70,20 +76,26 @@ if (-not $NoVideo) {
   Write-Output "FFmpeg libraries from $FFmpeg"
 }
 
+# ONNX Runtime: the version and the NuGet package's SHA-256 pinned in packaging/linux/package.sh
+$PackageSh = Get-Content (Join-Path $Root 'packaging\linux\package.sh')
+$OrtVersion = ($PackageSh | Select-String '^ONNXRUNTIME_VERSION=([0-9.]+)$').Matches.Groups[1].Value
+$OrtSha256 = ($PackageSh | Select-String '^ONNXRUNTIME_SHA256=([0-9a-f]{64})$').Matches.Groups[1].Value
+if (-not $OrtVersion -or -not $OrtSha256) { throw 'could not read ONNXRUNTIME_VERSION / ONNXRUNTIME_SHA256 from packaging/linux/package.sh' }
+
 if (-not $SkipBuild) {
-  # The dynamic C runtime: ONNX Runtime's prebuilt library (the AI features) is built against it
-  # and can't be linked with +crt-static. Its DLLs are shipped beside the exe (below).
+  # The dynamic C runtime: ONNX Runtime's DLL (the AI features) uses it too. Its DLLs are shipped
+  # beside the exe (below).
   # Fail the build instead of warning when the icon can't be embedded.
   $env:ALBUMCRAFT_REQUIRE_ICON = '1'
   if ($NoVideo) {
-    Invoke-Native 'cargo build (without videos)' { cargo build --release --locked -p albumcraft --target $Target --no-default-features --features onnx,heif,avif }
+    Invoke-Native 'cargo build (without videos)' { cargo build --release --locked -p albumcraft --target $Target --no-default-features --features onnx-dynamic,heif,avif }
   } else {
     # ffmpeg-sys-next takes the headers and import libraries from FFMPEG_DIR (with the MSVC
     # toolchain it would otherwise ask vcpkg)
     $env:FFMPEG_DIR = $FFmpeg
     $Llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
     if (-not $env:LIBCLANG_PATH -and (Test-Path (Join-Path $Llvm 'libclang.dll'))) { $env:LIBCLANG_PATH = $Llvm }
-    Invoke-Native 'cargo build' { cargo build --release --locked -p albumcraft --target $Target }
+    Invoke-Native 'cargo build' { cargo build --release --locked -p albumcraft --target $Target --features onnx-dynamic }
   }
 }
 $Exe = Join-Path $TargetDir "$Target\release\albumcraft.exe"
@@ -119,6 +131,41 @@ $Crt = Get-ChildItem (Join-Path $Vs 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -D
 if (-not $Crt) { throw "no Visual C++ runtime under $Vs\VC\Redist\MSVC" }
 Copy-Item (Join-Path $Crt.FullName '*.dll') $Stage
 Write-Output "ok C++ runtime: $((Get-ChildItem $Stage -Filter *.dll).Name -join ', ') from $($Crt.FullName)"
+
+# ONNX Runtime's DLL beside the exe, where the program looks for it (crates/albumcraft-ai
+# runtime.rs) when the first network is loaded, with its licence texts. From Microsoft's NuGet
+# package, checksum-checked (like package.sh's).
+$OrtPackage = Join-Path $TargetDir "microsoft.ml.onnxruntime.$OrtVersion.nupkg"
+if (-not (Test-Path $OrtPackage)) {
+  Write-Output "==> downloading ONNX Runtime $OrtVersion"
+  Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$OrtVersion/microsoft.ml.onnxruntime.$OrtVersion.nupkg" -OutFile "$OrtPackage.download"
+  Move-Item -Force "$OrtPackage.download" $OrtPackage
+}
+$OrtHash = (Get-FileHash -Algorithm SHA256 $OrtPackage).Hash.ToLowerInvariant()
+if ($OrtHash -ne $OrtSha256) {
+  Remove-Item -Force $OrtPackage
+  throw "ONNX Runtime package has SHA-256 $OrtHash, expected $OrtSha256 (removed; run again to download it again)"
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead($OrtPackage)
+try {
+  foreach ($pair in @(
+      @('runtimes/win-x64/native/onnxruntime.dll', 'onnxruntime.dll'),
+      @('LICENSE', 'LICENSE-ONNXRuntime'),
+      @('ThirdPartyNotices.txt', 'ThirdPartyNotices-ONNXRuntime.txt'))) {
+    $entry = $zip.GetEntry($pair[0])
+    if (-not $entry) { throw "$($pair[0]) is not in $OrtPackage" }
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $Stage $pair[1]), $true)
+  }
+} finally { $zip.Dispose() }
+# The exe must load that DLL, not have ONNX Runtime linked in (the build that needs AVX2): only a
+# loading build has runtime.rs' message for a missing DLL, only a linked-in one ONNX Runtime's own
+# class names.
+$exeText = [Text.Encoding]::ASCII.GetString($bytes)
+if ($exeText.Contains('onnxruntime::InferenceSession') -or -not $exeText.Contains('was not found beside the program')) {
+  throw 'albumcraft.exe has ONNX Runtime linked in: build it with the onnx-dynamic feature'
+}
+Write-Output "ok ONNX Runtime $OrtVersion`: onnxruntime.dll ($((Get-Item (Join-Path $Stage 'onnxruntime.dll')).Length) bytes) and its licence texts"
 
 # The FFmpeg DLLs beside the exe, where Windows looks for them first; they need only Windows' own
 # DLLs (build.sh checks). Their licence texts (LGPL 2.1, dav1d's BSD) go with them.
