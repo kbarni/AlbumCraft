@@ -2803,7 +2803,7 @@ impl App {
                 }
                 Done::Toast(m) => self.toast(m),
                 Done::ServerChanged => {
-                    if let Some(ch) = self.lib.server_changes() {
+                    if let Some(ch) = self.lib.server_changes(&self.store) {
                         self.on_server_notes(ch);
                     }
                     // faces and people may have changed without any note
@@ -3244,8 +3244,11 @@ impl crate::commands::Host for App {
         if self.store.immich.is_none() {
             return Err("not signed in to an Immich server".into());
         }
-        self.show_immich(shown);
+        self.set_immich_visible(shown)?;
         Ok(self.showing_server())
+    }
+    fn recover_immich_write(&mut self, retry: bool) -> Result<(), String> {
+        self.lib.recover_immich_write(retry)
     }
     fn publish_edited(&mut self, ids: Vec<usize>) -> Result<usize, String> {
         if !self.showing_server() {

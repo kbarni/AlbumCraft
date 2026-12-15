@@ -228,6 +228,10 @@ pub trait Library {
     }
 
     /// How the connection to the server is doing; None for the folders on this computer.
+    fn recover_immich_write(&self, _retry: bool) -> Result<(), String> {
+        Err(tr!("immich-not-here"))
+    }
+
     fn remote_status(&self) -> Option<crate::immich::Status> {
         None
     }
@@ -254,7 +258,7 @@ pub trait Library {
     /// What changed in the server's notes since last taken (after `Done::ServerChanged`). Taken
     /// on the window's thread, which applies them to the `Store` before its next save: the
     /// save compares the notes with this record to find what to send.
-    fn server_changes(&mut self) -> Option<crate::immich::Changes> {
+    fn server_changes(&mut self, _store: &Store) -> Option<crate::immich::Changes> {
         None
     }
 

@@ -41,6 +41,8 @@ pub enum Error {
     Unsupported(Version),
     /// The server doesn't allow signing in with a password (OAuth only): use an API key.
     NoPasswordLogin,
+    /// An error in the local state needed to send the request.
+    Local(String),
     /// Stopped by the caller.
     Stopped,
 }
@@ -57,6 +59,7 @@ impl std::fmt::Display for Error {
             Error::Invalid(why) => write!(f, "unexpected answer from the server: {why}"),
             Error::Unsupported(v) => write!(f, "Immich {v} is not supported (needs {} or newer)", client::OLDEST_SUPPORTED),
             Error::NoPasswordLogin => write!(f, "this server signs in through OAuth only: use an API key"),
+            Error::Local(why) => f.write_str(why),
             Error::Stopped => write!(f, "stopped"),
         }
     }

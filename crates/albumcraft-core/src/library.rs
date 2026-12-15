@@ -107,7 +107,7 @@ impl Meta {
     }
 
     /// Turn an old yes/no star into a pick, keep the rating in range and drop a damaged place.
-    fn upgrade(&mut self) {
+    pub(crate) fn upgrade(&mut self) {
         if std::mem::take(&mut self.star) && self.flag == Flag::None {
             self.flag = Flag::Pick;
         }
@@ -120,7 +120,7 @@ impl Meta {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct Album {
     pub name: String,
     pub keys: Vec<String>,
@@ -430,7 +430,7 @@ pub struct Store {
 /// as opposed to the settings. The window's one `Store` holds this computer's part and, once
 /// signed in, an Immich server's beside it; each is saved in its own file
 /// (`Store::server_part`, `without_server`).
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct LibraryPart {
     pub roots: Vec<String>,
