@@ -2204,6 +2204,92 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// What an import does after its last commit, timed part by part on the bench disk:
+    /// the receipt made (pretty JSON, as written; compact for comparison), written
+    /// (`write_json`: written, flushed, renamed), and the live folder of one commit file per
+    /// capture removed (its files flushed first, as an import leaves them).
+    #[test]
+    #[ignore]
+    fn receipt_step_speed() {
+        let Ok(base) = std::env::var("ALBUMCRAFT_BENCH_DIR") else { return };
+        let n: usize = std::env::var("ALBUMCRAFT_BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(49_999);
+        let root = PathBuf::from(base).join("bench-receipt-step");
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("out");
+        let card = root.join("card/DCIM/100ND850");
+        let commits: Vec<Commit> = (0..n)
+            .map(|i| Commit {
+                seq: i,
+                group: i,
+                key: format!("{}/dsc_{i:05}", card.display()),
+                folder: card.to_string_lossy().into_owned(),
+                stem: format!("dsc_{i:05}"),
+                files: vec![Copied {
+                    from: format!("{}/DSC_{i:05}.JPG", card.display()),
+                    to: format!("{}/DZZ30{i:05}.jpg", dest.display()),
+                    len: 762,
+                    sha1: "0123456789abcdef0123456789abcdef01234567".into(),
+                    sample: "0123456789abcdef0123456789abcdef".into(),
+                    ident: Ident { len: 762, modified: 1_797_271_575_704_375_443, dev: 2049, ino: 1_000_000 + i as u64, sum: 0 },
+                    sidecar: false,
+                }],
+                profile: Some(7),
+                place: Some(Counter { cycle: 1 + (i / 9999) as u32, frame: (i % 9999 + 1) as u32, taken: Some(1_714_550_400 + i as i64) }),
+                root: (i == 0).then(|| dest.to_string_lossy().into_owned()),
+                at: 1_797_271_575,
+            })
+            .collect();
+        let receipt = Receipt {
+            version: VERSION,
+            id: "x".into(),
+            library: root.join("library.json").to_string_lossy().into_owned(),
+            outcomes: commits.iter().map(|c| GroupOutcome { group: c.group, key: c.key.clone(), outcome: "committed".into(), detail: None }).collect(),
+            committed: commits.clone(),
+            ..Default::default()
+        };
+        println!("| rep | make pretty (s, MiB) | make compact (s, MiB) | write receipt (s) | write compact (s) | remove {n} commit files (s) | sync after (s) |");
+        let reps = std::env::var("ALBUMCRAFT_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        for rep in 0..reps {
+            let live = root.join(format!("live-{rep}"));
+            std::fs::create_dir_all(&live).unwrap();
+            // as an import makes them (each flushed, then its folder), or quickly and flushed once
+            let as_import = std::env::var("ALBUMCRAFT_BENCH_AS_IMPORT").is_ok();
+            for c in &commits {
+                let path = live.join(format!("c{}.json", c.seq));
+                if as_import {
+                    craft_atomic::write_new(&path, &serde_json::to_vec_pretty(c).unwrap()).unwrap();
+                    sync_dir(&live);
+                } else {
+                    std::fs::write(path, serde_json::to_vec_pretty(c).unwrap()).unwrap();
+                }
+            }
+            if !as_import {
+                let _ = std::process::Command::new("sync").status();
+            }
+            let t = std::time::Instant::now();
+            let pretty = serde_json::to_vec_pretty(&receipt).unwrap();
+            let make_pretty = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            let compact = serde_json::to_vec(&receipt).unwrap();
+            let make_compact = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            write_json(&root.join(format!("receipts/r{rep}.json")), &receipt).unwrap();
+            let write = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            craft_atomic::atomic_write(&root.join(format!("receipts/c{rep}.json")), &compact).unwrap();
+            let write_compact = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            std::fs::remove_dir_all(&live).unwrap();
+            let remove = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            let _ = std::process::Command::new("sync").status();
+            let sync = t.elapsed().as_secs_f64();
+            let mib = |b: &[u8]| b.len() as f64 / 1048576.0;
+            println!("| {rep} | {make_pretty:.2}, {:.1} | {make_compact:.2}, {:.1} | {write:.2} | {write_compact:.2} | {remove:.2} | {sync:.2} |", mib(&pretty), mib(&compact));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn peak_rss_mib() -> f64 {
         std::fs::read_to_string("/proc/self/status")
             .ok()
