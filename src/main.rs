@@ -88,6 +88,21 @@ pub fn crash_marker_path() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("AlbumCraft").join("crashed"))
 }
 
+/// Window setup can return an error without panicking. On Windows there is usually no
+/// console to see it in. Keep just the last failure, separate from the panic log.
+fn log_window_error(stage: &str, error: &eframe::Error) {
+    let Some(dir) = dirs::data_dir() else { return };
+    let message = error.to_string();
+    // winit prefixes OS errors with the absolute path and line on the build machine.
+    let detail = message.split_once("os error at ")
+        .and_then(|(_, location)| location.split_once(": "))
+        .map_or(message.as_str(), |(_, cause)| cause);
+    let detail: String = detail.chars().take(2048).collect();
+    let when = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
+    let entry = format!("{when} AlbumCraft {} ({stage})\n{detail}\n", env!("CARGO_PKG_VERSION"));
+    let _ = library::write_library(&dir.join("AlbumCraft").join("startup.log"), entry.as_bytes());
+}
+
 /// Log every panic (with a backtrace) to crash.log before the default handling. Background
 /// workers recover from theirs; a panic on the main thread ends the program, so it also leaves
 /// a marker for the next start.
@@ -183,14 +198,18 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     display::use_x11_if_wayland_is_gone(&mut options, trace);
-    eframe::run_native(
+    let mut stage = "window setup";
+    let result = eframe::run_native(
         "AlbumCraft",
         options,
-        Box::new(move |cc| {
+        Box::new(|cc| {
             if trace {
                 eprintln!("creating app");
             }
-            Ok(Box::new(app::App::new(cc, screenshot)))
+            let app = app::App::new(cc, screenshot);
+            stage = "window event loop";
+            Ok(Box::new(app))
         }),
-    )
+    );
+    result.inspect_err(|error| log_window_error(stage, error))
 }
