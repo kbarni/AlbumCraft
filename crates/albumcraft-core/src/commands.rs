@@ -3592,7 +3592,7 @@ mod tests {
         // the library follows: counter and folder, after a fresh open
         let back = Headless::open(library).unwrap();
         assert_eq!(back.store().camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((2, 1)));
-        assert!(back.store().roots.iter().any(|r| Path::new(r) == dest));
+        assert!(crate::import_tx::tests::has_root(&back.store().roots, &dest), "{:?}", back.store().roots);
         // the legacy import is unchanged by `naming` being possible: no fingerprint asked
         let legacy = run(&mut h, "import_pictures", &json!({ "source": card.to_string_lossy(), "destination": dir.join("Plain").to_string_lossy() }));
         assert!(legacy.is_ok());

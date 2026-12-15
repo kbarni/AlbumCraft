@@ -888,7 +888,9 @@ fn owned(at: &Path, ident: &Ident, sha1: &str) -> Owned {
         return if std::fs::symlink_metadata(at).is_ok() { Owned::Other } else { Owned::Gone };
     };
     if !now.unchanged(ident) {
-        return if now.same_file(ident) { Owned::Changed } else { Owned::Other };
+        // without file numbers (Windows) another file at the name and this one changed look
+        // the same: taken as changed (kept and reported, never left unsaid)
+        return if now.same_file(ident) || ident.ino == 0 { Owned::Changed } else { Owned::Other };
     }
     if sha1.is_empty() {
         return Owned::Changed;
@@ -972,7 +974,8 @@ fn library_now(library: &Path, dirs: &HashSet<String>) -> Result<LibraryNow, Str
     };
     let mut store: crate::library::Store = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     reconcile(&mut store, library);
-    let claims = store.claims_in(dirs).iter().map(|c| crate::rename::fold(c)).collect();
+    // the notes in the destination's folder, by name: its path may be spelled another way
+    let claims = store.claims_in(dirs).iter().map(|c| crate::rename::fold(&crate::files::name_of(c))).collect();
     Ok((file, store.camera_profiles, claims))
 }
 
@@ -1009,7 +1012,7 @@ impl Watch {
             }
             (self.file, self.disk, self.claims) = (file, disk, claims);
         }
-        g.files.iter().find(|f| self.claims.contains(&crate::rename::fold(&f.to))).map(|f| crate::msg!("import-name-claimed", "{name} got notes in the library during the import: preview again to import the rest.", name = crate::files::name_of(&f.to)).into())
+        g.files.iter().find(|f| self.claims.contains(&crate::rename::fold(&crate::files::name_of(&f.to)))).map(|f| crate::msg!("import-name-claimed", "{name} got notes in the library during the import: preview again to import the rest.", name = crate::files::name_of(&f.to)).into())
     }
 
     /// A capture committed: its counter moves on as `reconcile` moves it.
@@ -1449,6 +1452,12 @@ pub(crate) mod tests {
         run(req, approval, &lib, &store.imports, &reader, &Run { progress: &|_, _, _| {}, stop: &stop, publish })
     }
 
+    /// `dir` is a library folder (kept canonical: `/private/var` on macOS, `\\?\` on Windows).
+    pub(crate) fn has_root(roots: &[String], dir: &Path) -> bool {
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        roots.iter().any(|r| Path::new(r) == dir || Path::new(r) == canonical)
+    }
+
     pub(crate) fn open(library: &Path) -> crate::library::Store {
         crate::commands::Headless::open(library.to_path_buf()).unwrap().store
     }
@@ -1488,7 +1497,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             let s = open(&library);
             assert_eq!(s.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((2, 1)));
-            assert!(s.roots.iter().any(|r| Path::new(r) == dest), "{:?}", s.roots);
+            assert!(has_root(&s.roots, &dest), "{:?}", s.roots);
             assert_eq!(s.camera_profiles[0].history.iter().filter(|h| h.how == "import").count(), 1);
         }
         assert!(!pending(&library));
@@ -1612,7 +1621,7 @@ pub(crate) mod tests {
                     _ => (2, 1),
                 };
                 assert_eq!(s.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some(frame), "step {at}");
-                assert_eq!(s.roots.iter().any(|r| Path::new(r) == dir.join("out")), !committed.is_empty(), "step {at}: the folder joins with the first commit");
+                assert_eq!(has_root(&s.roots, &dir.join("out")), !committed.is_empty(), "step {at}: the folder joins with the first commit");
                 assert!(!pending(&library), "step {at}: recovered");
                 assert!(s.camera_profiles[0].history.iter().filter(|h| h.how == "import").count() <= 1, "step {at}: one advance");
                 assert_eq!(listing(&card.join("DCIM/100ND850")), card_files, "step {at}: the card is unchanged");
@@ -1770,7 +1779,11 @@ pub(crate) mod tests {
         let ino = Ident::of(&first).unwrap();
         rewrite_in_place(&first);
         let now = Ident::of(&first).unwrap();
+        // the case Astra found: size, date and number the same (Windows has no file number, and
+        // its identity is the content: a change shows there already)
+        #[cfg(unix)]
         assert!(now.unchanged(&ino), "size, date and number are the same");
+        let _ = (&now, &ino);
         let r = import_with(&library, &req, &approve(&p), &|a, b| crate::rename::rename_no_replace(a, b));
         assert!(matches!(r, Err(Refused::Stale(_))), "{r:?}");
         assert!(!dest.exists());
@@ -1988,7 +2001,7 @@ pub(crate) mod tests {
                 assert_eq!(counter(7), Some((2, 1)), "round {round}");
                 assert_eq!(counter(8), Some((1, 102)), "round {round}");
                 for r in ["out-a", "out-b"] {
-                    assert!(s.roots.iter().any(|x| Path::new(x) == dir.join(r)), "round {round}: {r} {:?}", s.roots);
+                    assert!(has_root(&s.roots, &dir.join(r)), "round {round}: {r} {:?}", s.roots);
                 }
                 assert_eq!((0..40).filter(|i| s.meta.contains_key(&format!("/notes/{i}.jpg"))).count(), 40, "round {round}: the writer's notes");
                 assert_eq!(receipts(&library, 10).len(), 2);
@@ -2117,7 +2130,7 @@ pub(crate) mod tests {
             let s = open(&library);
             assert_eq!(s.camera_profiles[0].counter.map(|c| (c.cycle, c.frame)), Some((3, 50)));
             assert_eq!(caption_of(&s), Some("unrelated"));
-            assert!(s.roots.iter().any(|x| Path::new(x) == d.join("out")));
+            assert!(has_root(&s.roots, &d.join("out")));
         }
         assert_eq!(receipts(&library, 10).len(), 1);
         let _ = std::fs::remove_dir_all(&d);

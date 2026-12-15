@@ -198,7 +198,7 @@ mod tests {
             assert_eq!(t::caption_of(&s), Some("unrelated"));
             assert!(s.camera_profiles.iter().any(|p| p.id == 9));
             assert_eq!(s.camera_profiles.iter().find(|p| p.id == 7).and_then(|p| p.counter).map(|c| (c.cycle, c.frame)), Some((2, 1)));
-            assert!(s.roots.iter().any(|x| std::path::Path::new(x) == dest));
+            assert!(t::has_root(&s.roots, &dest), "{:?}", s.roots);
         }
         let _ = std::fs::remove_dir_all(&d);
     }

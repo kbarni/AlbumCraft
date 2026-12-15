@@ -941,8 +941,10 @@ pub fn reserve(groups: &mut [Group], dest: &[Entry], claims: &HashSet<String>) {
     let fold = rename::fold;
     let names: HashSet<String> = dest.iter().map(|e| fold(&e.name)).collect();
     let stems: HashSet<String> = dest.iter().map(|e| crate::stacks::name_key(rename::split_name(&e.name).0)).collect();
-    let claims: HashSet<String> = claims.iter().map(|c| fold(c)).collect();
     let name_of = |p: &str| crate::files::name_of(p);
+    // the paths in the destination the library keeps notes for, by name: the folder's path may
+    // be spelled another way there (a link in it, `/var` and `/private/var` on macOS)
+    let claims: HashSet<String> = claims.iter().map(|c| fold(&name_of(c))).collect();
     // every name given, and every capture's new name (as stacks compare it), counted over all
     let mut given: HashMap<String, usize> = HashMap::new();
     let mut stems_given: HashMap<String, HashSet<usize>> = HashMap::new();
@@ -968,7 +970,7 @@ pub fn reserve(groups: &mut [Group], dest: &[Entry], claims: &HashSet<String>) {
                 let stem = crate::stacks::name_key(rename::split_name(&name).0);
                 if stems.contains(&stem) || stems_given.get(&stem).is_some_and(|s| s.len() > 1) || names.contains(&fold(&format!("{name}.xmp"))) {
                     why = Some(Reason::NameInUse);
-                } else if claims.contains(&fold(&f.to)) {
+                } else if claims.contains(&fold(&name)) {
                     why = Some(Reason::NotesThere);
                 }
             }
@@ -1123,7 +1125,13 @@ mod tests {
         lib.claims.insert(out.join("P4.jpg").to_string_lossy().into());
         let req = Request { source: card.to_string_lossy().into(), destination: out.to_string_lossy().into(), ..Default::default() };
         let p = reader_plan(&req, &lib).unwrap();
-        let why: BTreeMap<String, Option<Reason>> = p.groups.iter().map(|g| (g.key.rsplit('/').take(2).collect::<Vec<_>>().join("<"), g.skip.clone())).collect();
+        // "name<folder" of each capture's key, whatever the separator
+        let short = |k: &str| {
+            let p = Path::new(k);
+            let name = |p: Option<&Path>| p.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!("{}<{}", name(Some(p)), name(p.parent()))
+        };
+        let why: BTreeMap<String, Option<Reason>> = p.groups.iter().map(|g| (short(&g.key), g.skip.clone())).collect();
         assert_eq!(why.get("p1<a"), Some(&Some(Reason::Twice)));
         assert_eq!(why.get("p1<b"), Some(&Some(Reason::Twice)));
         assert_eq!(why.get("p2<a"), Some(&Some(Reason::Taken)));
