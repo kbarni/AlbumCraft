@@ -3,7 +3,7 @@
 use crate::imaging::{self, EditOp, SAMPLE_PREFIX};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::panic::AssertUnwindSafe;
@@ -236,6 +236,23 @@ pub fn clear_cache(which: Cache) -> Result<(), String> {
     }
 }
 
+/// The rename records this version can read, each on its own: one damaged record must not take
+/// the others with it (`Store::load_from` keeps the unreadable ones in `rename_log_unreadable`).
+fn readable_records<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::rename_tx::Record>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_array().map(|list| list.iter().filter_map(|r| serde_json::from_value(r.clone()).ok()).collect()).unwrap_or_default())
+}
+
+/// The rename records of a library file's text that can't be read (see `readable_records`).
+fn unreadable_records(text: &str) -> Vec<serde_json::Value> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return vec![] };
+    match v.get("rename_log") {
+        None | Some(serde_json::Value::Null) => vec![],
+        Some(serde_json::Value::Array(list)) => list.iter().filter(|r| serde_json::from_value::<crate::rename_tx::Record>((*r).clone()).is_err()).cloned().collect(),
+        Some(other) => vec![other.clone()],
+    }
+}
+
 /// A value from `library.json`, or the default when it holds one this version does not know
 /// (a newer version's setting must not make the whole library unreadable).
 fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
@@ -424,6 +441,19 @@ pub struct Store {
     /// Partial embedded reads already applied in this session.
     #[serde(skip)]
     pub xmp_recovered: HashMap<String, crate::xmp_sync::Stamp>,
+    /// Batch rename rules saved under a name (`rename`, the Batch rename dialog).
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub rename_presets: Vec<crate::rename::Preset>,
+    /// The batch renames done and undone, oldest first (at most `rename_tx::LOG_LIMIT`): what
+    /// Undo may put back, and how a rename stopped half way is finished (`rename_tx`). Saving
+    /// the library with a transaction's record commits it.
+    #[serde(deserialize_with = "readable_records", skip_serializing_if = "Vec::is_empty")]
+    pub rename_log: Vec<crate::rename_tx::Record>,
+    /// Records of `rename_log` this version could not read (damaged, or a newer version's), kept
+    /// as they were: while one is there, a rename left half way whose record is not readable is
+    /// not decided (`rename_tx::recover`), never taken for one that was not saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rename_log_unreadable: Vec<serde_json::Value>,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -662,6 +692,9 @@ impl Default for Store {
             refused_merges: vec![],
             hidden_groups: Default::default(),
             faces_excluded: vec![],
+            rename_presets: vec![],
+            rename_log: vec![],
+            rename_log_unreadable: vec![],
             gallery: Default::default(),
             check_updates: true,
             immich: None,
@@ -994,6 +1027,10 @@ pub fn relocate_library(bytes: &[u8], folder: Option<&Path>) -> Result<Relocated
 /// where it is.
 fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>, remember: impl FnOnce(Option<&Path>) -> Result<(), String>) -> Result<Relocated, String> {
     let (old, new) = (old.to_path_buf(), new.to_path_buf());
+    // a rename left half way is finished by the library beside its journal: not moved away from it
+    if crate::rename_tx::pending(&old) {
+        return Err(crate::msg!("library-rename-pending", "A batch rename stopped half way must be finished first: start AlbumCraft again, then move the library.").into());
+    }
     if same_file(&old, &new) {
         return Ok(Relocated::Moved(new));
     }
@@ -1035,6 +1072,11 @@ pub fn open_library_in(folder: Option<&Path>) -> Result<Store, String> {
         }
     };
     set_library_folder(folder)?;
+    // batch renames stopped half way are finished or undone before the library is used
+    let r = crate::rename_tx::recover_store(&path, &store);
+    if !r.kept.is_empty() {
+        eprintln!("{}", r.kept.join("\n"));
+    }
     Ok(store)
 }
 
@@ -1107,6 +1149,11 @@ impl Store {
         }
         match serde_json::from_str::<Store>(&text) {
             Ok(mut store) => {
+                for r in unreadable_records(&text) {
+                    if !store.rename_log_unreadable.contains(&r) {
+                        store.rename_log_unreadable.push(r);
+                    }
+                }
                 store.sanitize();
                 Loaded::Store(Box::new(store))
             }
@@ -1289,6 +1336,53 @@ impl Store {
         crate::video::sync_posters(&self.meta);
     }
 
+    /// Files were renamed on disk, (old path, new path) each, all at once: the notes of each
+    /// follow it. Unlike calling `moved` for each pair, a swap (a → b, b → a) or a cycle never
+    /// gives one picture's notes to another: every old entry is taken out before any new one is
+    /// put in. Only whole paths are matched (files, not folders).
+    pub fn renamed(&mut self, pairs: &[(String, String)]) {
+        let map: HashMap<&str, &str> = pairs.iter().filter(|(a, b)| a != b).map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        if map.is_empty() {
+            return;
+        }
+        fn rekey<V>(m: &mut HashMap<String, V>, map: &HashMap<&str, &str>) {
+            let taken: Vec<(String, V)> = map.iter().filter_map(|(from, to)| m.remove(*from).map(|v| (to.to_string(), v))).collect();
+            m.extend(taken);
+        }
+        fn relist(v: &mut [String], map: &HashMap<&str, &str>) {
+            for k in v.iter_mut() {
+                if let Some(n) = map.get(k.as_str()) {
+                    *k = n.to_string();
+                }
+            }
+        }
+        rekey(&mut self.meta, &map);
+        rekey(&mut self.xmp_seen, &map);
+        rekey(&mut self.xmp_recovered, &map);
+        for a in &mut self.albums {
+            relist(&mut a.keys, &map);
+        }
+        relist(&mut self.faces_excluded, &map);
+        relist(&mut self.unstacked, &map);
+        relist(&mut self.stack_covers, &map);
+        crate::video::sync_posters(&self.meta);
+    }
+
+    /// The paths in these folders the library keeps something for (notes, albums, XMP history,
+    /// stack choices, face exclusions): a file renamed to one of them would take it over.
+    pub fn claims_in(&self, dirs: &HashSet<String>) -> HashSet<String> {
+        let inside = |k: &str| crate::rename::dir_and_name(k).is_some_and(|(d, _)| dirs.contains(&d));
+        let empty = Meta::default();
+        let mut out: HashSet<String> = HashSet::new();
+        out.extend(self.meta.iter().filter(|(k, m)| **m != empty && inside(k)).map(|(k, _)| k.clone()));
+        out.extend(self.xmp_seen.keys().chain(self.xmp_recovered.keys()).filter(|k| inside(k)).cloned());
+        for a in &self.albums {
+            out.extend(a.keys.iter().filter(|k| inside(k)).cloned());
+        }
+        out.extend(self.faces_excluded.iter().chain(&self.unstacked).chain(&self.stack_covers).filter(|k| inside(k)).cloned());
+        out
+    }
+
     /// The window's pictures (`photos`, by index) as stacks (`stacks.rs`): those whose names
     /// differ only in the extension, as the user left them. None when that is turned off.
     pub fn stacks_of(&self, photos: &[Photo]) -> crate::stacks::Stacks {
@@ -1360,7 +1454,7 @@ pub fn scan_roots_except(roots: &[String], excluded: &[String], limit: usize) ->
 }
 
 /// Names a scan passes over: hidden files and folders, and system ones (`$RECYCLE.BIN`).
-fn is_skipped_name(name: &str) -> bool {
+pub(crate) fn is_skipped_name(name: &str) -> bool {
     name.starts_with('.') || name.starts_with('$')
 }
 
@@ -1580,6 +1674,30 @@ pub fn sample_folders() -> Vec<ScannedFolder> {
 pub fn sample_file_name(key: &str) -> String {
     let n = key.trim_start_matches(SAMPLE_PREFIX);
     format!("IMG_{:04}.JPG", 2000 + n.parse::<u32>().unwrap_or(0) * 7)
+}
+
+#[cfg(test)]
+mod renamed_tests {
+    use super::*;
+
+    /// A swap and a cycle renamed at once: each picture keeps its own notes and album places
+    /// (calling `moved` pair by pair would give one picture's notes to another).
+    #[test]
+    fn swapped_names_keep_each_pictures_notes() {
+        let mut s = Store::default();
+        let k = |n: &str| format!("/p/{n}.jpg");
+        for (i, n) in ["a", "b", "c", "d"].iter().enumerate() {
+            s.meta.entry(k(n)).or_default().rating = i as u8 + 1;
+        }
+        s.albums.push(Album { name: "x".into(), keys: vec![k("a"), k("b"), k("d")], server: false });
+        s.faces_excluded.push(k("c"));
+        // a ⇄ b, c → d → e
+        s.renamed(&[(k("a"), k("b")), (k("b"), k("a")), (k("c"), k("d")), (k("d"), k("e"))]);
+        let r = |n: &str| s.meta.get(&k(n)).map(|m| m.rating);
+        assert_eq!((r("a"), r("b"), r("c"), r("d"), r("e")), (Some(2), Some(1), None, Some(3), Some(4)));
+        assert_eq!(s.albums[0].keys, vec![k("b"), k("a"), k("e")]);
+        assert_eq!(s.faces_excluded, vec![k("d")]);
+    }
 }
 
 #[cfg(test)]
