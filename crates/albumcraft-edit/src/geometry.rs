@@ -1,10 +1,10 @@
 //! Where a point of the unedited, upright picture lands on the edited picture, and back: the
-//! quarter turns, the crop, the straighten and the perspective steps, in the order they stand.
+//! quarter turns, the mirror, the crop, the straighten and the perspective steps, in the order they stand.
 //! Used to draw face boxes over the edited picture and to turn a box drawn there into the
 //! picture's own frame. Steps that only change colours are skipped; a border or text added by
 //! the Effects tab changes the frame but is not followed (boxes are drawn on the picture itself).
 
-use crate::imaging::EditOp;
+use crate::imaging::{Axis, EditOp};
 
 /// The sampling factors of the perspective step (same constants as `imaging::perspective`).
 const KEYSTONE: f32 = 0.4;
@@ -34,6 +34,8 @@ fn forward(op: &EditOp, p: (f32, f32), size: (f32, f32)) -> ((f32, f32), (f32, f
             3 => ((y, 1.0 - x), (size.1, size.0)),
             _ => (p, size),
         },
+        EditOp::Mirror(Axis::Horizontal) => ((1.0 - x, y), size),
+        EditOp::Mirror(Axis::Vertical) => ((x, 1.0 - y), size),
         EditOp::Crop(r) => {
             let (x0, x1) = (r[0].min(r[2]).clamp(0.0, 1.0), r[0].max(r[2]).clamp(0.0, 1.0));
             let (y0, y1) = (r[1].min(r[3]).clamp(0.0, 1.0), r[1].max(r[3]).clamp(0.0, 1.0));
@@ -79,6 +81,8 @@ fn backward(op: &EditOp, p: (f32, f32), size: (f32, f32)) -> (f32, f32) {
             3 => (1.0 - y, x),
             _ => p,
         },
+        EditOp::Mirror(Axis::Horizontal) => (1.0 - x, y),
+        EditOp::Mirror(Axis::Vertical) => (x, 1.0 - y),
         EditOp::Crop(r) => {
             let (x0, x1) = (r[0].min(r[2]).clamp(0.0, 1.0), r[0].max(r[2]).clamp(0.0, 1.0));
             let (y0, y1) = (r[1].min(r[3]).clamp(0.0, 1.0), r[1].max(r[3]).clamp(0.0, 1.0));
@@ -101,7 +105,7 @@ fn backward(op: &EditOp, p: (f32, f32), size: (f32, f32)) -> (f32, f32) {
 }
 
 fn moves(op: &EditOp) -> bool {
-    matches!(op, EditOp::Rotate(_) | EditOp::Crop(_) | EditOp::Straighten(_) | EditOp::Perspective { .. })
+    matches!(op, EditOp::Rotate(_) | EditOp::Mirror(_) | EditOp::Crop(_) | EditOp::Straighten(_) | EditOp::Perspective { .. })
 }
 
 /// A point of the unedited upright picture (`size` in pixels, point as fractions) on the edited one.
@@ -190,6 +194,9 @@ mod tests {
             vec![EditOp::Rotate(1)],
             vec![EditOp::Rotate(2)],
             vec![EditOp::Rotate(-1)],
+            vec![EditOp::Mirror(Axis::Horizontal)],
+            vec![EditOp::Mirror(Axis::Vertical)],
+            vec![EditOp::Rotate(1), EditOp::Mirror(Axis::Vertical), EditOp::Crop([0.2, 0.1, 0.9, 0.8])],
             vec![EditOp::Crop([0.2, 0.1, 0.9, 0.8])],
             vec![EditOp::Straighten(4.0)],
             vec![EditOp::Straighten(-6.0), EditOp::Crop([0.1, 0.1, 0.95, 0.9])],

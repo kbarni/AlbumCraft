@@ -857,6 +857,8 @@ effect-graduated-tint = Verlaufstönung
 op-rotate-right = Nach rechts drehen
 op-rotate-left = Nach links drehen
 op-rotate-half = Um 180° drehen
+op-mirror-horizontal = Horizontal spiegeln
+op-mirror-vertical = Vertikal spiegeln
 op-crop = Zuschneiden
 op-straighten = Ausrichten { $angle }°
 op-perspective-v = Perspektive, vertikal { $v }
@@ -2134,6 +2136,9 @@ settings-export-notes = Notizen einschließen (XMP)
 settings-export-notes-hint = Bewertung, Beschriftung, Tags und Personen im XMP der Kopie, für andere Fotoprogramme und Websites. Der Ort folgt der Einstellung oben.
 export-notes = Notizen (XMP)
 export-notes-hint = Bewertung, Beschriftung, Tags und Personen im XMP der Kopie.
+settings-export-original-colours = Farbraum des Originals behalten
+export-original-colours = Farbraum des Originals
+export-original-colours-hint = Kopien von Display-P3- oder Adobe-RGB-Bildern behalten ihre Farben und ihr Profil, zum Drucken oder Weiterbearbeiten. Aus: jede Kopie ist sRGB, das jeder Bildschirm und jede Website richtig zeigt. Per E-Mail verschickte Kopien sind immer sRGB.
 
 # folder_dates.rs: a folder's pictures were taken from one date to another
 folder-dates = { $first } – { $last }
@@ -2319,3 +2324,32 @@ menu-close-stacks = Alle Stapel schließen
 settings-stacks = Stapel
 settings-stacks-by-name = Bilder stapeln, die sich nur in der Endung unterscheiden
 settings-stacks-by-name-hint = Eine RAW-Datei und ihr JPEG (DSC_0001.NEF und DSC_0001.JPG) oder ein Foto und sein Live-Photo-Video werden als ein Bild mit einer Anzahl gezeigt. Das JPEG liegt oben.
+
+## Settings › Interface › Monitor colour profile (monitor.rs)
+settings-monitor = Farbprofil des Bildschirms
+settings-monitor-system = Das Profil des Systems für diesen Bildschirm
+settings-monitor-off = Keins (Bilder als sRGB zeigen)
+settings-monitor-file = Eine Profildatei
+settings-monitor-choose = Datei wählen…
+settings-monitor-pick-title = Farbprofil des Bildschirms
+settings-monitor-filter = ICC-Profile
+settings-monitor-reading = Profil wird gelesen…
+settings-monitor-converted = Bilder werden über „{ $name }“ gezeigt.
+settings-monitor-same = „{ $name }“ beschreibt sRGB: Bilder werden unverändert gezeigt.
+settings-monitor-unusable = Dieses Profil ist nicht verwendbar ({ $why }): Bilder werden als sRGB gezeigt.
+settings-monitor-problem = Das Profil konnte nicht gelesen werden: { $why }
+settings-monitor-none = Das System gibt kein Profil an: Bilder werden als sRGB gezeigt.
+settings-monitor-macos = macOS zeigt jedes Fenster bereits über das Profil des Bildschirms.
+settings-monitor-from = Aus { $from }
+settings-monitor-again = Neu lesen
+settings-monitor-again-hint = Nach einer Änderung des Bildschirmprofils in den Systemeinstellungen
+settings-monitor-note = Auf einem Bildschirm mit großem Farbraum wirken Bilder ohne sein Profil zu gesättigt. Das Profil des Hauptbildschirms gilt für alle Bildschirme.
+
+## Print screen: the printer's colours (print_view.rs, printer_colours_ui)
+print-colours-driver = Farben: von CUPS an das Treiberprofil „{ $name }“ angepasst (wahrnehmungsorientiert).
+print-colours-none = Farben: als sRGB gesendet (der Treiber dieses Druckers hat kein Farbprofil).
+print-colours-unknown = Farben: das Treiberprofil konnte nicht gelesen werden ({ $why }).
+print-colours-hint = { $n ->
+    [one] Der Treiber hat ein Farbprofil.
+   *[other] Der Treiber hat { $n } Farbprofile; CUPS verwendet das für die Papiersorte und Qualität, die in den Systemeinstellungen für diesen Drucker gewählt sind.
+}

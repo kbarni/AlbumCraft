@@ -229,6 +229,7 @@ impl Player {
         }
         if let Some(f) = due {
             self.shown_pts = f.pts;
+            // already in the monitor's colours (converted on the playback thread)
             let img = ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
             match &mut self.tex {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
@@ -370,8 +371,7 @@ impl Filmstrip {
 
     pub fn arrived(&mut self, ctx: &egui::Context, index: usize, img: &image::RgbaImage) {
         if let Some(slot) = self.frames.get_mut(index) {
-            let c = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-            *slot = Some(ctx.load_texture(format!("strip-{index}"), c, TextureOptions::LINEAR));
+            *slot = Some(ctx.load_texture(format!("strip-{index}"), crate::app::picture_image(img), TextureOptions::LINEAR));
         }
     }
 }
