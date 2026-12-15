@@ -2289,6 +2289,172 @@ settings-faces-excluded-none = Nada está excluído. Clique com o botão direito
 settings-faces-excluded-remove-hint = Procurar rostos aqui de novo
 movie-encode-failed = Não foi possível fazer o filme: { $error }
 
+## Batch rename
+ctx-batch-rename = Renomear imagens…
+ctx-batch-rename-hint = Procurar e substituir texto nos nomes das imagens escolhidas, com pré-visualização
+folder-batch-rename = Renomear imagens…
+batch-rename-title = Renomear imagens
+batch-rename-intro = { $n ->
+    [one] Procurar texto no nome de uma imagem e substituí-lo. Os ficheiros com o mesmo nome (um raw e o seu JPEG) e os ficheiros XMP associados são renomeados com ela.
+   *[other] Procurar texto nos nomes de { $count } imagens e substituí-lo. Os ficheiros com o mesmo nome (um raw e o seu JPEG) e os ficheiros XMP associados são renomeados com elas.
+}
+batch-rename-no-files = As imagens de exemplo e as do servidor não podem ser renomeadas.
+batch-rename-preset = Predefinição:
+batch-rename-preset-none = Nenhuma
+batch-rename-preset-empty = Ainda não há predefinições guardadas
+batch-rename-preset-name = Nome da predefinição
+batch-rename-preset-save = Guardar predefinição
+batch-rename-preset-saved = Predefinição { $name } guardada
+batch-rename-preset-delete = Eliminar predefinição
+batch-rename-find = Procurar:
+batch-rename-replace = Substituir por:
+batch-rename-match-case = Maiúsculas/minúsculas
+batch-rename-lower-ext = Extensões em minúsculas (.JPG → .jpg)
+batch-rename-jpeg = Escrever .jpeg como .jpg
+batch-rename-jpeg-hint = Só o nome muda: o ficheiro não é convertido.
+batch-rename-will = { $n ->
+    [one] Um ficheiro a renomear
+   *[other] { $count } ficheiros a renomear
+}
+batch-rename-unchanged = { $n ->
+    [one] um sem alterações
+   *[other] { $count } sem alterações
+}
+batch-rename-skipped = { $n ->
+    [one] um não pode ser renomeado
+   *[other] { $count } não podem ser renomeados
+}
+batch-rename-unchanged-row = sem alterações
+batch-rename-companion = mesmo nome
+batch-rename-sidecar = ficheiro associado
+batch-rename-case = só maiúsculas
+batch-rename-nothing = Escreva o texto a procurar ou escolha uma opção de extensão.
+batch-rename-button = Renomear
+batch-rename-confirm = { $n ->
+    [one] Renomear um ficheiro?
+   *[other] Renomear { $count } ficheiros?
+}
+batch-rename-confirm-safe = Nenhum ficheiro é substituído, e pode anular.
+batch-rename-confirm-skipped = { $n ->
+    [one] Um ficheiro não pode ser renomeado e mantém o nome.
+   *[other] { $count } ficheiros não podem ser renomeados e mantêm o nome.
+}
+batch-rename-back = Voltar
+batch-rename-changed = Os ficheiros mudaram desde a pré-visualização: verifique a nova pré-visualização.
+batch-rename-done = { $n ->
+    [one] Um ficheiro renomeado
+   *[other] { $count } ficheiros renomeados
+}
+batch-rename-undone = { $n ->
+    [one] Um ficheiro voltou ao nome anterior
+   *[other] { $count } ficheiros voltaram ao nome anterior
+}
+rename-preset-no-name = Escreva um nome para a predefinição.
+rename-problem-taken = Esse nome já existe.
+rename-problem-duplicate = Outro ficheiro receberia o mesmo nome.
+rename-problem-missing = O ficheiro já não está lá.
+rename-problem-not-local = Não é um ficheiro deste computador.
+rename-problem-group = Fica com um ficheiro do mesmo nome que não pode ser renomeado.
+rename-problem-shared-sidecar = Fica: o seu ficheiro XMP também pertence a um ficheiro que não é renomeado.
+rename-problem-split = Fica: os ficheiros com este nome receberiam nomes diferentes.
+rename-problem-notes-there = A biblioteca guarda notas de uma imagem com esse nome.
+rename-problem-hidden = Um nome começado por . ou $ esconderia a imagem da biblioteca.
+rename-notes-there = A biblioteca guarda notas de { $name } (uma imagem que esteve aí): nada foi renomeado.
+rename-no-library = Renomear precisa de uma biblioteca guardada: nada foi renomeado.
+rename-recover-undecided = O registo de uma renomeação em lote na biblioteca não pode ser lido, por isso as renomeações em { $path } ficam como estão: veja ambos antes de o remover.
+library-rename-pending = Uma renomeação em lote parada a meio tem de ser terminada primeiro: inicie o AlbumCraft de novo e depois mova a biblioteca.
+rename-problem-name-in-use = Outros ficheiros já têm esse nome com outra extensão.
+rename-problem-spaces = Um nome não pode começar nem acabar com um espaço.
+rename-problem-no-stem = O nome ficaria vazio.
+rename-failed = Não foi possível renomear { $path }: { $error }
+rename-changed = { $name } mudou desde a pré-visualização: veja de novo.
+rename-stranded = Alguns ficheiros não puderam ser repostos: { $list }. A lista está em { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Localizar e substituir
+batch-rename-mode-camera = Numeração da câmara
+batch-camera-label = Câmara:
+batch-camera-none = Escolher uma câmara
+batch-camera-edit = Editar…
+batch-camera-new = Nova câmara…
+batch-camera-no-profiles = Crie primeiro uma câmara: os nomes que dá (como DSC_####), o início dos novos nomes e o ciclo.
+batch-camera-counter = Contador: ciclo { $cycle }, foto { $frame }
+batch-camera-counter-date = Contador: ciclo { $cycle }, foto { $frame } ({ $date })
+batch-camera-counter-none = O contador ainda não está definido.
+batch-camera-learn = Ler o contador destas imagens
+batch-camera-learned = Encontrado: ciclo { $cycle }, foto { $frame }. Nomes renomeados: { $renamed } · nomes da câmara: { $camera } · deixados de fora: { $other }.
+batch-camera-learned-nothing = Estas imagens não dão nenhum contador: nenhuma tem um nome renomeado ou uma data.
+batch-camera-use-counter = Usar este contador
+batch-camera-counter-set = Contador definido: ciclo { $cycle }, foto { $frame }.
+batch-camera-start = Ciclo da primeira imagem:
+batch-camera-start-auto = Automático
+batch-camera-start-auto-hint = Voltar a tirar o ciclo do contador da câmara
+batch-camera-from-counter = (do contador)
+batch-camera-span = As imagens vão do ciclo { $first } ao { $last }.
+batch-camera-checked = Verifiquei o ciclo
+batch-camera-checked-counter = Verifiquei o contador
+batch-camera-check-first = Verifique primeiro o ciclo.
+batch-camera-name = Nome
+batch-camera-make = Marca
+batch-camera-model = Modelo
+batch-camera-serial = Número de série
+batch-camera-from-pictures = Das imagens
+batch-camera-patterns = Nomes da câmara
+batch-camera-patterns-hint = Os nomes que a câmara dá, # para cada algarismo, separados por vírgulas: DSC_####, _DSC####
+batch-camera-prefix = Os novos nomes começam por
+batch-camera-cycle-digits = Algarismos do ciclo
+batch-camera-first-cycle = Primeiro ciclo
+batch-camera-example = Exemplo: { $from } → { $to }
+batch-camera-set-counter = Definir o contador:
+batch-camera-cycle = ciclo
+batch-camera-frame = foto
+batch-camera-set = Definir
+batch-camera-clear-counter = Limpar
+batch-camera-save = Guardar câmara
+batch-camera-delete = Eliminar câmara
+batch-camera-confirm-counter = O contador da câmara ficará no ciclo { $cycle }, foto { $frame }.
+camera-check-pattern = Indique os nomes da câmara com um # para cada algarismo, como DSC_####.
+camera-check-digits = Todos os padrões precisam do mesmo número de #.
+camera-check-cycle = O número do ciclo tem de 1 a 4 algarismos.
+camera-check-name = Dê um nome à câmara.
+camera-check-same-name = Outra câmara tem esse nome.
+camera-cycle-too-big = O ciclo { $cycle } precisa de mais algarismos do que o perfil dá.
+camera-doubt-no-counter = O contador desta câmara ainda não está definido: verifique o ciclo inicial.
+camera-doubt-older = Algumas imagens são mais antigas do que o contador da câmara: verifique o ciclo inicial.
+camera-doubt-reset = O número desce de { $after } para { $then }: a numeração da câmara pode ter sido reiniciada. Verifique os ciclos.
+camera-doubt-same-frame = A fotografia { $frame } está lá duas vezes (cópias em duas pastas, ou outra câmara): ambas recebem o mesmo ciclo. Verifique-as.
+camera-doubt-bodies = Estas imagens vêm de vários corpos deste modelo ({ $bodies } números de série), com contagens separadas: dê um número de série à câmara, ou verifique os ciclos.
+camera-doubt-no-serial = Imagens sem o número de série da câmara: { $pictures }. Verifique que vêm desta câmara.
+camera-doubt-out-of-order = Imagens renomeadas fora de ordem por data: { $pictures }. Verifique o contador.
+camera-doubt-no-date = Nomes da câmara sem data de captura, deixados de fora: { $pictures }. O contador pode ficar demasiado baixo.
+camera-doubt-same-second = Nomes da câmara tirados no mesmo segundo que o mais alto renomeado, sem fração de segundo para os ordenar: { $pictures }. O contador pode ficar um ciclo demasiado alto.
+rename-problem-no-number = O nome não segue o padrão da câmara.
+rename-problem-other-camera = Tirada com outra câmara.
+rename-problem-no-date = Sem data de captura: o seu lugar na contagem da câmara não é conhecido.
+rename-problem-disagree = O ficheiro raw e o seu JPEG não concordam na data, na câmara ou no número de série.
+batch-rename-intro-camera = { $n ->
+    [one] Nomear uma imagem segundo a numeração da sua câmara: um prefixo, o ciclo (quantas vezes o contador da câmara deu a volta) e o número da câmara. Um raw e o seu JPEG recebem o mesmo nome.
+   *[other] Nomear { $count } imagens segundo a numeração da sua câmara: um prefixo, o ciclo (quantas vezes o contador da câmara deu a volta) e o número da câmara. Um raw e o seu JPEG recebem o mesmo nome.
+}
+rename-journal-failed = Não foi possível guardar a lista de renomeações ({ $error }): nada foi renomeado.
+rename-recover-unreadable = A lista de renomeações { $path } não pode ser lida: verifique-a antes de a apagar.
+rename-recover-kept = Algumas renomeações interrompidas não puderam ser concluídas sem adivinhar: { $list }. A lista está em { $path }.
+rename-recover-missing = { $name } não está onde foi deixado
+rename-recover-taken = { $name } está ocupado por outro ficheiro
+rename-recover-twice = { $name } tem vários nomes
+rename-undo-unknown = Esta renomeação não é conhecida da biblioteca (já não pode ser desfeita).
+rename-undo-twice = Esta renomeação já foi desfeita.
+rename-undo-undo = Um Desfazer não pode ser desfeito: renomeie os ficheiros de novo.
+rename-undo-changed = { $name } mudou desde a renomeação: fica como está.
+rename-undo-gone = { $name } já não está na biblioteca.
+rename-unsafe-disk = este disco não consegue renomear um ficheiro sem o risco de substituir outro ({ $error })
+rename-twice = { $name } aparece duas vezes na lista.
+rename-not-saved = Os ficheiros foram renomeados mas a biblioteca não pôde ser guardada ({ $error }): o AlbumCraft conclui no próximo arranque.
+batch-rename-undo-sidecars = { $n ->
+    [one] Um ficheiro XMP foi reescrito desde a renomeação ({ $names }). Desfazer devolve-o tal como está agora.
+   *[other] { $n } ficheiros XMP foram reescritos desde a renomeação ({ $names }). Desfazer devolve-os tal como estão agora.
+}
+
 ## Stacks
 info-stack = Pilha
 stack-open = Abrir pilha
@@ -2339,3 +2505,102 @@ print-colours-hint = { $n ->
     [one] O driver tem um perfil de cor.
    *[other] O driver tem { $n } perfis de cor; o CUPS usa o do tipo de papel e da qualidade definidos para esta impressora nas configurações do sistema.
 }
+
+## Named imports (core)
+import-name-no-camera = O perfil de câmara escolhido para os nomes já não existe: escolha outro.
+import-name-no-cameras = Ainda não há nenhum perfil de câmara: crie primeiro um em Mudar o nome das imagens…
+import-name-no-preset = Não há nenhuma predefinição de nomes chamada { $name }.
+import-name-preset-camera = A predefinição { $name } indica um perfil de câmara que já não existe: altere a predefinição.
+import-reason-taken = Já existe um ficheiro com esse nome na pasta.
+import-reason-twice = Outra imagem receberia o mesmo nome.
+import-reason-in-use = Já existem imagens com esse nome na pasta, ou outra imagem também o recebe.
+import-reason-notes = A biblioteca guarda notas de uma imagem com esse nome nesse local.
+import-reason-no-profile = Nenhum perfil de câmara corresponde sem dúvida: escolha um.
+import-reason-unknown-profile = O seu perfil de câmara já não existe.
+import-reason-unsupported = { $name } não pode ser importado por esta versão, e a imagem não é separada dele.
+import-reason-unreadable = { $name } não pode ser lido no cartão.
+import-reason-in-library = A biblioteca já tem estas imagens.
+import-reason-imported = Uma importação anterior copiou estas imagens.
+import-reason-partly = A biblioteca tem alguns destes ficheiros, não todos: copie a imagem inteira ou deixe-a.
+import-dest-bad = O destino tem de ser o caminho completo de uma pasta dentro de uma pasta existente.
+import-dest-name = O nome da pasta de destino não pode ser lido como texto: escolha outro.
+import-dest-parent = Não é possível usar { $folder }: { $error }
+import-dest-unreadable = Não é possível ler a pasta { $folder }: { $error }
+import-dest-not-folder = { $folder } não é uma pasta.
+import-dest-overlap = O destino não pode estar dentro da pasta de origem nem contê-la.
+import-name-no-library = Dar nomes ao importar precisa de uma biblioteca guardada.
+import-source-bad = A origem tem de ser o caminho completo de uma pasta.
+import-source-unreadable = Não é possível ler { $folder }: { $error }
+import-source-not-folder = { $folder } não é uma pasta.
+import-files-unknown = Não são imagens da origem: { $files }
+import-commit-unreadable = Não é possível ler o registo { $path }: veja-o antes de o apagar.
+import-busy = Está a decorrer outra importação para esta biblioteca: tente de novo quando terminar.
+import-stale = Algo mudou desde a pré-visualização (um ficheiro, um nome, o contador de uma câmara): veja a nova pré-visualização.
+import-confirm = Verifique primeiro as dúvidas da numeração da câmara e confirme-as.
+import-conflicts = { $n } imagens não podem ser copiadas com os nomes mostrados: deixe-as de fora ou mude os nomes.
+import-named-truncated = A pasta tem mais imagens do que uma importação lista: escolha uma pasta mais pequena.
+import-nothing = Nada para copiar.
+import-dest-unsafe = Em { $folder } não é possível dar nome às cópias sem o risco de substituir um ficheiro ({ $error }): escolha uma pasta noutro disco.
+import-source-changed = { $name } mudou no cartão desde a pré-visualização.
+import-source-gone = Já não é possível ler { $name }.
+import-copy-failed = Não foi possível copiar { $name }: { $error }
+import-verify-failed = A cópia de { $name } não é igual ao original: o disco pode estar a falhar.
+import-name-appeared = { $name } apareceu na pasta desde a pré-visualização.
+import-publish-failed = Não foi possível dar o nome a { $name }: { $error }
+import-commit-failed = Não foi possível registar a importação ({ $error }): a imagem foi retirada.
+import-recover-unreadable = Não é possível ler o registo de uma importação em { $path }: veja-o antes de o apagar.
+import-recover-changed = { $path } mudou desde que o AlbumCraft o criou: veja-o antes de o apagar.
+import-recover-unproven = { $path } tem um nome que uma importação reservou, mas o AlbumCraft não o criou: veja-o antes de o apagar.
+import-recover-evidence = O registo { $path } de uma importação não pode ser lido ({ $error }): as suas cópias são mantidas.
+import-library-unreadable = Não foi possível ler a biblioteca durante a importação ({ $error }): as fotos copiadas até agora ficam.
+import-profile-changed = A câmara { $name } foi alterada noutra janela ou programa durante a importação: as fotos copiadas até agora ficam; pré-visualize de novo para importar o resto.
+import-name-claimed = { $name } recebeu notas na biblioteca durante a importação: pré-visualize de novo para importar o resto.
+import-request-reused = O id de pedido { $id } foi usado noutra importação ({ $transaction }): use um id novo para uma importação nova.
+import-unresolved = Uma importação anterior para esta biblioteca não pôde ser concluída; nada é importado até que isto seja verificado:
+import-recovered = O AlbumCraft parou durante esta importação; foi concluída quando a biblioteca voltou a ser aberta.
+library-import-pending = Há uma importação em curso ou parada a meio: deixe-a terminar (ou abra de novo o AlbumCraft) e depois mova a biblioteca.
+
+## Named imports (window)
+import-names = Nomes
+import-names-keep = Manter os nomes do cartão
+import-names-preset = Predefinição de nomes
+import-names-camera = Numeração da câmara
+import-names-replace = Localizar e substituir
+import-names-each-camera = A câmara de cada imagem
+import-names-no-presets = Ainda não há nenhuma predefinição de nomes guardada.
+import-names-no-cameras = Ainda não há perfis de câmara: crie um em Mudar o nome das imagens…
+import-names-find = Localizar
+import-names-replace-with = Substituir por
+import-names-match-case = Diferenciar maiúsculas
+import-names-lower-ext = Extensão em minúsculas
+import-names-jpg = .jpeg como .jpg
+import-names-planning = A calcular os nomes…
+import-names-summary = { $n ->
+    [one] Uma imagem ({ $files } ficheiros) será copiada com o novo nome.
+   *[other] { $n } imagens ({ $files } ficheiros) serão copiadas com os novos nomes.
+}
+import-names-example = { $from } → { $to }
+import-names-counter = { $camera }: { $before } → { $after }
+import-names-dups = { $n ->
+    [one] Uma imagem já está na biblioteca.
+   *[other] { $n } imagens já estão na biblioteca.
+}
+import-names-held = { $n ->
+    [one] Uma imagem não pode ser copiada como previsto: { $why }
+   *[other] { $n } imagens não podem ser copiadas como previsto, por exemplo: { $why }
+}
+import-names-skip = Copiar as outras e deixar essas no cartão
+import-names-doubts = { $camera }: { $doubts }
+import-names-confirm = Verifiquei a numeração: está certa
+import-names-no-undo = Uma importação não pode ser anulada; o seu recibo lista cada cópia.
+import-names-new = Novo nome: { $name }
+import-names-held-one = Fica no cartão: { $why }
+import-named-done = { $n ->
+    [one] Uma imagem ({ $files } ficheiros) copiada para { $path }.
+   *[other] { $n } imagens ({ $files } ficheiros) copiadas para { $path }.
+}
+import-named-held = { $n ->
+    [one] Uma imagem ficou no cartão.
+   *[other] { $n } imagens ficaram no cartão.
+}
+import-named-failed = A importação não começou: { $error }

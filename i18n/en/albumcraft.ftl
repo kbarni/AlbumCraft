@@ -2297,6 +2297,172 @@ settings-faces-excluded-none = Nothing is left out. Right-click pictures or a fo
 settings-faces-excluded-remove-hint = Look for faces here again
 movie-encode-failed = The movie could not be made: { $error }
 
+## Batch rename
+ctx-batch-rename = Rename pictures…
+ctx-batch-rename-hint = Find and replace text in the names of the selected pictures, with a preview
+folder-batch-rename = Rename pictures…
+batch-rename-title = Rename pictures
+batch-rename-intro = { $n ->
+    [one] Find text in the name of one picture and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with it.
+   *[other] Find text in the names of { $count } pictures and replace it. Files of the same name (a raw file and its JPEG) and XMP sidecars are renamed with them.
+}
+batch-rename-no-files = Sample pictures and server pictures can't be renamed.
+batch-rename-preset = Preset:
+batch-rename-preset-none = No preset
+batch-rename-preset-empty = No preset saved yet
+batch-rename-preset-name = Preset name
+batch-rename-preset-save = Save preset
+batch-rename-preset-saved = Preset { $name } saved
+batch-rename-preset-delete = Delete preset
+batch-rename-find = Find:
+batch-rename-replace = Replace with:
+batch-rename-match-case = Match case
+batch-rename-lower-ext = Lower-case extensions (.JPG → .jpg)
+batch-rename-jpeg = Write .jpeg as .jpg
+batch-rename-jpeg-hint = Only the name changes: the file is not converted.
+batch-rename-will = { $n ->
+    [one] One file to rename
+   *[other] { $count } files to rename
+}
+batch-rename-unchanged = { $n ->
+    [one] one unchanged
+   *[other] { $count } unchanged
+}
+batch-rename-skipped = { $n ->
+    [one] one can't be renamed
+   *[other] { $count } can't be renamed
+}
+batch-rename-unchanged-row = unchanged
+batch-rename-companion = same name
+batch-rename-sidecar = sidecar
+batch-rename-case = letter case only
+batch-rename-nothing = Type the text to find, or choose an extension option.
+batch-rename-button = Rename
+batch-rename-confirm = { $n ->
+    [one] Rename one file?
+   *[other] Rename { $count } files?
+}
+batch-rename-confirm-safe = No file is replaced, and you can undo it.
+batch-rename-confirm-skipped = { $n ->
+    [one] One file can't be renamed and keeps its name.
+   *[other] { $count } files can't be renamed and keep their names.
+}
+batch-rename-back = Back
+batch-rename-changed = The files changed since the preview: check the new preview.
+batch-rename-done = { $n ->
+    [one] Renamed one file
+   *[other] Renamed { $count } files
+}
+batch-rename-undone = { $n ->
+    [one] One file has its old name again
+   *[other] { $count } files have their old names again
+}
+rename-preset-no-name = Type a name for the preset.
+rename-problem-taken = That name is already taken.
+rename-problem-duplicate = Another file would get the same name.
+rename-problem-missing = The file is not there any more.
+rename-problem-not-local = Not a file on this computer.
+rename-problem-group = Stays with a file of the same name that can't be renamed.
+rename-problem-shared-sidecar = Stays: its XMP sidecar also belongs to a file that is not renamed.
+rename-problem-split = Stays: the files of this name would get different names.
+rename-problem-notes-there = The library keeps notes for a picture of that name.
+rename-problem-hidden = A name starting with . or $ would hide the picture from the library.
+rename-notes-there = The library keeps notes for { $name } (a picture once there): nothing was renamed.
+rename-no-library = Renaming needs a library that is saved: nothing was renamed.
+rename-recover-undecided = The library's record of a batch rename can't be read, so the renames in { $path } are left as they are: look at both before removing it.
+library-rename-pending = A batch rename stopped half way must be finished first: start AlbumCraft again, then move the library.
+rename-problem-name-in-use = Other files already have that name with another extension.
+rename-problem-spaces = A name can't start or end with a space.
+rename-problem-no-stem = The name would be empty.
+rename-failed = Could not rename { $path }: { $error }
+rename-changed = { $name } changed since the preview: look again.
+rename-stranded = Some files could not be put back: { $list }. The list is in { $journal }.
+
+## Batch rename: camera numbering
+batch-rename-mode-replace = Find and replace
+batch-rename-mode-camera = Camera numbering
+batch-camera-label = Camera:
+batch-camera-none = Choose a camera
+batch-camera-edit = Edit…
+batch-camera-new = New camera…
+batch-camera-no-profiles = Make a camera first: the names it gives (like DSC_####), how the new names start, and the cycle.
+batch-camera-counter = Counter: cycle { $cycle }, frame { $frame }
+batch-camera-counter-date = Counter: cycle { $cycle }, frame { $frame } ({ $date })
+batch-camera-counter-none = The counter is not set yet.
+batch-camera-learn = Read the counter from these pictures
+batch-camera-learned = Found: cycle { $cycle }, frame { $frame }. Renamed names: { $renamed } · camera names: { $camera } · left out: { $other }.
+batch-camera-learned-nothing = These pictures give no counter: none has a renamed name or a date.
+batch-camera-use-counter = Use this counter
+batch-camera-counter-set = Counter set: cycle { $cycle }, frame { $frame }.
+batch-camera-start = Cycle of the first picture:
+batch-camera-start-auto = Automatic
+batch-camera-start-auto-hint = Take the cycle from the camera's counter again
+batch-camera-from-counter = (from the counter)
+batch-camera-span = The pictures go from cycle { $first } to { $last }.
+batch-camera-checked = I checked the cycle
+batch-camera-checked-counter = I checked the counter
+batch-camera-check-first = Check the cycle first.
+batch-camera-name = Name
+batch-camera-make = Make
+batch-camera-model = Model
+batch-camera-serial = Serial number
+batch-camera-from-pictures = From the pictures
+batch-camera-patterns = Camera's names
+batch-camera-patterns-hint = The names the camera gives, # for each digit, separated by commas: DSC_####, _DSC####
+batch-camera-prefix = New names start with
+batch-camera-cycle-digits = Cycle digits
+batch-camera-first-cycle = First cycle
+batch-camera-example = Example: { $from } → { $to }
+batch-camera-set-counter = Set the counter:
+batch-camera-cycle = cycle
+batch-camera-frame = frame
+batch-camera-set = Set
+batch-camera-clear-counter = Clear
+batch-camera-save = Save camera
+batch-camera-delete = Delete camera
+batch-camera-confirm-counter = The camera's counter will then be at cycle { $cycle }, frame { $frame }.
+camera-check-pattern = Give the camera's names with a # for each digit, like DSC_####.
+camera-check-digits = Every pattern needs the same number of #.
+camera-check-cycle = The cycle number has 1 to 4 digits.
+camera-check-name = Give the camera a name.
+camera-check-same-name = Another camera has that name.
+camera-cycle-too-big = Cycle { $cycle } needs more digits than the profile gives.
+camera-doubt-no-counter = This camera's counter is not set yet: check the starting cycle.
+camera-doubt-older = Some pictures are older than the camera's counter: check the starting cycle.
+camera-doubt-reset = The number falls from { $after } to { $then }: the camera's numbering may have been reset. Check the cycles.
+camera-doubt-same-frame = Frame { $frame } is there twice (copies in two folders, or another camera): both get the same cycle. Check them.
+camera-doubt-bodies = These pictures come from several camera bodies of this model ({ $bodies } serial numbers), whose counts are apart: give the camera a serial number, or check the cycles.
+camera-doubt-no-serial = Pictures that don't give the camera's serial number: { $pictures }. Check they come from this camera.
+camera-doubt-out-of-order = Renamed pictures out of order by date: { $pictures }. Check the counter.
+camera-doubt-no-date = Camera names without a date taken, left out: { $pictures }. The counter may be too low.
+camera-doubt-same-second = Camera names taken in the same second as the highest renamed one, without the fraction of a second to order them: { $pictures }. The counter may be one cycle too high.
+rename-problem-no-number = The name doesn't follow the camera's pattern.
+rename-problem-other-camera = Taken with another camera.
+rename-problem-no-date = No date taken: its place in the camera's count is not known.
+rename-problem-disagree = The raw file and its JPEG don't agree on the date, the camera or its serial number.
+batch-rename-intro-camera = { $n ->
+    [one] Name one picture by its camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+   *[other] Name { $count } pictures by their camera's numbering: a prefix, the cycle (how many times the camera's counter went round) and the camera's own number. A raw file and its JPEG get the same name.
+}
+rename-journal-failed = Could not keep the list of renames ({ $error }): nothing was renamed.
+rename-recover-unreadable = The list of renames { $path } can't be read: look at it before removing it.
+rename-recover-kept = Some renames stopped half way could not be finished without guessing: { $list }. The list is in { $path }.
+rename-recover-missing = { $name } is not where it was left
+rename-recover-taken = { $name } is taken by another file
+rename-recover-twice = { $name } is under several names
+rename-undo-unknown = This rename is not known to the library (it can't be undone any more).
+rename-undo-twice = This rename was undone already.
+rename-undo-undo = An Undo can't be undone: rename the files again instead.
+rename-undo-changed = { $name } changed since it was renamed: it is left as it is.
+rename-undo-gone = { $name } is not in the library any more.
+rename-unsafe-disk = this disk can't rename a file without the risk of replacing another one ({ $error })
+rename-twice = { $name } is listed twice.
+rename-not-saved = The files were renamed but the library could not be saved ({ $error }): AlbumCraft finishes it when it starts again.
+batch-rename-undo-sidecars = { $n ->
+    [one] An XMP sidecar was written since the rename ({ $names }). Undo puts it back as it is now.
+   *[other] { $n } XMP sidecars were written since the rename ({ $names }). Undo puts them back as they are now.
+}
+
 ## Stacks
 info-stack = Stack
 stack-open = Open stack
@@ -2347,3 +2513,102 @@ print-colours-hint = { $n ->
     [one] The driver has one colour profile.
    *[other] The driver has { $n } colour profiles; CUPS uses the one for the paper type and quality set for this printer in the system's settings.
 }
+
+## Named imports (core)
+import-name-no-camera = The camera profile chosen for the names is not there any more: choose another one.
+import-name-no-cameras = There is no camera profile yet: make one in Rename pictures… first.
+import-name-no-preset = There is no rename preset named { $name }.
+import-name-preset-camera = The preset { $name } names a camera profile that is not there any more: change the preset.
+import-reason-taken = A file of that name is in the folder already.
+import-reason-twice = Another picture would get the same name.
+import-reason-in-use = Pictures of that name are in the folder already, or another picture gets it too.
+import-reason-notes = The library keeps notes for a picture of that name there.
+import-reason-no-profile = No camera profile fits without doubt: choose one.
+import-reason-unknown-profile = Its camera profile is not there any more.
+import-reason-unsupported = { $name } can't be imported by this version, and the picture is not split from it.
+import-reason-unreadable = { $name } can't be read on the card.
+import-reason-in-library = The library has these pictures already.
+import-reason-imported = An earlier import copied these pictures.
+import-reason-partly = The library has some of these files, not all: copy the whole picture, or leave it.
+import-dest-bad = The destination must be a full folder path in an existing folder.
+import-dest-name = The destination folder's name can't be read as text: choose another one.
+import-dest-parent = { $folder } can't be used: { $error }
+import-dest-unreadable = The folder { $folder } can't be read: { $error }
+import-dest-not-folder = { $folder } is not a folder.
+import-dest-overlap = The destination can't be inside the folder imported from, or hold it.
+import-name-no-library = Naming while importing needs a library that is saved.
+import-source-bad = The source must be a full folder path.
+import-source-unreadable = { $folder } can't be read: { $error }
+import-source-not-folder = { $folder } is not a folder.
+import-files-unknown = Not pictures of the source: { $files }
+import-commit-unreadable = The record { $path } can't be read: look at it before removing it.
+import-busy = Another import into this library is running: try again when it ends.
+import-stale = Something changed since the preview (a file, a name, a camera's counter): look at the new preview.
+import-confirm = Check the camera numbering's doubts and confirm them first.
+import-conflicts = { $n } pictures can't be copied under the names shown: leave them out, or change the names.
+import-named-truncated = The folder has more pictures than one import lists: choose a smaller folder.
+import-nothing = Nothing to copy.
+import-dest-unsafe = Copies can't be named in { $folder } without the risk of replacing a file ({ $error }): choose a folder on another disk.
+import-source-changed = { $name } changed on the card since the preview.
+import-source-gone = { $name } can't be read any more.
+import-copy-failed = { $name } could not be copied: { $error }
+import-verify-failed = The copy of { $name } is not the same as the original: the disk may be failing.
+import-name-appeared = { $name } appeared in the folder since the preview.
+import-publish-failed = { $name } could not be given its name: { $error }
+import-commit-failed = The import could not be recorded ({ $error }): the picture was taken back.
+import-recover-unreadable = The record of an import in { $path } can't be read: look at it before removing it.
+import-recover-changed = { $path } changed since AlbumCraft made it: look at it before removing it.
+import-recover-unproven = { $path } is at a name an import reserved, but AlbumCraft did not make it: look at it before removing it.
+import-recover-evidence = The record { $path } of an import can't be read ({ $error }): its copies are kept.
+import-library-unreadable = The library could not be read during the import ({ $error }): the pictures copied so far stay.
+import-profile-changed = The camera { $name } was changed in another window or program during the import: the pictures copied so far stay; preview again to import the rest.
+import-name-claimed = { $name } got notes in the library during the import: preview again to import the rest.
+import-request-reused = The request id { $id } was used for another import ({ $transaction }): use a new id for a new import.
+import-unresolved = An earlier import into this library could not be finished; nothing is imported until these are looked at:
+import-recovered = AlbumCraft stopped during this import; it was finished when the library was opened again.
+library-import-pending = An import is under way or stopped half way: let it end (or start AlbumCraft again), then move the library.
+
+## Named imports (window)
+import-names = Names
+import-names-keep = Keep the card's names
+import-names-preset = Rename preset
+import-names-camera = Camera numbering
+import-names-replace = Find and replace
+import-names-each-camera = Each picture's own camera
+import-names-no-presets = No rename preset is saved yet.
+import-names-no-cameras = No camera profile yet: make one in Rename pictures…
+import-names-find = Find
+import-names-replace-with = Replace with
+import-names-match-case = Match case
+import-names-lower-ext = Lower-case extension
+import-names-jpg = .jpeg as .jpg
+import-names-planning = Working out the names…
+import-names-summary = { $n ->
+    [one] One picture ({ $files } files) will be copied under its new name.
+   *[other] { $n } pictures ({ $files } files) will be copied under their new names.
+}
+import-names-example = { $from } → { $to }
+import-names-counter = { $camera }: { $before } → { $after }
+import-names-dups = { $n ->
+    [one] One picture is in the library already.
+   *[other] { $n } pictures are in the library already.
+}
+import-names-held = { $n ->
+    [one] One picture can't be copied as planned: { $why }
+   *[other] { $n } pictures can't be copied as planned, for example: { $why }
+}
+import-names-skip = Copy the others and leave those on the card
+import-names-doubts = { $camera }: { $doubts }
+import-names-confirm = I checked the numbering: it is right
+import-names-no-undo = An import can't be undone; its receipt lists every copy.
+import-names-new = New name: { $name }
+import-names-held-one = Stays on the card: { $why }
+import-named-done = { $n ->
+    [one] One picture ({ $files } files) copied into { $path }.
+   *[other] { $n } pictures ({ $files } files) copied into { $path }.
+}
+import-named-held = { $n ->
+    [one] One picture stayed on the card.
+   *[other] { $n } pictures stayed on the card.
+}
+import-named-failed = The import did not start: { $error }
