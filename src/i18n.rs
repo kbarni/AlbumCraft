@@ -73,8 +73,7 @@ fn translate(key: &str, args: &[(&'static str, String)]) -> Option<String> {
 pub fn set_language(language: &str) {
     // tests read English and run side by side: a reload starts the shared loader over with
     // Fluent's direction marks on until `load` turns them off, and another test reading a text
-    // meanwhile got them (seen failing `arguments_are_not_isolated` and
-    // `core_messages_match_the_english_file` on CI)
+    // meanwhile got them
     if cfg!(test) {
         return;
     }

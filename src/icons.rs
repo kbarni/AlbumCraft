@@ -45,6 +45,7 @@ icons! {
     MAIL = "mail" "\u{e159}";
     MAP = "map" "\u{e55b}";
     MENU = "menu" "\u{e5d2}";
+    MIRROR = "flip" "\u{e3e8}";
     MOVIE = "movie" "\u{e404}";
     MUSIC = "music_note" "\u{e405}";
     PALETTE = "palette" "\u{e40a}";
