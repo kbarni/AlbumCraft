@@ -39,10 +39,29 @@ impl Effect {
     }
 }
 
+/// Which way a picture is mirrored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axis {
+    /// Left and right change places.
+    Horizontal,
+    /// Top and bottom change places.
+    Vertical,
+}
+
+impl Axis {
+    pub fn other(self) -> Axis {
+        match self {
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => Axis::Horizontal,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EditOp {
     /// Quarter turns clockwise (negative = counter-clockwise).
     Rotate(i32),
+    Mirror(Axis),
     /// Normalized rectangle x0, y0, x1, y1 of the image at this point of the stack.
     Crop([f32; 4]),
     /// Small rotation in degrees, zoomed so no empty corners show.
@@ -76,6 +95,8 @@ impl EditOp {
             EditOp::Rotate(n) if n.rem_euclid(4) == 2 => "Rotate 180°".into(),
             EditOp::Rotate(n) if *n > 0 => "Rotate right".into(),
             EditOp::Rotate(_) => "Rotate left".into(),
+            EditOp::Mirror(Axis::Horizontal) => "Mirror horizontally".into(),
+            EditOp::Mirror(Axis::Vertical) => "Mirror vertically".into(),
             EditOp::Crop(_) => "Crop".into(),
             EditOp::Straighten(a) => format!("Straighten {a:+.1}°"),
             EditOp::Perspective { vertical, horizontal } => match (*vertical != 0.0, *horizontal != 0.0) {
@@ -304,6 +325,14 @@ pub fn apply(mut img: RgbaImage, op: &EditOp) -> RgbaImage {
             3 => imageops::rotate270(&img),
             _ => img,
         },
+        EditOp::Mirror(Axis::Horizontal) => {
+            imageops::flip_horizontal_in_place(&mut img);
+            img
+        }
+        EditOp::Mirror(Axis::Vertical) => {
+            imageops::flip_vertical_in_place(&mut img);
+            img
+        }
         EditOp::Crop(r) => {
             let (x0, y0, x1, y1) = rect_px(&img, *r);
             imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image()

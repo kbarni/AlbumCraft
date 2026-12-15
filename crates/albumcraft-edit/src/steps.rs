@@ -1,6 +1,6 @@
 //! Editing a picture's list of edit steps the way the editor's panels do. The list is a recipe
 //! with a fixed order, not a history: the steps that move or cut the picture first (turn,
-//! straighten, perspective, crop), then the colours (adjustment, look), then what is drawn on or
+//! mirror, straighten, perspective, crop), then the colours (adjustment, look), then what is drawn on or
 //! around the picture (vignette, rounded corners, border, text, shadow). There is one step of
 //! each kind (only texts and red-eye fixes can be several), changed where it stands; a new step
 //! goes to its place in that order (`rank`), wherever it is added from.
@@ -12,7 +12,7 @@
 
 use crate::decor::Decor;
 use crate::develop::Adjust;
-use crate::imaging::EditOp;
+use crate::imaging::{Axis, EditOp};
 use crate::looks::Look;
 
 fn last(edits: &[EditOp], is: impl Fn(&EditOp) -> bool) -> Option<usize> {
@@ -23,7 +23,8 @@ fn last(edits: &[EditOp], is: impl Fn(&EditOp) -> bool) -> Option<usize> {
 /// they were added).
 pub fn rank(op: &EditOp) -> u8 {
     match op {
-        EditOp::Rotate(_) => 0,
+        // the way up and round: the turn, then the mirror
+        EditOp::Rotate(_) | EditOp::Mirror(_) => 0,
         EditOp::Straighten(_) => 1,
         EditOp::Perspective { .. } => 2,
         EditOp::Crop(_) => 3,
@@ -49,13 +50,13 @@ fn place(edits: &[EditOp], rank_of_new: u8) -> usize {
 pub fn in_order(edits: &[EditOp]) -> bool {
     edits.windows(2).all(|w| {
         let (a, b) = (rank(&w[0]), rank(&w[1]));
-        a < b || (a == b && matches!(a, 4 | 5 | 8 | 12))
+        a < b || (a == b && (matches!(a, 4 | 5 | 8 | 12) || matches!(w, [EditOp::Rotate(_), EditOp::Mirror(_)])))
     })
 }
 
 /// Steps that move or cut the picture (the others only change colours or draw on it).
 fn is_geometry(op: &EditOp) -> bool {
-    matches!(op, EditOp::Rotate(_) | EditOp::Crop(_) | EditOp::Straighten(_) | EditOp::Perspective { .. } | EditOp::Redeye(_))
+    matches!(op, EditOp::Rotate(_) | EditOp::Mirror(_) | EditOp::Crop(_) | EditOp::Straighten(_) | EditOp::Perspective { .. } | EditOp::Redeye(_))
 }
 
 /// The picture's adjustment (all neutral when it has none).
@@ -260,6 +261,9 @@ pub fn turn(edits: &mut Vec<EditOp>, dir: i32) {
             }
             EditOp::Crop(r) | EditOp::Redeye(r) => *r = turn_rect(*r, dir),
             EditOp::Perspective { vertical, horizontal } => (*vertical, *horizontal) = turn_perspective((*vertical, *horizontal), dir),
+            // turned right then mirrored across is mirrored upside down then turned right
+            EditOp::Mirror(axis) if dir % 2 == 1 => *axis = axis.other(),
+            EditOp::Mirror(_) => {}
             // the same whichever way up the picture is
             EditOp::Straighten(_) | EditOp::Adjust(_) | EditOp::Look { .. } => {}
             // older colour steps, some of which depend on the way up: the turn stays after them
@@ -270,12 +274,66 @@ pub fn turn(edits: &mut Vec<EditOp>, dir: i32) {
     edits.insert(i, EditOp::Rotate(if dir == 3 { -1 } else { dir }));
 }
 
-/// Put a step into the list the way the editor would: a turn joins the turn, an adjustment,
+/// A step that moves or cuts the picture, as it is on the picture mirrored along `axis`.
+fn mirror_step(op: &mut EditOp, axis: Axis) {
+    match op {
+        EditOp::Crop(r) | EditOp::Redeye(r) => *r = mirror_rect(*r, axis),
+        EditOp::Straighten(a) => *a = -*a,
+        EditOp::Perspective { vertical, horizontal } => match axis {
+            Axis::Horizontal => *horizontal = -*horizontal,
+            Axis::Vertical => *vertical = -*vertical,
+        },
+        _ => {}
+    }
+}
+
+/// Mirror the picture as it is shown. Like a turn, the mirror goes to the start of the list
+/// (after the turn), and the straighten, perspective, crop and red-eye fixes made since are
+/// mirrored with it; borders and text are not, so a caption stays readable. The same mirror
+/// twice is none, and one each way is half a turn.
+pub fn mirror(edits: &mut Vec<EditOp>, axis: Axis) {
+    let mut i = edits.iter().position(|e| matches!(e, EditOp::Decor(_))).unwrap_or(edits.len());
+    while i > 0 {
+        match &mut edits[i - 1] {
+            EditOp::Mirror(was) => {
+                let half_turn = *was != axis;
+                edits.remove(i - 1);
+                if half_turn {
+                    // only what stands before the mirror: the steps after it are mirrored already
+                    let mut before: Vec<EditOp> = edits.drain(..i - 1).collect();
+                    match before.last_mut() {
+                        Some(EditOp::Rotate(n)) => match (*n + 2).rem_euclid(4) {
+                            0 => {
+                                before.pop();
+                            }
+                            3 => *n = -1,
+                            sum => *n = sum,
+                        },
+                        _ => before.push(EditOp::Rotate(2)),
+                    }
+                    edits.splice(0..0, before);
+                }
+                return;
+            }
+            EditOp::Rotate(_) => break,
+            op @ (EditOp::Crop(_) | EditOp::Redeye(_) | EditOp::Straighten(_) | EditOp::Perspective { .. }) => mirror_step(op, axis),
+            EditOp::Adjust(_) | EditOp::Look { .. } => {}
+            // older colour steps, some of which depend on the side: the mirror stays after them
+            _ => break,
+        }
+        i -= 1;
+    }
+    edits.insert(i, EditOp::Mirror(axis));
+}
+
+/// Put a step into the list the way the editor would: a turn joins the turn, a mirror the
+/// mirror, an adjustment,
 /// look, straighten, perspective, crop, vignette, rounded corners, border or shadow takes the
 /// place of the one the picture has, a text or red-eye fix is added at its place in the order.
 pub fn put(edits: &mut Vec<EditOp>, op: EditOp) {
     match op {
         EditOp::Rotate(n) => turn(edits, n),
+        EditOp::Mirror(axis) => mirror(edits, axis),
         EditOp::Straighten(_) | EditOp::Perspective { .. } => set_geometry(edits, op),
         EditOp::Crop(r) => set_crop(edits, Some(r)),
         EditOp::Adjust(a) => set_adjust(edits, a),
@@ -298,12 +356,22 @@ pub fn merge(edits: &mut Vec<EditOp>, ops: &[EditOp]) {
 }
 
 /// Take the step at `i` out of the list. A turn is taken back as a turn the other way, so that
-/// the crop and perspective made on the turned picture still fit.
+/// the crop and perspective made on the turned picture still fit; so is a mirror.
 pub fn remove_step(edits: &mut Vec<EditOp>, i: usize) {
     match edits.get(i) {
         Some(EditOp::Rotate(n)) => {
             let n = *n;
             turn(edits, -n);
+        }
+        Some(EditOp::Mirror(axis)) => {
+            let mut axis = *axis;
+            edits.remove(i);
+            for op in &mut edits[i..] {
+                match op {
+                    EditOp::Rotate(n) if n.rem_euclid(2) == 1 => axis = axis.other(),
+                    op => mirror_step(op, axis),
+                }
+            }
         }
         Some(_) => {
             edits.remove(i);
@@ -342,32 +410,50 @@ pub fn turn_rect(r: [f32; 4], turns: i32) -> [f32; 4] {
     r
 }
 
-/// Quarter turns made after the crop are moved before it (the crop box turned with them): the
+/// The crop box `r` as it is on the picture mirrored along `axis`.
+pub fn mirror_rect(r: [f32; 4], axis: Axis) -> [f32; 4] {
+    let r = turn_rect(r, 0);
+    match axis {
+        Axis::Horizontal => [1.0 - r[2], r[1], 1.0 - r[0], r[3]],
+        Axis::Vertical => [r[0], 1.0 - r[3], r[2], 1.0 - r[1]],
+    }
+}
+
+/// The turn and the mirror that all the turns and mirrors of the list amount to.
+pub fn orientation(edits: &[EditOp]) -> Vec<EditOp> {
+    let mut v = vec![];
+    for e in edits {
+        match e {
+            EditOp::Rotate(n) => turn(&mut v, *n),
+            EditOp::Mirror(axis) => mirror(&mut v, *axis),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Quarter turns and mirrors made after the crop are moved before it (the crop box with them): the
 /// picture comes out the same, and the crop tool can then show the picture the way up it is.
 pub fn turns_before_crop(edits: &mut Vec<EditOp>) {
     let Some(ci) = last(edits, |e| matches!(e, EditOp::Crop(_))) else { return };
     // only when nothing else that moves the picture comes after the crop
-    if edits[ci + 1..].iter().any(|e| is_geometry(e) && !matches!(e, EditOp::Rotate(_))) {
+    let turns = |e: &EditOp| matches!(e, EditOp::Rotate(_) | EditOp::Mirror(_));
+    if edits[ci + 1..].iter().any(|e| is_geometry(e) && !turns(e)) || !edits[ci + 1..].iter().any(turns) {
         return;
     }
-    let turns: i32 = edits[ci + 1..].iter().map(|e| if let EditOp::Rotate(n) = e { *n } else { 0 }).sum();
-    if !edits[ci + 1..].iter().any(|e| matches!(e, EditOp::Rotate(_))) {
-        return;
-    }
-    let mut i = ci + 1;
-    while i < edits.len() {
-        if matches!(edits[i], EditOp::Rotate(_)) {
-            edits.remove(i);
-        } else {
-            i += 1;
+    let (moved, rest): (Vec<EditOp>, Vec<EditOp>) = edits.drain(ci + 1..).partition(turns);
+    edits.extend(rest);
+    let moved = orientation(&moved);
+    if let EditOp::Crop(r) = &mut edits[ci] {
+        for e in &moved {
+            match e {
+                EditOp::Rotate(n) => *r = turn_rect(*r, *n),
+                EditOp::Mirror(axis) => *r = mirror_rect(*r, *axis),
+                _ => {}
+            }
         }
     }
-    if let EditOp::Crop(r) = &mut edits[ci] {
-        *r = turn_rect(*r, turns);
-    }
-    if turns.rem_euclid(4) != 0 {
-        edits.insert(ci, EditOp::Rotate(turns.rem_euclid(4)));
-    }
+    edits.splice(ci..ci, moved);
 }
 
 /// What the crop tool shows: the picture as it is where the crop cuts it (everything before the
@@ -612,6 +698,78 @@ mod tests {
                 assert!(difference(&want, &apply_all(&img, &wrong)) > difference(&want, &got), "turn {dir}");
             }
         }
+    }
+
+    #[test]
+    fn a_mirror_takes_the_crop_straighten_and_perspective_with_it() {
+        let img = sample_image(3, 240, 160);
+        let geometry = vec![
+            EditOp::Rotate(1),
+            EditOp::Straighten(6.0),
+            EditOp::Perspective { vertical: 0.5, horizontal: -0.3 },
+            EditOp::Crop([0.125, 0.25, 0.75, 1.0]),
+        ];
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let mut after = geometry.clone();
+            after.push(EditOp::Mirror(axis));
+            let want = apply_all(&img, &after);
+            let mut e = geometry.clone();
+            mirror(&mut e, axis);
+            assert!(matches!(e[..2], [EditOp::Rotate(1), EditOp::Mirror(_)]) && in_order(&e), "{e:?}");
+            let got = apply_all(&img, &e);
+            assert!(difference(&want, &got) < 2.0, "{axis:?}: {}", difference(&want, &got));
+            // the straighten the wrong way round would not be the same
+            let mut wrong = e.clone();
+            wrong[2] = EditOp::Straighten(6.0);
+            assert!(difference(&want, &apply_all(&img, &wrong)) > difference(&want, &got), "{axis:?}");
+            // twice, or the step removed: as before
+            let mut twice = e.clone();
+            mirror(&mut twice, axis);
+            remove_step(&mut e, 1);
+            for back in [twice, e] {
+                assert_eq!(back.len(), geometry.len());
+                assert!(difference(&apply_all(&img, &back), &apply_all(&img, &geometry)) < 0.5, "{back:?}");
+            }
+        }
+    }
+
+    /// Any run of turns and mirrors gives the picture that doing them one after the other does,
+    /// in at most one turn and one mirror.
+    #[test]
+    fn turns_and_mirrors_join() {
+        let img = sample_image(3, 60, 40);
+        let moves = [EditOp::Rotate(1), EditOp::Rotate(-1), EditOp::Mirror(Axis::Horizontal), EditOp::Mirror(Axis::Vertical)];
+        for n in 0..256usize {
+            let run: Vec<EditOp> = (0..4).map(|k| moves[(n >> (2 * k)) & 3].clone()).collect();
+            let want = apply_all(&img, &run);
+            let mut e = vec![];
+            for m in &run {
+                put(&mut e, m.clone());
+                assert!(e.len() <= 2 && in_order(&e), "{run:?}: {e:?}");
+            }
+            assert!(apply_all(&img, &e) == want, "{run:?}: {e:?}");
+            assert_eq!(orientation(&run), e);
+            // with a crop and an older colour step in between, moved before the crop
+            let mut e = vec![EditOp::Crop([0.0, 0.0, 0.5, 0.75]), EditOp::Adjust(adj(0.3))];
+            e.extend(run.iter().cloned());
+            let want = apply_all(&img, &e);
+            turns_before_crop(&mut e);
+            assert!(apply_all(&img, &e) == want, "{run:?}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_mirror_leaves_the_effects_and_older_steps_as_they_are() {
+        let mut e = vec![EditOp::Crop([0.0, 0.0, 0.5, 1.0]), EditOp::Decor(text("a"))];
+        mirror(&mut e, Axis::Horizontal);
+        assert_eq!(e, vec![EditOp::Mirror(Axis::Horizontal), EditOp::Crop([0.5, 0.0, 1.0, 1.0]), EditOp::Decor(text("a"))]);
+        // turned right after it: "Rotate right", and the mirror is now the other way
+        turn(&mut e, 1);
+        assert_eq!(e[..2], [EditOp::Rotate(1), EditOp::Mirror(Axis::Vertical)]);
+        // a mirror under an older colour step is taken out, not mirrored back on top of it
+        let mut e = vec![EditOp::Mirror(Axis::Vertical), EditOp::Lucky, EditOp::Crop([0.0, 0.0, 1.0, 0.25])];
+        remove_step(&mut e, 0);
+        assert_eq!(e, vec![EditOp::Lucky, EditOp::Crop([0.0, 0.75, 1.0, 1.0])]);
     }
 
     #[test]
