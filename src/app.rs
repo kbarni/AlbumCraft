@@ -232,6 +232,14 @@ pub enum Undo {
     Faces(Vec<(String, Vec<crate::faces::FaceNote>)>),
     /// Names of face groups and merges as they were (`faces_view`).
     People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)> },
+    /// A person removed (`faces_view`): group names, captions and hidden groups as they were,
+    /// and the names typed on the pictures it changed (by key).
+    PersonRemoved {
+        names: std::collections::BTreeMap<u32, String>,
+        texts: std::collections::BTreeMap<String, (String, String)>,
+        hidden: std::collections::BTreeSet<u32>,
+        typed: Vec<(String, Vec<String>)>,
+    },
     /// The user's stack choices as they were (`Store.unstacked`, `Store.stack_covers`).
     Stacks { unstacked: Vec<String>, covers: Vec<String> },
 }
@@ -2367,6 +2375,16 @@ impl App {
                 self.store.person_merged = merged;
                 self.store.refused_names = refused;
                 self.dirty = true;
+            }
+            Undo::PersonRemoved { names, texts, hidden, typed } => {
+                self.store.person_names = names;
+                self.store.person_texts = texts;
+                self.store.hidden_groups = hidden;
+                for (key, people) in typed {
+                    self.store.meta.entry(key).or_default().people = people;
+                }
+                self.dirty = true;
+                self.people_changed();
             }
             Undo::Tags { meta, parents } => {
                 for (key, tags, not_tags) in meta {

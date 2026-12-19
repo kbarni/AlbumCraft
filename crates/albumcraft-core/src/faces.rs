@@ -472,6 +472,30 @@ pub fn rename_person(store: &mut crate::library::Store, old: Option<&str>, group
     Ok(())
 }
 
+/// Remove a person: the name of the group (`group`, or the one named `name`), the name typed
+/// on pictures, the person's caption and description; the group is hidden so that its faces
+/// do not come back as an unnamed person (they stay found, and can be shown again). Returns
+/// the pictures whose typed names changed, with their names as they were.
+pub fn remove_person(store: &mut crate::library::Store, name: Option<&str>, group: Option<GroupId>) -> Vec<(String, Vec<String>)> {
+    let group = group.map(|g| resolve(store, g)).or_else(|| name.and_then(|n| group_named(store, n, None)));
+    if let Some(g) = group {
+        store.person_names.remove(&g);
+        store.hidden_groups.insert(g);
+    }
+    let mut typed = vec![];
+    if let Some(name) = name {
+        let k = crate::tags::key(name);
+        for (key, m) in store.meta.iter_mut() {
+            if m.people.iter().any(|n| crate::tags::key(n) == k) {
+                typed.push((key.clone(), m.people.clone()));
+                m.people.retain(|n| crate::tags::key(n) != k);
+            }
+        }
+        store.person_texts.remove(&k);
+    }
+    typed
+}
+
 /// The names of the people recognised in one picture.
 pub fn names_in(index: &FaceIndex, store: &crate::library::Store, key: &str) -> Vec<String> {
     let mut names: Vec<String> = index.pictures.get(key).into_iter().flatten().filter_map(|f| name_of(store, f.group?)).map(str::to_string).collect();
@@ -1018,6 +1042,30 @@ mod tests {
         // an unnamed group is named
         rename_person(&mut store, None, Some(9), "Eve").unwrap();
         assert_eq!(store.person_names[&9], "Eve");
+    }
+
+    #[test]
+    fn a_removed_person_is_gone_everywhere() {
+        let mut store = crate::library::Store::default();
+        store.person_names.insert(3, "Jon".into());
+        store.person_names.insert(4, "Anna".into());
+        store.person_merged.insert(7, 3);
+        store.person_texts.insert("jon".into(), ("my brother".into(), String::new()));
+        for (k, names) in [("a.jpg", vec!["jon", "Marc"]), ("b.jpg", vec!["Anna"])] {
+            store.meta.insert(k.into(), crate::library::Meta { people: names.into_iter().map(String::from).collect(), ..Default::default() });
+        }
+        let typed = remove_person(&mut store, Some("Jon"), None);
+        assert_eq!(typed, vec![("a.jpg".to_string(), vec!["jon".to_string(), "Marc".to_string()])]);
+        assert!(!store.person_names.contains_key(&3));
+        assert!(store.hidden_groups.contains(&3), "its faces don't come back unnamed");
+        assert_eq!(store.meta["a.jpg"].people, vec!["Marc".to_string()]);
+        assert_eq!(store.meta["b.jpg"].people, vec!["Anna".to_string()]);
+        assert!(store.person_texts.is_empty());
+        // an unnamed group, by a group merged into it: the group it is now is hidden
+        store.person_merged.insert(8, 5);
+        assert!(remove_person(&mut store, None, Some(8)).is_empty());
+        assert!(store.hidden_groups.contains(&5));
+        assert_eq!(store.person_names[&4], "Anna");
     }
 
     #[test]
