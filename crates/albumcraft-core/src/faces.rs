@@ -556,7 +556,7 @@ struct Saved {
     faces: Vec<SavedFace>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct SavedFace {
     /// The picture (`ai::store::picture_id`, hexadecimal), the face's place and box.
     p: String,
@@ -590,20 +590,31 @@ fn overlap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
 /// What was decided before, for the faces still there: a face whose picture changed keeps its
 /// group when a face of the new analysis is in the same place.
 fn load_groups(path: &std::path::Path, records: &HashMap<FaceId, FaceRecord>) -> Groups {
+    load_saved(path, records).0
+}
+
+/// The saved groups of the faces in `records`, and the saved faces of the pictures not read
+/// this time (left out of face detection, in a folder out of reach, changed and not analysed
+/// again yet): those are kept as they are, so that their faces find their groups again.
+fn load_saved(path: &std::path::Path, records: &HashMap<FaceId, FaceRecord>) -> (Groups, Vec<SavedFace>) {
     let Some(saved) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).filter(|s| s.version == SAVED_VERSION) else {
-        return Groups::default();
+        return (Groups::default(), vec![]);
     };
+    let read: HashSet<u128> = records.keys().map(|id| id.0).collect();
     let mut of = HashMap::new();
+    let mut kept = vec![];
     for f in saved.faces {
         let Ok(pic) = u128::from_str_radix(&f.p, 16) else { continue };
-        if records.get(&(pic, f.i)).is_some_and(|r| overlap(&r.rect, &f.r) >= 0.5) {
+        if !read.contains(&pic) {
+            kept.push(f);
+        } else if records.get(&(pic, f.i)).is_some_and(|r| overlap(&r.rect, &f.r) >= 0.5) {
             of.insert((pic, f.i), f.g);
         }
     }
-    Groups { of, next: saved.next }
+    (Groups { of, next: saved.next }, kept)
 }
 
-fn save_groups(path: &std::path::Path, groups: &Groups, records: &HashMap<FaceId, FaceRecord>) -> Result<(), String> {
+fn save_groups(path: &std::path::Path, groups: &Groups, records: &HashMap<FaceId, FaceRecord>, kept: &[SavedFace]) -> Result<(), String> {
     let mut faces: Vec<SavedFace> = groups
         .of
         .iter()
@@ -611,6 +622,7 @@ fn save_groups(path: &std::path::Path, groups: &Groups, records: &HashMap<FaceId
             let r = records.get(id)?;
             Some(SavedFace { p: format!("{:032x}", id.0), i: id.1, r: r.rect.map(|v| (v * 1e4).round() / 1e4), g: *g })
         })
+        .chain(kept.iter().cloned())
         .collect();
     faces.sort_by(|a, b| (&a.p, a.i).cmp(&(&b.p, b.i)));
     let bytes = serde_json::to_vec(&Saved { version: SAVED_VERSION, next: groups.next, faces }).map_err(|e| e.to_string())?;
@@ -722,19 +734,30 @@ fn apply(d: &Decided, r: &Read) -> (Constraints, HashMap<FaceId, FaceState>) {
 }
 
 /// Faces of named people that lost their group (the analysis was made again from nothing):
-/// those matching the person's reference faces go back to it.
-fn restore_named(r: &Read, before: &mut Groups, refs: &std::collections::BTreeMap<GroupId, Vec<Vec<f32>>>, named: &HashSet<GroupId>, p: &Params) {
-    let present: HashSet<GroupId> = before.of.values().copied().collect();
-    for (g, vs) in refs.iter().filter(|(g, _)| named.contains(g) && !present.contains(g)) {
-        let free: Vec<&Face> = r.faces.iter().filter(|f| !before.of.contains_key(&f.id)).collect();
-        for f in free {
+/// those matching the person's reference faces go back to it, each to the person it matches
+/// best. `present`: the groups that still have faces, among those read or kept in the file
+/// (a person whose pictures are only left out for now has lost nothing).
+fn restore_named(r: &Read, before: &mut Groups, refs: &std::collections::BTreeMap<GroupId, Vec<Vec<f32>>>, named: &HashSet<GroupId>, present: &HashSet<GroupId>, p: &Params) {
+    let lost: Vec<(GroupId, &Vec<Vec<f32>>)> = refs.iter().filter(|(g, _)| named.contains(g) && !present.contains(g)).map(|(g, v)| (*g, v)).collect();
+    if lost.is_empty() {
+        return;
+    }
+    let free: Vec<&Face> = r.faces.iter().filter(|f| !before.of.contains_key(&f.id)).collect();
+    for f in free {
+        let score = |vs: &Vec<Vec<f32>>| {
             let mut sims: Vec<f32> = vs.iter().filter(|v| v.len() == f.vector.len()).map(|v| v.iter().zip(&f.vector).map(|(a, b)| a * b).sum()).collect();
             sims.sort_by(|a, b| b.total_cmp(a));
             let top = &sims[..sims.len().min(p.top)];
-            if !top.is_empty() && top.iter().sum::<f32>() / top.len() as f32 >= p.join {
-                before.of.insert(f.id, *g);
-            }
+            (!top.is_empty()).then(|| top.iter().sum::<f32>() / top.len() as f32)
+        };
+        let best = lost.iter().filter_map(|(g, vs)| Some((*g, score(vs)?))).max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((g, s)) = best
+            && s >= p.join
+        {
+            before.of.insert(f.id, g);
         }
+    }
+    for (g, _) in &lost {
         before.next = before.next.max(g + 1);
     }
 }
@@ -814,10 +837,11 @@ pub fn group(analysis: &Analysis, files: &[crate::geo::FileStamp], d: &Decided, 
     let (c, states) = apply(d, &r);
     let c = &c;
     let path = saved_path(dir, &spec.model);
-    let mut before = load_groups(&path, &r.records);
+    let (mut before, kept) = load_saved(&path, &r.records);
     let refs_file = refs_path(dir, &spec.model);
     let old_refs = std::fs::read(&refs_file).map(|b| decode_refs(&b)).unwrap_or_default();
-    restore_named(&r, &mut before, &old_refs, named, &p);
+    let present: HashSet<GroupId> = before.of.values().chain(kept.iter().map(|f| &f.g)).map(|&g| c.resolve(g)).collect();
+    restore_named(&r, &mut before, &old_refs, named, &present, &p);
     // a number a person made by hand has (a name, a face drawn or imported) is never given to a group
     let used = named.iter().copied().chain(d.notes.iter().filter_map(|(_, n)| match n.s {
         FaceState::Person(g) | FaceState::Added(g) => Some(g),
@@ -836,7 +860,7 @@ pub fn group(analysis: &Analysis, files: &[crate::geo::FileStamp], d: &Decided, 
         }
     }
     if groups != before || !path.exists() {
-        save_groups(&path, &groups, &r.records)?;
+        save_groups(&path, &groups, &r.records, &kept)?;
     }
     // the reference faces follow the named groups; a group that lost every face keeps its old ones
     let mut refs = make_refs(&r, &groups, named);
@@ -930,14 +954,20 @@ mod tests {
         let records: HashMap<FaceId, FaceRecord> = HashMap::from([((7, 0), rec(0.1)), ((7, 1), rec(0.5)), ((9, 0), rec(0.3))]);
         let groups = Groups { of: HashMap::from([((7, 0), 4), ((7, 1), 5), ((9, 0), 4)]), next: 6 };
         let path = saved_path(&dir, "test-1");
-        save_groups(&path, &groups, &records).unwrap();
+        save_groups(&path, &groups, &records, &[]).unwrap();
         assert_eq!(load_groups(&path, &records), groups);
         // picture 7 changed: its first face moved away, the second stayed where it was; picture
         // 9 is gone
         let after: HashMap<FaceId, FaceRecord> = HashMap::from([((7, 0), rec(0.7)), ((7, 1), rec(0.51))]);
-        let kept = load_groups(&path, &after);
+        let (kept, unread) = load_saved(&path, &after);
         assert_eq!(kept.of, HashMap::from([((7, 1), 5)]));
         assert_eq!(kept.next, 6, "group numbers are never given twice");
+        // picture 9 was not read this time (left out of face detection, out of reach): its
+        // face keeps its group in the file, and has it again once read again
+        assert_eq!(unread.iter().map(|f| (f.i, f.g)).collect::<Vec<_>>(), vec![(0, 4)]);
+        save_groups(&path, &kept, &after, &unread).unwrap();
+        let back: HashMap<FaceId, FaceRecord> = HashMap::from([((7, 1), rec(0.51)), ((9, 0), rec(0.3))]);
+        assert_eq!(load_groups(&path, &back).of, HashMap::from([((7, 1), 5), ((9, 0), 4)]));
         // a damaged file is no groups, not an error
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(load_groups(&path, &records), Groups::default());
@@ -1012,13 +1042,35 @@ mod tests {
         assert!(decode_refs(b"ACFREFS1\x03\0\0\0\xff\xff").is_empty(), "a damaged file is nothing, not a crash");
         // everything was analysed again: no groups, but person 3's faces go back to it
         let mut before = Groups::default();
-        restore_named(&r, &mut before, &refs, &named, &p);
+        restore_named(&r, &mut before, &refs, &named, &HashSet::new(), &p);
         assert_eq!(before.of.len(), 5);
         assert!(before.of.values().all(|&g| g == 3) && before.next == 4);
         // an unnamed group's faces are not given back
         let mut before = Groups::default();
-        restore_named(&r, &mut before, &refs, &HashSet::new(), &p);
+        restore_named(&r, &mut before, &refs, &HashSet::new(), &HashSet::new(), &p);
         assert!(before.of.is_empty());
+        // a person whose faces are only out of sight (pictures left out of face detection) has
+        // lost nothing: other faces are not given to them
+        let mut before = Groups::default();
+        restore_named(&r, &mut before, &refs, &named, &HashSet::from([3]), &p);
+        assert!(before.of.is_empty());
+        // two people lost: each face goes to the one it looks most like
+        let other = |x: f32| {
+            let mut v = vec![0.0; 8];
+            v[0] = 0.8;
+            v[2] = 0.6 + x;
+            crate::ai::search::normalise(&mut v);
+            v
+        };
+        let mut refs2 = refs.clone();
+        refs2.insert(8, (0..5).map(|k| other(k as f32 * 0.05)).collect());
+        let mixed: Vec<Face> = faces.iter().cloned().chain((5..8u128).map(|k| Face { id: (k, 0), vector: other(0.02 * k as f32), good: true })).collect();
+        let r2 = Read { faces: mixed, ..r };
+        let mut before = Groups::default();
+        restore_named(&r2, &mut before, &refs2, &HashSet::from([3, 8]), &HashSet::new(), &p);
+        assert!((0..5u128).all(|k| before.of.get(&(k, 0)) == Some(&3)), "{:?}", before.of);
+        assert!((5..8u128).all(|k| before.of.get(&(k, 0)) == Some(&8)), "{:?}", before.of);
+        assert_eq!(before.next, 9);
     }
 
     #[test]
