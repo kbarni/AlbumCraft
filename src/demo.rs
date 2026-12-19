@@ -219,6 +219,8 @@ impl App {
             if let Some(e) = self.export.as_mut() {
                 e.skip.insert(4);
                 e.dest = "/home/ana/Pictures/Exports".into();
+                // ALBUMCRAFT_SHOT_FORMAT=<id>: a platform's format chosen (`export::FORMATS`)
+                e.format = std::env::var("ALBUMCRAFT_SHOT_FORMAT").ok().and_then(|f| crate::export::Format::by_id(&f));
             }
         }
         if shot_view == "gallery" {

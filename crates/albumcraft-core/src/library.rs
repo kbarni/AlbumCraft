@@ -610,6 +610,7 @@ impl Store {
             signature: self.export_signature.shows().then(|| self.export_signature.clone()),
             notes: self.export_notes,
             original_colours: self.export_original_colours,
+            format: None,
         }
     }
 }

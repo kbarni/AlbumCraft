@@ -6,7 +6,7 @@
 //! The edit pipeline is `albumcraft-edit`; its modules are re-exported here, and `imaging` adds
 //! reading pictures from files to it.
 
-pub use albumcraft_edit::{auto, decor, develop, geometry, looks, lut, steps};
+pub use albumcraft_edit::{auto, decor, develop, framing, geometry, looks, lut, steps};
 
 pub use albumcraft_ai as ai;
 
