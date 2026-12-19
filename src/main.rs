@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod i18n;
+mod graphics;
 mod app;
 mod backend;
 mod immich_library;
@@ -198,6 +199,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     display::use_x11_if_wayland_is_gone(&mut options, trace);
+    graphics::prefer_dx12_on_windows(&mut options, trace);
     let mut stage = "window setup";
     let result = eframe::run_native(
         "AlbumCraft",
