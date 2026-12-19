@@ -233,7 +233,15 @@ impl App {
         if shot_view == "presets" && self.photos.len() > 3 {
             let id = pick(3);
             let k = self.photos[id].key.clone();
-            self.store.meta.entry(k).or_default().edits.push(EditOp::Look { look: crate::looks::Look::Polaroid, amount: 0.8 });
+            // two presets made from LUTs, kept in memory only (ALBUMCRAFT_SHOT_LUT=1: the picture uses one)
+            for (lut_id, name) in [("d0", "Warm fade"), ("d1", "Bleach bypass")] {
+                if let Some(lut) = demo_lut(lut_id == "d1") {
+                    crate::luts::keep(lut_id, lut);
+                    crate::commands::add_lut_preset(&mut self.store, lut_id, name);
+                }
+            }
+            let look = if std::env::var_os("ALBUMCRAFT_SHOT_LUT").is_some() { crate::looks::Look::Lut { id: "d0".into(), name: "Warm fade".into() } } else { crate::looks::Look::Polaroid };
+            self.store.meta.entry(k).or_default().edits.push(EditOp::Look { look, amount: 0.8 });
             self.open_editor(id);
             self.edit.tab = Tab::Presets;
         }
@@ -627,4 +635,29 @@ impl App {
             raw.events.push(egui::Event::PointerMoved(pos));
         }
     }
+}
+
+/// A made-up LUT for the screenshots: a warm, faded look, or a bleach bypass (less colour, more
+/// contrast), as a 17³ `.cube` table.
+fn demo_lut(bleach: bool) -> Option<crate::lut::Lut> {
+    let n = 17;
+    let mut text = format!("LUT_3D_SIZE {n}\n");
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let c = [r, g, b].map(|v| v as f32 / (n - 1) as f32);
+                let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                let out = if bleach {
+                    c.map(|v| {
+                        let m = v + (y - v) * 0.6;
+                        (0.5 + (m - 0.5) * 1.3).clamp(0.0, 1.0)
+                    })
+                } else {
+                    [0.08 + c[0] * 0.9, 0.06 + c[1] * 0.86, 0.1 + c[2] * 0.72]
+                };
+                text.push_str(&format!("{:.4} {:.4} {:.4}\n", out[0], out[1], out[2]));
+            }
+        }
+    }
+    crate::lut::Lut::parse_cube(&text).ok().map(|(l, _)| l)
 }

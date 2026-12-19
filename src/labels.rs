@@ -32,6 +32,7 @@ pub fn look(l: &Look) -> String {
         Look::Glow => tr!("look-glow"),
         Look::FilmGrain => tr!("look-film-grain"),
         Look::FocalBw => tr!("look-focal-bw"),
+        Look::Lut { name, .. } => name.clone(),
     }
 }
 
@@ -54,6 +55,7 @@ pub fn look_tip(l: &Look) -> String {
         Look::Glow => tr!("look-glow-tip"),
         Look::FilmGrain => tr!("look-film-grain-tip"),
         Look::FocalBw => tr!("look-focal-bw-tip"),
+        Look::Lut { .. } => tr!("lut-preset-tip"),
     }
 }
 

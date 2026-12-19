@@ -47,6 +47,9 @@ pub enum FileJob {
     Gpx,
     /// Settings › Interface: the monitor's colour profile (an ICC file).
     MonitorProfile,
+    /// Presets: a LUT file, put on the picture of this key only (Apply LUT…), or (None) kept as
+    /// a preset (New preset from LUT…).
+    Lut { apply_to: Option<String> },
 }
 
 /// Whose slideshow music the user picked.
@@ -179,6 +182,7 @@ impl App {
                 self.slide_settings_changed(viewer, true);
             }
             FileJob::Gpx => self.gpx_chosen(vec![path]),
+            FileJob::Lut { apply_to } => self.lib.import_lut(path, apply_to),
             FileJob::MonitorProfile => self.set_monitor_profile(crate::library::MonitorProfile::File(text)),
             FileJob::MoveTo => {
                 let Some(crate::app::Dialog::MoveTo { what, .. }) = &self.dialog else { return };

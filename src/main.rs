@@ -32,6 +32,7 @@ mod info_panel;
 mod labels;
 mod library_view;
 mod looks_like;
+mod lut_presets;
 mod proposals;
 mod map_view;
 mod monitor;
@@ -58,7 +59,7 @@ mod xmp_view;
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
+pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, lut, luts, mail, mcp, movie, msg, raw, remote, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 
@@ -151,6 +152,8 @@ fn main() -> eframe::Result<()> {
     }
     // the installed fonts, read on a thread of their own, for the editor's text (also in --mcp)
     fonts::install();
+    // the LUTs brought in, found by id when a picture with a LUT look is drawn (also in --mcp)
+    albumcraft_core::luts::install();
     if std::env::args().skip(1).any(|a| a == "--mcp") {
         // MCP server on stdin/stdout; no window
         let code = match mcp::Config::default_paths() {
