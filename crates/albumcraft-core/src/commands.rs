@@ -491,6 +491,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
                 keys_schema(json!({
                     "folder": { "type": "string" },
                     "max_size": { "type": "integer", "minimum": 0, "description": "Longest side; 0 = full size", "default": 0, "required": false },
+                    "format": { "type": "string", "enum": crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>(), "description": "A platform's size (youtube_video 1920x1080, instagram_portrait 1080x1350, instagram_story / tiktok 1080x1920...): each copy is cropped to that shape, the crop placed over the faces or the subject, and scaled to that size (never enlarged: a smaller picture keeps its own size, in that shape). `max_size` is then not used.", "required": false },
                     "quality": { "type": "integer", "minimum": 50, "maximum": 100, "default": 90, "required": false },
                     "include_location": { "type": "boolean", "description": "Write the picture's location (GPS) into the copy; default: the setting of the Export window", "required": false },
                     "include_notes": { "type": "boolean", "description": "Put the picture's rating, caption, tags and people in the copy's XMP; default: the setting of the Export window", "required": false },
@@ -1120,6 +1121,10 @@ pub struct ExportJob {
     pub place: Option<Place>,
     /// The notes for the copy's XMP (`xmp_sync::for_copy`).
     pub notes: crate::xmp::XmpNotes,
+    /// The picture's faces, for placing a format's box (`face_rects`).
+    pub faces: Vec<[f32; 4]>,
+    /// Where the user put a format's box (None: placed by itself).
+    pub frame_at: Option<[f32; 2]>,
 }
 
 impl ExportJob {
@@ -1132,7 +1137,7 @@ impl ExportJob {
     /// place, else the file's GPS; reads the file).
     pub fn carried(&self, with_location: bool) -> crate::export::Carried {
         let gps = if with_location { geo::effective(self.place.as_ref(), geo::file_gps(&self.key)) } else { None };
-        crate::export::Carried { gps, notes: self.notes.clone() }
+        crate::export::Carried { gps, notes: self.notes.clone(), frame_at: self.frame_at, faces: self.faces.clone() }
     }
 }
 
@@ -1145,7 +1150,26 @@ pub fn export_job(host: &dyn Host, id: usize) -> ExportJob {
     let faces = host.faces();
     let people = people_union(store, faces.as_deref(), &p.key);
     notes.people = (!people.is_empty()).then_some(people);
-    ExportJob { key: p.key.clone(), name: p.name.clone(), edits: edits_of(host, id), place: meta.and_then(|m| m.place.clone()), notes }
+    let faces = face_rects(store, faces.as_deref(), &p.key);
+    ExportJob { key: p.key.clone(), name: p.name.clone(), edits: edits_of(host, id), place: meta.and_then(|m| m.place.clone()), notes, faces, frame_at: None }
+}
+
+/// A picture's faces (left, top, width, height in the unedited, upright picture): those found
+/// that the user did not turn down, and those drawn by hand. For placing a format's box.
+pub fn face_rects(store: &Store, faces: Option<&crate::faces::FaceIndex>, key: &str) -> Vec<[f32; 4]> {
+    use crate::faces::FaceState;
+    let notes = store.meta.get(key).map(|m| m.faces.as_slice()).unwrap_or(&[]);
+    let not_faces: Vec<[f32; 4]> = notes.iter().filter(|n| n.s == FaceState::NotFace).map(|n| n.r).collect();
+    let mut out: Vec<[f32; 4]> = faces
+        .and_then(|i| i.pictures.get(key))
+        .into_iter()
+        .flatten()
+        .filter(|f| f.counted && !matches!(f.state, Some(FaceState::NotFace)))
+        .filter(|f| !not_faces.iter().any(|r| crate::faces::note_target(r, std::iter::once((f.index, f.rect))).is_some()))
+        .map(|f| f.rect)
+        .collect();
+    out.extend(notes.iter().filter(|n| matches!(n.s, FaceState::Added(_))).map(|n| n.r));
+    out
 }
 
 /// The people of a picture for its XMP (`Iptc4xmpExt:PersonInImage`): the names typed on it and
@@ -2152,6 +2176,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 signature: None,
                 notes: opt_bool(args, "include_notes")?.unwrap_or(store.export_notes),
                 original_colours: opt_bool(args, "keep_colour_space")?.unwrap_or(store.export_original_colours),
+                format: match opt_str(args, "format") {
+                    None => None,
+                    Some(f) => Some(crate::export::Format::by_id(f).ok_or_else(|| format!("unknown format {f:?}; one of {}", crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>().join(", ")))?),
+                },
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
             Ok(Outcome::Later(Box::new(move || {
@@ -3052,6 +3080,19 @@ mod tests {
 
     fn call(h: &mut Headless, name: &str, args: Value) -> Result<Value, String> {
         run(h, name, &args)?.finish().map(|r| r.value)
+    }
+
+    #[test]
+    fn export_to_a_platform_format() {
+        let (dir, mut h, keys) = fixture("format");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let r = call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "instagram_square" })).unwrap();
+        let written = r["written"][0].as_str().unwrap();
+        // 120 × 80 sample: a square of its height, never enlarged to 1080
+        assert_eq!(image::image_dimensions(written).unwrap(), (80, 80));
+        assert!(call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "cinema" })).unwrap_err().contains("instagram_story"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

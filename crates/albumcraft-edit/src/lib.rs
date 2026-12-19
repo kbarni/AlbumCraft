@@ -9,6 +9,7 @@
 pub mod auto;
 pub mod decor;
 pub mod develop;
+pub mod framing;
 pub mod geometry;
 pub mod imaging;
 pub mod looks;

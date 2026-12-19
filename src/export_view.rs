@@ -2,6 +2,10 @@
 //! say about themselves), the pictures on the right with the signature drawn on them (a click
 //! leaves one out), the folder and the Export button at the bottom. The copies are made in the
 //! background (`Library::export`); the signature, creator and copyright are kept for next time.
+//!
+//! A format (a platform's size, `export::FORMATS`) crops each copy to its shape: the grid shows
+//! the box on each picture, placed at first over its faces or subject (`framing::auto_at`, on
+//! the thumbnail), and a drag moves it (`ExportState.frames`, by key). Not kept for next time.
 
 use crate::app::*;
 use crate::i18n::tr;
@@ -9,7 +13,7 @@ use crate::export::Signature;
 use crate::icons;
 use crate::library::Job;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The sizes offered (longest side in pixels; 0 = the picture's own size).
@@ -40,6 +44,12 @@ pub struct ExportState {
     /// The logo file asked for and its texture once it came (by path).
     pub logo_asked: Option<String>,
     pub logo_tex: Option<(String, TextureHandle)>,
+    /// The platform's size the copies are cropped and scaled to (None: `max_dim`).
+    pub format: Option<crate::export::Format>,
+    /// Where the user dragged a picture's box (centre, fractions of the edited picture), by key.
+    pub frames: HashMap<String, [f32; 2]>,
+    /// Where the box goes by itself, by (key, format id), worked out from the thumbnail.
+    pub auto: HashMap<(String, &'static str), [f32; 2]>,
 }
 
 impl ExportState {
@@ -64,7 +74,20 @@ impl App {
         let max_dim = self.store.export_size;
         let custom = if SIZES.contains(&max_dim) { 1200 } else { max_dim };
         let back = if self.view == View::Edit { View::Edit } else { View::Library };
-        self.export = Some(Box::new(ExportState { ids, skip: HashSet::new(), max_dim, custom, quality: self.store.export_quality, back, dest, logo_asked: None, logo_tex: None }));
+        self.export = Some(Box::new(ExportState {
+            ids,
+            skip: HashSet::new(),
+            max_dim,
+            custom,
+            quality: self.store.export_quality,
+            back,
+            dest,
+            logo_asked: None,
+            logo_tex: None,
+            format: None,
+            frames: HashMap::new(),
+            auto: HashMap::new(),
+        }));
         self.view = View::Export;
     }
 
@@ -98,9 +121,17 @@ impl App {
         let (dir, max_dim, quality) = (PathBuf::from(&st.dest), st.max_dim, st.quality);
         self.store.export_to = Some(st.dest.clone());
         self.dirty = true;
-        let jobs: Vec<crate::commands::ExportJob> = ids.iter().map(|&id| crate::commands::export_job(self, id)).collect();
+        let format = st.format;
+        let mut jobs: Vec<crate::commands::ExportJob> = ids.iter().map(|&id| crate::commands::export_job(self, id)).collect();
+        if let (Some(f), Some(st)) = (format, self.export.as_ref()) {
+            // where the boxes were shown; one not worked out yet is placed by the export itself
+            for j in &mut jobs {
+                j.frame_at = st.frames.get(&j.key).or_else(|| st.auto.get(&(j.key.clone(), f.id))).copied();
+            }
+        }
         let task = self.start_task(tr!("export-task", n = jobs.len()));
-        let opts = self.store.export_options(max_dim, quality);
+        let mut opts = self.store.export_options(max_dim, quality);
+        opts.format = format;
         self.lib.export(task, jobs, dir, opts, self.store.export_location);
         self.leave_export();
     }
@@ -218,19 +249,34 @@ impl App {
         let mut changed = false;
         if let Some(st) = self.export.as_mut() {
             heading(ui, &tr!("export-size"));
-            for dim in SIZES {
-                ui.radio_value(&mut st.max_dim, dim, size_label(dim));
-            }
             ui.horizontal(|ui| {
-                let other = !SIZES.contains(&st.max_dim);
-                if ui.radio(other, tr!("export-size-other")).clicked() {
-                    st.max_dim = st.custom;
-                }
-                if ui.add(egui::DragValue::new(&mut st.custom).range(64..=20_000).suffix(tr!("export-size-pixels"))).changed() {
-                    st.max_dim = st.custom;
-                }
+                ui.label(tr!("export-format"));
+                let shown = st.format.map(|f| format_label(&f)).unwrap_or_else(|| tr!("export-format-none"));
+                egui::ComboBox::from_id_salt("export_format").selected_text(shown).width(ui.available_width().min(260.0)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.format, None, tr!("export-format-none"));
+                    for f in crate::export::FORMATS {
+                        ui.selectable_value(&mut st.format, Some(f), format_label(&f));
+                    }
+                });
             });
-            note(ui, &tr!("export-size-note"));
+            if st.format.is_some() {
+                note(ui, &tr!("export-format-note"));
+            }
+            ui.add_enabled_ui(st.format.is_none(), |ui| {
+                for dim in SIZES {
+                    ui.radio_value(&mut st.max_dim, dim, size_label(dim));
+                }
+                ui.horizontal(|ui| {
+                    let other = !SIZES.contains(&st.max_dim);
+                    if ui.radio(other, tr!("export-size-other")).clicked() {
+                        st.max_dim = st.custom;
+                    }
+                    if ui.add(egui::DragValue::new(&mut st.custom).range(64..=20_000).suffix(tr!("export-size-pixels"))).changed() {
+                        st.max_dim = st.custom;
+                    }
+                });
+                note(ui, &tr!("export-size-note"));
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(tr!("export-quality"));
@@ -328,24 +374,57 @@ impl App {
         let skip = st.skip.clone();
         let logo = st.logo_tex.clone();
         let sig = self.store.export_signature.clone();
+        let format = st.format;
         let avail = ui.available_width();
         let cols = ((avail / 240.0).ceil() as usize).max(1);
         let cell = (avail - 8.0) / cols as f32;
         let rows = ids.len().div_ceil(cols);
         let mut toggle = None;
+        let mut moved: Option<(String, [f32; 2])> = None;
+        let mut placed = 0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, cell, rows, |ui, range| {
             for row in range {
                 let (line, _) = ui.allocate_exact_size(egui::vec2(avail - 8.0, cell), Sense::hover());
                 for c in 0..cols {
                     let Some(&id) = ids.get(row * cols + c) else { break };
                     let r = Rect::from_min_size(Pos2::new(line.left() + c as f32 * cell, line.top()), Vec2::splat(cell)).shrink(8.0);
-                    let resp = ui.interact(r, ui.scope_id().with(("export_cell", id)), Sense::click());
+                    let sense = if format.is_some() { Sense::click_and_drag() } else { Sense::click() };
+                    let resp = ui.interact(r, ui.scope_id().with(("export_cell", id)), sense);
                     let p = ui.painter_at(r.expand(4.0));
                     self.want_thumb(id);
                     let pic = crate::library_view::paint_thumb(&p, r, self.thumbs.get(&id), true);
                     let out = skip.contains(&id);
+                    // with a format: the part kept, the rest dimmed; the signature goes in its corner
+                    let mut signed = pic;
+                    if let Some(f) = format
+                        && self.thumbs.contains_key(&id)
+                    {
+                        // at most a few placed per frame (each looks at the thumbnail)
+                        let at = self.frame_at(id, f, placed < 4, &mut placed);
+                        let b = crate::framing::frame_box(pic.width().round() as u32, pic.height().round() as u32, f.ratio(), at);
+                        let kept = Rect::from_min_max(pic.lerp_inside(egui::vec2(b[0], b[1])), pic.lerp_inside(egui::vec2(b[2], b[3])));
+                        for side in [Rect::from_min_max(pic.min, Pos2::new(kept.left(), pic.bottom())), Rect::from_min_max(Pos2::new(kept.right(), pic.top()), pic.max), Rect::from_min_max(Pos2::new(kept.left(), pic.top()), Pos2::new(kept.right(), kept.top())), Rect::from_min_max(Pos2::new(kept.left(), kept.bottom()), Pos2::new(kept.right(), pic.bottom()))] {
+                            if side.width() > 0.5 && side.height() > 0.5 {
+                                p.rect_filled(side, 0, Color32::from_black_alpha(140));
+                            }
+                        }
+                        p.rect_stroke(kept, 0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
+                        signed = kept;
+                        if resp.dragged() && !out {
+                            let d = resp.drag_delta();
+                            let to = [at[0] + d.x / pic.width().max(1.0), at[1] + d.y / pic.height().max(1.0)];
+                            // kept as the centre of a box that fits, so the next drag starts from it
+                            let nb = crate::framing::frame_box(pic.width().round() as u32, pic.height().round() as u32, f.ratio(), to);
+                            if let Some(photo) = self.photos.get(id) {
+                                moved = Some((photo.key.clone(), [(nb[0] + nb[2]) / 2.0, (nb[1] + nb[3]) / 2.0]));
+                            }
+                        }
+                        if resp.hovered() && !out {
+                            ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                        }
+                    }
                     if self.thumbs.contains_key(&id) {
-                        paint_signature(&p, pic, &sig, logo.as_ref().map(|l| &l.1));
+                        paint_signature(&p, signed, &sig, logo.as_ref().map(|l| &l.1));
                     }
                     if out {
                         p.rect_filled(pic, 0, Color32::from_black_alpha(150));
@@ -361,7 +440,14 @@ impl App {
                         p.circle_filled(dot, 10.0, t().accent);
                         p.text(dot, egui::Align2::CENTER_CENTER, icons::CHECK, egui::FontId::proportional(13.0), Color32::WHITE);
                     }
-                    let resp = resp.on_hover_text(if out { tr!("export-left-out") } else { tr!("export-leave-out") });
+                    let tip = if out {
+                        tr!("export-left-out")
+                    } else if format.is_some() {
+                        tr!("export-leave-out-or-drag")
+                    } else {
+                        tr!("export-leave-out")
+                    };
+                    let resp = resp.on_hover_text(tip);
                     if resp.clicked() {
                         toggle = Some(id);
                     }
@@ -373,7 +459,41 @@ impl App {
         {
             st.skip.insert(id);
         }
+        if let (Some((key, at)), Some(st)) = (moved, self.export.as_mut()) {
+            st.frames.insert(key, at);
+        }
     }
+
+    /// Where picture `id`'s box goes for format `f`: where the user dragged it, else over its
+    /// faces or subject, worked out from the thumbnail (when `may_place`; the middle until then).
+    fn frame_at(&mut self, id: usize, f: crate::export::Format, may_place: bool, placed: &mut usize) -> [f32; 2] {
+        let Some(key) = self.photos.get(id).map(|p| p.key.clone()) else { return [0.5, 0.5] };
+        let Some(st) = self.export.as_ref() else { return [0.5, 0.5] };
+        if let Some(at) = st.frames.get(&key).or_else(|| st.auto.get(&(key.clone(), f.id))) {
+            return *at;
+        }
+        let Some(base) = self.thumb_base.get(&id).filter(|_| may_place) else { return [0.5, 0.5] };
+        *placed += 1;
+        let edits = self.edits(id);
+        let (w, h) = crate::imaging::fit(base.width(), base.height(), 160);
+        let small = image::imageops::resize(base, w, h, image::imageops::FilterType::Triangle);
+        let edited = crate::imaging::apply_all(&small, &edits);
+        let size = [base.width() as f32, base.height() as f32];
+        let faces: Vec<[f32; 4]> = crate::commands::face_rects(&self.store, self.face_groups.index.as_deref(), &key)
+            .into_iter()
+            .filter_map(|r| crate::geometry::rect_to_edited(&edits, size, r))
+            .collect();
+        let at = crate::framing::auto_at(&edited, &faces, f.ratio());
+        if let Some(st) = self.export.as_mut() {
+            st.auto.insert((key, f.id), at);
+        }
+        at
+    }
+}
+
+/// A format's name with its size.
+fn format_label(f: &crate::export::Format) -> String {
+    format!("{} ({} × {})", crate::labels::export_format(f.id), f.width, f.height)
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {

@@ -39,6 +39,43 @@ impl Signature {
     }
 }
 
+/// A fixed size a platform asks for: the copy is cropped to its shape (`framing`) and scaled to
+/// it. `id` names it in commands; the window names it (`labels::export_format`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    pub id: &'static str,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The formats offered, in the order shown.
+pub const FORMATS: [Format; 13] = [
+    Format { id: "youtube_video", width: 1920, height: 1080 },
+    Format { id: "youtube_thumbnail", width: 1280, height: 720 },
+    Format { id: "instagram_portrait", width: 1080, height: 1350 },
+    Format { id: "instagram_square", width: 1080, height: 1080 },
+    Format { id: "instagram_landscape", width: 1080, height: 566 },
+    Format { id: "instagram_story", width: 1080, height: 1920 },
+    Format { id: "tiktok", width: 1080, height: 1920 },
+    Format { id: "facebook_post", width: 1200, height: 630 },
+    Format { id: "x_post", width: 1600, height: 900 },
+    Format { id: "linkedin_post", width: 1200, height: 627 },
+    Format { id: "pinterest_pin", width: 1000, height: 1500 },
+    Format { id: "screen_full_hd", width: 1920, height: 1080 },
+    Format { id: "screen_4k", width: 3840, height: 2160 },
+];
+
+impl Format {
+    pub fn by_id(id: &str) -> Option<Format> {
+        FORMATS.iter().copied().find(|f| f.id == id)
+    }
+
+    /// Width / height.
+    pub fn ratio(&self) -> f32 {
+        self.width as f32 / self.height.max(1) as f32
+    }
+}
+
 /// How the copies are made.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -57,6 +94,8 @@ pub struct Options {
     /// turning the copy into sRGB (`cms::keeping_colours`). For printing and further editing;
     /// copies for the web, mail and galleries stay sRGB.
     pub original_colours: bool,
+    /// Cropped to this format's shape and scaled to its size (`max_dim` is then not used).
+    pub format: Option<Format>,
 }
 
 /// What a copy carries besides the picture: the position for its EXIF and XMP, and the notes
@@ -65,6 +104,11 @@ pub struct Options {
 pub struct Carried {
     pub gps: Option<crate::geo::LatLon>,
     pub notes: crate::xmp::XmpNotes,
+    /// With a format: where its box sits (centre, fractions of the edited picture), else found
+    /// from the faces (`faces`) and the picture itself (`framing::auto_at`).
+    pub frame_at: Option<[f32; 2]>,
+    /// The picture's faces (left, top, width, height in the unedited, upright picture).
+    pub faces: Vec<[f32; 4]>,
 }
 
 impl Carried {
@@ -116,10 +160,20 @@ pub fn sign(img: RgbaImage, sig: &Signature, logo: Option<&RgbaImage>) -> RgbaIm
 /// Never overwrites a file, and removes its own half-written file when something fails.
 pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Options, carried: &Carried, logo: Option<&RgbaImage>) -> Result<PathBuf, String> {
     let gps = carried.gps;
-    let (src, profile) = if opts.original_colours { crate::cms::keeping_colours(|| imaging::load_source(key, opts.max_dim)) } else { (imaging::load_source(key, opts.max_dim), None) };
+    // a format crops after the edits: read at full size, the size is set at the end
+    let max_dim = if opts.format.is_some() { 0 } else { opts.max_dim };
+    let (src, profile) = if opts.original_colours { crate::cms::keeping_colours(|| imaging::load_source(key, max_dim)) } else { (imaging::load_source(key, max_dim), None) };
     let src = src.ok_or_else(|| crate::msg!("export-unreadable", "the picture could not be read"))?;
     // the edits and the signature work on the pixels as they are, in that colour space
     let mut img = imaging::apply_all(&src, edits);
+    if let Some(f) = opts.format {
+        let at = carried.frame_at.unwrap_or_else(|| {
+            let size = [src.width() as f32, src.height() as f32];
+            let faces: Vec<[f32; 4]> = carried.faces.iter().filter_map(|r| crate::geometry::rect_to_edited(edits, size, *r)).collect();
+            crate::framing::auto_at(&img, &faces, f.ratio())
+        });
+        img = crate::framing::apply(&img, f.width, f.height, at);
+    }
     if let Some(sig) = &opts.signature {
         img = sign(img, sig, logo);
     }
@@ -205,6 +259,38 @@ mod tests {
     }
 
     #[test]
+    fn a_format_crops_where_asked_and_sets_the_size() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a 600 × 400 picture, dark on the left half and light on the right
+        let src = dir.join("halves.png");
+        image::RgbImage::from_fn(600, 400, |x, _| if x < 300 { image::Rgb([20, 20, 20]) } else { image::Rgb([230, 230, 230]) }).save(&src).unwrap();
+        let key = src.to_string_lossy().to_string();
+        let square = Format { id: "t", width: 200, height: 200 };
+        let opts = Options { quality: 95, format: Some(square), max_dim: 50, ..Default::default() };
+        let at_right = Carried { frame_at: Some([1.0, 0.5]), ..Default::default() };
+        let out = export_one(&key, &[], &dir, "right", &opts, &at_right, None).unwrap();
+        let img = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (200, 200), "the format's size, not max_dim");
+        // the box spans x 200…600 of the picture: its middle third (x 60 here, 320 there) is light
+        assert!(img.get_pixel(60, 100)[0] > 200 && img.get_pixel(10, 100)[0] < 50, "the right part");
+        let left = export_one(&key, &[], &dir, "left", &opts, &Carried { frame_at: Some([0.0, 0.5]), ..Default::default() }, None).unwrap();
+        assert!(image::open(&left).unwrap().to_rgb8().get_pixel(140, 100)[0] < 50, "x 0…400: dark up to 300");
+        // placed by itself over a face on the right
+        let face = Carried { faces: vec![[0.8, 0.4, 0.1, 0.15]], ..Default::default() };
+        let auto = export_one(&key, &[], &dir, "face", &opts, &face, None).unwrap();
+        // (moved right enough to hold the face: x 130 here is light, where the left box is dark)
+        assert!(image::open(&auto).unwrap().to_rgb8().get_pixel(130, 100)[0] > 200);
+        assert!(image::open(&left).unwrap().to_rgb8().get_pixel(130, 100)[0] < 50);
+        // never enlarged: 1920 × 1080 of a 600 × 400 picture is 600 × 337
+        let hd = Options { format: Format::by_id("youtube_video"), ..opts };
+        let big = export_one(&key, &[], &dir, "hd", &hd, &Carried::default(), None).unwrap();
+        assert_eq!(image::image_dimensions(&big).unwrap(), (600, 337));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn creator_and_copyright_replace_the_originals() {
         let dir = std::env::temp_dir().join(format!("albumcraft-export-credit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -212,7 +298,7 @@ mod tests {
         let original = dir.join("original.jpg");
         crate::exifinfo::write_demo_jpeg(&original).unwrap();
         let key = original.to_string_lossy().to_string();
-        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false, original_colours: false };
+        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false, original_colours: false, format: None };
         let out = export_one(&key, &[], &dir, "credited", &opts, &Carried::default(), None).unwrap();
         let m = crate::filemeta::exif(&out).unwrap();
         let (artist, copyright, model) = (m.artist, m.copyright, m.model);
@@ -295,7 +381,7 @@ mod tests {
             ..Default::default()
         };
         let at = crate::geo::LatLon { lat: 47.5, lon: -3.1 };
-        let carried = Carried { gps: Some(at), notes };
+        let carried = Carried { gps: Some(at), notes, ..Default::default() };
         let opts = |notes| Options { max_dim: 100, quality: 80, camera_info: true, notes, ..Default::default() };
         let with = export_one(&key, &[], &dir, "with", &opts(true), &carried, None).unwrap();
         let without = export_one(&key, &[], &dir, "without", &opts(false), &carried, None).unwrap();
