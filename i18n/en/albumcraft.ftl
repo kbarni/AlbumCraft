@@ -2264,6 +2264,7 @@ persons-add-face = Add a face
 persons-add-face-hint = Draw a box around a face the program missed
 persons-remove-face = Remove this face
 face-added = Face added
+face-removed = Face removed
 
 ctx-not-person = Not { $name }
 ctx-not-this-person = Not this person
@@ -2278,6 +2279,10 @@ person-name-empty = Type a name.
 person-name-taken = Another person is already called { $name }. To make them one person, drag one onto the other in the sidebar.
 person-edit = Edit person…
 person-edit-hint = Name, caption and description of this person
+person-remove = Remove person
+person-remove-hint = Takes the name off the pictures and keeps the faces out of the list of people (they can be shown again from the People page)
+person-removed = { $name } removed
+person-removed-unnamed = Person removed
 
 dialog-delete-faces = Delete all face data
 delete-faces-question = Delete every face found in your pictures, the groups and the saved face pictures from this computer? The names you gave, your corrections and the names typed on pictures stay. Finding faces is turned off; you can turn it on again in Settings, and the pictures will be looked at again.
