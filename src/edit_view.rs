@@ -1094,7 +1094,7 @@ impl App {
     }
 
     /// The picture's preset look and its intensity.
-    fn current_look(&self, id: usize) -> Option<(Look, f32)> {
+    pub(crate) fn current_look(&self, id: usize) -> Option<(Look, f32)> {
         crate::steps::look_of(self.meta(id).map(|m| m.edits.as_slice()).unwrap_or(&[]))
     }
 
@@ -1107,20 +1107,25 @@ impl App {
     fn presets_tab(&mut self, ui: &mut egui::Ui) {
         let id = self.edit.id;
         let current = self.current_look(id);
+        self.load_lut_presets();
+        let mine = self.store.lut_presets.clone();
+        // the tiles with a preview: every built-in look, and My presets whose LUT is in memory
+        let wanted: Vec<Look> = Look::ALL.iter().cloned().chain(mine.iter().filter(|p| crate::luts::known(&p.id) == Some(true)).map(|p| p.look())).collect();
         // previews start from the picture before the current look, so they show the alternatives
         let start = crate::steps::without_look(&self.edits(id));
-        let fresh = matches!(&self.look_previews, Some((pid, e, _)) if *pid == id && *e == start);
+        let fresh = matches!(&self.look_previews, Some((pid, e, t)) if *pid == id && *e == start && t.iter().map(|(l, _)| l).eq(wanted.iter()));
         if !fresh {
             if let Some(base) = self.thumb_base.get(&id) {
                 let (w, h) = imaging::fit(base.width(), base.height(), 96);
                 let small = image::imageops::resize(base, w, h, image::imageops::FilterType::Triangle);
                 let cur = imaging::apply_all(&small, &start);
-                let texs = Look::ALL
+                let texs = wanted
                     .iter()
-                    .map(|l| {
+                    .enumerate()
+                    .map(|(i, l)| {
                         let mut img = cur.clone();
-                        crate::looks::apply(&mut img, *l, 1.0);
-                        self.ctx.load_texture(format!("look{}", l.label()), crate::app::picture_image(&img), TextureOptions::LINEAR)
+                        crate::looks::apply(&mut img, l, 1.0);
+                        (l.clone(), self.ctx.load_texture(format!("look{i}"), crate::app::picture_image(&img), TextureOptions::LINEAR))
                     })
                     .collect();
                 self.look_previews = Some((id, start.clone(), texs));
@@ -1128,15 +1133,20 @@ impl App {
                 self.request_thumb(id);
             }
         }
-        if let Some((look, mut amount)) = current {
+        if let Some((look, mut amount)) = current.clone() {
             ui.label(RichText::new(crate::labels::look(&look)).strong().size(15.0));
+            if let Some(lut) = look.lut_id()
+                && crate::luts::known(lut) == Some(false)
+            {
+                ui.label(RichText::new(tr!("lut-missing")).size(12.0).color(t().bad));
+            }
             ui.horizontal(|ui| {
                 ui.label(tr!("edit-intensity"));
                 ui.spacing_mut().slider_width = 120.0;
                 let mut pct = amount * 100.0;
                 if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %").max_decimals(0)).changed() {
                     amount = pct / 100.0;
-                    self.set_look(id, Some((look, amount)), "look");
+                    self.set_look(id, Some((look.clone(), amount)), "look");
                 }
             });
             if ui.button(tr!("edit-remove-preset")).clicked() {
@@ -1147,27 +1157,52 @@ impl App {
             ui.label(RichText::new(tr!("edit-presets-help")).size(12.0).weak());
         }
         let mut chosen = None;
+        let texs: Vec<(Look, egui::TextureHandle)> = self.look_previews.as_ref().map(|(_, _, t)| t.clone()).unwrap_or_default();
+        let tex_of = |l: &Look| texs.iter().find(|(k, _)| k == l).map(|(_, t)| t);
+        // a LUT tile is on whatever name the picture's step has kept
+        let is_on = |l: &Look| {
+            current.as_ref().is_some_and(|(c, _)| match (c.lut_id(), l.lut_id()) {
+                (Some(a), Some(b)) => a == b,
+                _ => c == l,
+            })
+        };
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("looks").num_columns(3).spacing([4.0, 4.0]).show(ui, |ui| {
                 for (i, l) in Look::ALL.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(76.0, 80.0), Sense::click());
-                    let p = ui.painter();
-                    let on = current.is_some_and(|(c, _)| c == *l);
-                    if on {
-                        p.rect_filled(rect, 4, t().select_bg);
-                    } else if resp.hovered() {
-                        p.rect_filled(rect, 4, t().hover_wash);
-                    }
-                    let img_area = Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(68.0, 52.0));
-                    let tex = self.look_previews.as_ref().and_then(|(_, _, t)| t.get(i));
-                    paint_thumb(p, img_area, tex, true);
-                    p.text(rect.center_bottom() - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, crate::labels::look(l), egui::FontId::proportional(11.0), t().text);
-                    if resp.on_hover_text(crate::labels::look_tip(l)).clicked() {
-                        chosen = Some(*l);
+                    if look_tile(ui, &crate::labels::look(l), tex_of(l), is_on(l)).on_hover_text(crate::labels::look_tip(l)).clicked() {
+                        chosen = Some(l.clone());
                     }
                     if i % 3 == 2 {
                         ui.end_row();
                     }
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr!("lut-my-presets")).strong());
+            if mine.is_empty() {
+                ui.label(RichText::new(tr!("lut-my-presets-help")).size(12.0).weak());
+            }
+            egui::Grid::new("lut_looks").num_columns(3).spacing([4.0, 4.0]).show(ui, |ui| {
+                for (i, p) in mine.iter().enumerate() {
+                    let look = p.look();
+                    let tip = if crate::luts::known(&p.id) == Some(false) { tr!("lut-missing") } else { tr!("lut-preset-tip") };
+                    let resp = look_tile(ui, &p.name, tex_of(&look), is_on(&look)).on_hover_text(tip);
+                    if resp.clicked() {
+                        chosen = Some(look);
+                    }
+                    resp.context_menu(|ui| self.lut_preset_menu(ui, p));
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr!("lut-apply")).on_hover_text(tr!("lut-apply-tip")).clicked() {
+                    self.ask_apply_lut();
+                }
+                if ui.button(tr!("lut-new")).on_hover_text(tr!("lut-new-tip")).clicked() {
+                    self.ask_lut_preset();
                 }
             });
         });
@@ -2293,4 +2328,29 @@ mod text_box_tests {
         assert_eq!(wrap_degrees(-180.0), 180.0);
         assert_eq!(wrap_degrees(45.0), 45.0);
     }
+}
+
+/// A preset's tile: its preview over its name, highlighted when it is the picture's look.
+fn look_tile(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(76.0, 80.0), Sense::click());
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, 4, t().select_bg);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 4, t().hover_wash);
+    }
+    let img_area = Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(68.0, 52.0));
+    paint_thumb(p, img_area, tex, true);
+    let font = egui::FontId::proportional(11.0);
+    let galley = p.layout(name.to_string(), font, t().text, f32::INFINITY);
+    // a long name is cut to the tile's width
+    let shown = if galley.size().x <= 72.0 {
+        galley
+    } else {
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(11.0), t().text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(72.0);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    p.galley(rect.center_bottom() - egui::vec2(shown.size().x / 2.0, 12.0 + shown.size().y / 2.0), shown, t().text);
+    resp
 }
