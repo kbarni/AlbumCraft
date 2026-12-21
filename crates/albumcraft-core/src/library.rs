@@ -260,6 +260,20 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned +
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
+/// A preset made from a LUT file: the LUT's id (`luts.rs`) and the name the user gave it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LutPreset {
+    pub id: String,
+    pub name: String,
+}
+
+impl LutPreset {
+    /// The look this preset puts on a picture.
+    pub fn look(&self) -> crate::looks::Look {
+        crate::looks::Look::Lut { id: self.id.clone(), name: self.name.clone() }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Store {
@@ -376,6 +390,10 @@ pub struct Store {
     /// Pictures the user made the cover of their stack.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stack_covers: Vec<String>,
+    /// The user's presets made from LUT files (Presets tab › My presets), in the order shown;
+    /// the files are in the LUT folder beside the library (`luts.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    pub lut_presets: Vec<LutPreset>,
     /// The editor's Edit tab opens on its sliders (Advanced) rather than the one-click fixes.
     pub edit_advanced: bool,
     /// The editor's histogram shows the red, green and blue curves rather than luminance.
@@ -622,6 +640,7 @@ impl Store {
             signature: self.export_signature.shows().then(|| self.export_signature.clone()),
             notes: self.export_notes,
             original_colours: self.export_original_colours,
+            format: None,
         }
     }
 }
@@ -674,6 +693,7 @@ impl Default for Store {
             no_auto_stacks: false,
             unstacked: vec![],
             stack_covers: vec![],
+            lut_presets: vec![],
             edit_advanced: false,
             hist_rgb: false,
             steps_h: 0.0,
@@ -1047,6 +1067,8 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
+    // the LUTs the library's edits name go with it (copies: the old ones are left alone)
+    crate::luts::copy_beside(&old, &new);
     // the new file is in place and found from now on: the old one would only mislead
     let _ = std::fs::remove_file(&old);
     Ok(Relocated::Moved(new))
@@ -2836,6 +2858,11 @@ pub enum Done {
     /// The track logs and the pictures' dates read for geotagging (`Library::read_geotag`; the
     /// number it was asked with).
     Geotag(u64, Result<std::sync::Arc<crate::geotag::Read>, String>),
+    /// A LUT file brought in (`Library::import_lut`): for the picture of this key only, or (None)
+    /// kept as a preset.
+    LutImported { apply_to: Option<String>, result: Result<crate::luts::Imported, String> },
+    /// These LUTs were looked for and are in memory if found (`Library::load_luts`).
+    LutsLoaded,
 }
 
 /// (photo id, key, what its header says).

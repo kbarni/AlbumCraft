@@ -84,7 +84,7 @@ pub fn set_adjust(edits: &mut Vec<EditOp>, a: Adjust) {
 /// The picture's look and its intensity.
 pub fn look_of(edits: &[EditOp]) -> Option<(Look, f32)> {
     match last(edits, |e| matches!(e, EditOp::Look { .. })).and_then(|i| edits.get(i)) {
-        Some(EditOp::Look { look, amount }) => Some((*look, *amount)),
+        Some(EditOp::Look { look, amount }) => Some((look.clone(), *amount)),
         _ => None,
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod i18n;
+mod graphics;
 mod app;
 mod backend;
 mod immich_library;
@@ -32,6 +33,7 @@ mod info_panel;
 mod labels;
 mod library_view;
 mod looks_like;
+mod lut_presets;
 mod proposals;
 mod map_view;
 mod monitor;
@@ -58,7 +60,7 @@ mod xmp_view;
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
+pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, framing, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, lut, luts, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 
@@ -87,6 +89,21 @@ pub fn crash_log_path() -> Option<PathBuf> {
 /// Marker left by a panic on the main thread (the app then closes); the next start tells the user.
 pub fn crash_marker_path() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("AlbumCraft").join("crashed"))
+}
+
+/// Window setup can return an error without panicking. On Windows there is usually no
+/// console to see it in. Keep just the last failure, separate from the panic log.
+fn log_window_error(stage: &str, error: &eframe::Error) {
+    let Some(dir) = dirs::data_dir() else { return };
+    let message = error.to_string();
+    // winit prefixes OS errors with the absolute path and line on the build machine.
+    let detail = message.split_once("os error at ")
+        .and_then(|(_, location)| location.split_once(": "))
+        .map_or(message.as_str(), |(_, cause)| cause);
+    let detail: String = detail.chars().take(2048).collect();
+    let when = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
+    let entry = format!("{when} AlbumCraft {} ({stage})\n{detail}\n", env!("CARGO_PKG_VERSION"));
+    let _ = library::write_library(&dir.join("AlbumCraft").join("startup.log"), entry.as_bytes());
 }
 
 /// Log every panic (with a backtrace) to crash.log before the default handling. Background
@@ -136,6 +153,8 @@ fn main() -> eframe::Result<()> {
     }
     // the installed fonts, read on a thread of their own, for the editor's text (also in --mcp)
     fonts::install();
+    // the LUTs brought in, found by id when a picture with a LUT look is drawn (also in --mcp)
+    albumcraft_core::luts::install();
     if std::env::args().skip(1).any(|a| a == "--mcp") {
         // MCP server on stdin/stdout; no window
         let code = match mcp::Config::default_paths() {
@@ -184,14 +203,19 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     display::use_x11_if_wayland_is_gone(&mut options, trace);
-    eframe::run_native(
+    graphics::prefer_dx12_on_windows(&mut options, trace);
+    let mut stage = "window setup";
+    let result = eframe::run_native(
         "AlbumCraft",
         options,
-        Box::new(move |cc| {
+        Box::new(|cc| {
             if trace {
                 eprintln!("creating app");
             }
-            Ok(Box::new(app::App::new(cc, screenshot)))
+            let app = app::App::new(cc, screenshot);
+            stage = "window event loop";
+            Ok(Box::new(app))
         }),
-    )
+    );
+    result.inspect_err(|error| log_window_error(stage, error))
 }

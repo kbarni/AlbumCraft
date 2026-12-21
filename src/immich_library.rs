@@ -417,6 +417,14 @@ impl Library for ImmichLibrary {
         self.local.read_geotag(asked, gpx, photos);
     }
 
+    fn import_lut(&self, file: PathBuf, apply_to: Option<String>) {
+        self.local.import_lut(file, apply_to);
+    }
+
+    fn load_luts(&self, ids: Vec<String>) {
+        self.local.load_luts(ids);
+    }
+
     fn copy_from_server(&self, task: Task, jobs: Vec<crate::immich::copy::Job>, dest: PathBuf) {
         let Some(s) = &self.server else { return self.not_here(task) };
         let (engine, send) = (s.engine.clone(), self.send.clone());

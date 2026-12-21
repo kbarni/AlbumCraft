@@ -161,7 +161,7 @@ Video support links a build of the FFmpeg libraries for playback and movie expor
 - **Map tiles** (online maps only): a cache in the user cache folder (`AlbumCraft/tiles`), kept under 500 MB. Safe to delete.
 - **GPS positions** read from your pictures: `AlbumCraft/gps.json` in the same folder. Safe to delete.
 - **Immich** (when connected): the server's notes, the changes waiting to be sent and the sign-in token, in `AlbumCraft/immich` in the user data folder. The token is readable only by you; your password is never stored. *Sign out of Immich* removes the token. Previews and originals downloaded from the server are cached in `AlbumCraft/immich` in the user cache folder (originals kept under 2 GB). Safe to delete.
-- **Crash reports**: `crash.log` next to the library.
+- **Startup and crash reports** are in the user data folder above, even if you moved the library. If the window doesn't open, check the date and version in `startup.log` for the last window error. Panics go to `crash.log`. On Windows, if neither file changed, check Event Viewer → Windows Logs → Application for the exception code and faulting module of `albumcraft.exe`.
 
 ## Privacy
 

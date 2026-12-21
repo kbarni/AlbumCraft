@@ -275,6 +275,11 @@ pub trait Library {
     /// Read GPX track logs and when these pictures were taken (`geotag::read`), off the
     /// window's thread; the answer is `Done::Geotag(asked, …)`.
     fn read_geotag(&self, asked: u64, gpx: Vec<PathBuf>, photos: Vec<(String, Option<crate::taken::DateTime>, Option<crate::geo::Place>)>);
+    /// Read a LUT file and copy it into the library's LUT folder (`luts::import_into`), off the
+    /// window's thread; the answer is `Done::LutImported` with `apply_to` given back.
+    fn import_lut(&self, file: PathBuf, apply_to: Option<String>);
+    /// Read these LUTs into memory (`luts::get`), off the window's thread: `Done::LutsLoaded`.
+    fn load_luts(&self, ids: Vec<String>);
 }
 
 /// `LocalLibrary::grouping`: no grouping, one running, one running and asked for again.
@@ -910,6 +915,29 @@ impl Library for LocalLibrary {
         std::thread::spawn(move || {
             let read = std::panic::catch_unwind(|| crate::geotag::read(&gpx, &photos).map(Arc::new));
             send(Done::Geotag(asked, read.unwrap_or_else(|_| Err(tr!("geotag-read-failed")))));
+        });
+    }
+
+    fn import_lut(&self, file: PathBuf, apply_to: Option<String>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(|| {
+                let dir = crate::luts::library_dir().ok_or_else(|| tr!("lut-no-folder"))?;
+                crate::luts::import_into(&file, &dir)
+            });
+            send(Done::LutImported { apply_to, result: result.unwrap_or_else(|_| Err(tr!("lut-no-folder"))) });
+        });
+    }
+
+    fn load_luts(&self, ids: Vec<String>) {
+        let send = self.sender();
+        std::thread::spawn(move || {
+            let _ = std::panic::catch_unwind(|| {
+                for id in &ids {
+                    crate::luts::get(id);
+                }
+            });
+            send(Done::LutsLoaded);
         });
     }
 }
