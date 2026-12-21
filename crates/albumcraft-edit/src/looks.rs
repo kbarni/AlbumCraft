@@ -3,6 +3,7 @@
 //!
 //! Most looks are combinations of the Advanced adjustments (`develop::Adjust`) with a few extra
 //! steps (black & white channel mix, split toning, vignette); some reuse the one-click effects.
+//! A LUT (`Look::Lut`, see `lut.rs`) is a look too: the program keeps its table, the edits name it.
 
 use crate::develop::{self, Adjust};
 use crate::imaging::{self, Effect};
@@ -10,7 +11,7 @@ use image::RgbaImage;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Look {
     Vivid,
@@ -30,6 +31,9 @@ pub enum Look {
     Glow,
     FilmGrain,
     FocalBw,
+    /// A colour lookup table the program keeps (`lut::resolve`), by id, with the name it was
+    /// given (shown when the table is missing on this computer).
+    Lut { id: String, name: String },
 }
 
 impl Look {
@@ -53,7 +57,7 @@ impl Look {
         Look::FocalBw,
     ];
 
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Look::Vivid => "Vivid",
             Look::SoftFilm => "Soft film",
@@ -72,6 +76,7 @@ impl Look {
             Look::Glow => "Glow",
             Look::FilmGrain => "Film grain",
             Look::FocalBw => "Focal B & W",
+            Look::Lut { name, .. } => name,
         }
     }
 
@@ -94,10 +99,19 @@ impl Look {
             Look::Glow => "A soft luminous glow",
             Look::FilmGrain => "Film-like grain",
             Look::FocalBw => "Colour in the middle, black and white around it",
+            Look::Lut { .. } => "A colour lookup table (LUT)",
         }
     }
 
-    /// The full-strength look.
+    /// The LUT's id, for a LUT look.
+    pub fn lut_id(&self) -> Option<&str> {
+        match self {
+            Look::Lut { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The full-strength look (a LUT is applied by `apply` itself).
     fn render(&self, img: &RgbaImage) -> RgbaImage {
         let adj = |a: Adjust| {
             let mut out = img.clone();
@@ -153,14 +167,22 @@ impl Look {
             Look::Glow => imaging::apply_effect(img.clone(), Effect::Glow),
             Look::FilmGrain => imaging::apply_effect(img.clone(), Effect::FilmGrain),
             Look::FocalBw => imaging::apply_effect(img.clone(), Effect::FocalBw),
+            Look::Lut { .. } => img.clone(),
         }
     }
 }
 
-/// The look at `amount` (0…1): a blend of the picture and the full look.
-pub fn apply(img: &mut RgbaImage, look: Look, amount: f32) {
+/// The look at `amount` (0…1): a blend of the picture and the full look. A LUT this computer
+/// doesn't have leaves the picture alone.
+pub fn apply(img: &mut RgbaImage, look: &Look, amount: f32) {
     let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
     if amount <= 0.0 {
+        return;
+    }
+    if let Look::Lut { id, .. } = look {
+        if let Some(lut) = crate::lut::resolve(id) {
+            crate::lut::apply(img, &lut, amount);
+        }
         return;
     }
     let full = look.render(img);
@@ -237,7 +259,7 @@ mod tests {
         let base = crate::imaging::sample_image(9, 120, 80);
         for look in Look::ALL {
             let mut img = base.clone();
-            apply(&mut img, look, 1.0);
+            apply(&mut img, &look, 1.0);
             assert_eq!(img.dimensions(), base.dimensions(), "{look:?}");
             assert_ne!(img, base, "{look:?} did nothing");
         }
@@ -247,12 +269,12 @@ mod tests {
     fn intensity_blends_between_untouched_and_full() {
         let base = crate::imaging::sample_image(9, 60, 40);
         let mut none = base.clone();
-        apply(&mut none, Look::Lomo, 0.0);
+        apply(&mut none, &Look::Lomo, 0.0);
         assert_eq!(none, base);
         let mut full = base.clone();
-        apply(&mut full, Look::Lomo, 1.0);
+        apply(&mut full, &Look::Lomo, 1.0);
         let mut half = base.clone();
-        apply(&mut half, Look::Lomo, 0.5);
+        apply(&mut half, &Look::Lomo, 0.5);
         let (a, b, c) = (base.get_pixel(30, 20)[0] as i32, half.get_pixel(30, 20)[0] as i32, full.get_pixel(30, 20)[0] as i32);
         assert!((b - (a + c) / 2).abs() <= 1, "{a} {b} {c}");
     }
@@ -260,12 +282,24 @@ mod tests {
     #[test]
     fn black_and_white_is_gray() {
         let mut img = crate::imaging::sample_image(9, 40, 30);
-        apply(&mut img, Look::DramaticBw, 1.0);
+        apply(&mut img, &Look::DramaticBw, 1.0);
         assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]));
     }
 
     #[test]
     fn looks_are_saved_by_name() {
         assert_eq!(serde_json::to_string(&Look::TealOrange).unwrap(), "\"teal_orange\"");
+        let lut = Look::Lut { id: "ab12".into(), name: "Film".into() };
+        let json = serde_json::to_string(&lut).unwrap();
+        assert_eq!(json, r#"{"lut":{"id":"ab12","name":"Film"}}"#);
+        assert_eq!(serde_json::from_str::<Look>(&json).unwrap(), lut);
+    }
+
+    #[test]
+    fn a_missing_lut_leaves_the_picture_alone() {
+        let base = crate::imaging::sample_image(9, 30, 20);
+        let mut img = base.clone();
+        apply(&mut img, &Look::Lut { id: "ffff0000ffff0000".into(), name: "Gone".into() }, 1.0);
+        assert_eq!(img, base);
     }
 }

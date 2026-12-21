@@ -208,6 +208,9 @@ pub enum NoticeAction {
 }
 
 /// What an "Undo" button on a notice puts back.
+/// The Presets tab's previews: (picture, edits they start from, each look's texture).
+pub type LookPreviews = (usize, Vec<EditOp>, Vec<(crate::looks::Look, TextureHandle)>);
+
 pub enum Undo {
     /// A deleted album, at its place in the list.
     Album { at: usize, album: Album },
@@ -235,8 +238,18 @@ pub enum Undo {
     Faces(Vec<(String, Vec<crate::faces::FaceNote>)>),
     /// Names of face groups and merges as they were (`faces_view`).
     People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)> },
+    /// A person removed (`faces_view`): group names, captions and hidden groups as they were,
+    /// and the names typed on the pictures it changed (by key).
+    PersonRemoved {
+        names: std::collections::BTreeMap<u32, String>,
+        texts: std::collections::BTreeMap<String, (String, String)>,
+        hidden: std::collections::BTreeSet<u32>,
+        typed: Vec<(String, Vec<String>)>,
+    },
     /// The user's stack choices as they were (`Store.unstacked`, `Store.stack_covers`).
     Stacks { unstacked: Vec<String>, covers: Vec<String> },
+    /// A preset made from a LUT taken out of My presets, at its place.
+    LutPreset { at: usize, preset: crate::library::LutPreset },
 }
 
 /// Background work the user watches: see `App::start_task`.
@@ -641,8 +654,11 @@ pub struct App {
     pub big_req: HashSet<usize>,
     /// Pictures whose preview could not be read: not asked for again (until the next scan).
     pub big_failed: HashSet<usize>,
-    /// Small previews of every preset look for (picture, edits they start from).
-    pub look_previews: Option<(usize, Vec<EditOp>, Vec<TextureHandle>)>,
+    /// Small previews of the preset looks (built-in, then My presets) for (picture, edits they
+    /// start from).
+    pub look_previews: Option<LookPreviews>,
+    /// LUTs being read, the name being typed for a preset (`lut_presets.rs`).
+    pub luts: crate::lut_presets::LutUi,
 
     /// Where the pictures and notes are read and saved (see backend.rs).
     pub lib: Box<dyn Library>,
@@ -900,6 +916,7 @@ impl App {
             big_req: HashSet::new(),
             big_failed: HashSet::new(),
             look_previews: None,
+            luts: Default::default(),
             lib,
             tx,
             rx,
@@ -2346,6 +2363,7 @@ impl App {
                     self.rescan();
                 }
             }
+            Undo::LutPreset { at, preset } => self.restore_lut_preset(at, preset),
             Undo::Stacks { unstacked, covers } => {
                 self.store.unstacked = unstacked;
                 self.store.stack_covers = covers;
@@ -2382,6 +2400,16 @@ impl App {
                 self.store.person_merged = merged;
                 self.store.refused_names = refused;
                 self.dirty = true;
+            }
+            Undo::PersonRemoved { names, texts, hidden, typed } => {
+                self.store.person_names = names;
+                self.store.person_texts = texts;
+                self.store.hidden_groups = hidden;
+                for (key, people) in typed {
+                    self.store.meta.entry(key).or_default().people = people;
+                }
+                self.dirty = true;
+                self.people_changed();
             }
             Undo::Tags { meta, parents } => {
                 for (key, tags, not_tags) in meta {
@@ -2903,6 +2931,9 @@ impl App {
                 Done::ServerLooksLike(query, found) => self.on_server_looks_like(query, found),
                 Done::TagProposals(n, found) => self.on_tag_proposals(n, found),
                 Done::Geotag(n, read) => self.on_geotag(n, read),
+                Done::LutImported { apply_to, result } => self.on_lut_imported(apply_to, result),
+                // the Presets tab's tiles of My presets can be drawn now
+                Done::LutsLoaded => self.look_previews = None,
                 Done::Progress { task, done, total } => {
                     if let Some(t) = self.tasks.iter_mut().find(|t| t.id == task) {
                         (t.done, t.total) = (done, total);

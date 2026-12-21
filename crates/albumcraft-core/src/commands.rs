@@ -31,6 +31,10 @@ pub trait Host {
     }
     /// A picture's notes or edits changed (the window refreshes its thumbnail).
     fn changed(&mut self, _id: usize) {}
+    /// The folder LUT files are brought into (`luts.rs`): the one beside the library file.
+    fn lut_dir(&self) -> Option<std::path::PathBuf> {
+        crate::luts::library_dir()
+    }
     /// Look for pictures again after the library's folders changed.
     fn rescan(&mut self);
     /// Files or folders were moved on disk, (old path, new path), and the notes followed them;
@@ -335,7 +339,8 @@ const EDIT_DOC: &str = "An edit step, as JSON. Forms: {\"Rotate\": n} (quarter t
 \"AutoContrast\"; \"AutoColor\"; \
 {\"Adjust\": {\"temp\", \"tint\", \"highlights\", \"shadows\", \"blacks\", \"contrast\", \"saturation\", \"vibrance\", \"clarity\" (each -100..100), \
 \"exposure\" (EV -3..3), \"sharpen\", \"noise\" (0..100)}} (omitted fields are 0); \
-{\"Look\": {\"look\": name, \"amount\": 0-1}} with name one of vivid, soft_film, polaroid, cross_process, lomo, matte, teal_orange, high_key, cool, warm, black_white, dramatic_bw, sepia, soft_focus, glow, film_grain, focal_bw; \
+{\"Look\": {\"look\": name, \"amount\": 0-1}} with name one of vivid, soft_film, polaroid, cross_process, lomo, matte, teal_orange, high_key, cool, warm, black_white, dramatic_bw, sepia, soft_focus, glow, film_grain, focal_bw, \
+or {\"lut\": {\"id\": id, \"name\": name}} for a LUT brought in with import_lut (see list_lut_presets); \
 {\"Decor\": {\"kind\": \"vignette\", \"amount\": -1..1, \"size\": 0..1}} | {\"kind\": \"border\", \"width\": 0..0.5, \"bottom\": 0..0.5, \"color\": [r,g,b]} | \
 {\"kind\": \"shadow\", \"size\", \"opacity\", \"background\": [r,g,b]} | {\"kind\": \"rounded\", \"radius\", \"background\"} | \
 {\"kind\": \"text\", \"text\", \"anchor\": 0-8 (top-left..bottom-right), \"size\": fraction of height, \"color\": [r,g,b], \"halo\": bool}. \
@@ -509,6 +514,7 @@ Call `rescan` afterwards to see the new pictures in the library.",
                 keys_schema(json!({
                     "folder": { "type": "string" },
                     "max_size": { "type": "integer", "minimum": 0, "description": "Longest side; 0 = full size", "default": 0, "required": false },
+                    "format": { "type": "string", "enum": crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>(), "description": "A platform's size (youtube_video 1920x1080, instagram_portrait 1080x1350, instagram_story / tiktok 1080x1920...): each copy is cropped to that shape, the crop placed over the faces or the subject, and scaled to that size (never enlarged: a smaller picture keeps its own size, in that shape). `max_size` is then not used.", "required": false },
                     "quality": { "type": "integer", "minimum": 50, "maximum": 100, "default": 90, "required": false },
                     "include_location": { "type": "boolean", "description": "Write the picture's location (GPS) into the copy; default: the setting of the Export window", "required": false },
                     "include_notes": { "type": "boolean", "description": "Put the picture's rating, caption, tags and people in the copy's XMP; default: the setting of the Export window", "required": false },
@@ -873,6 +879,27 @@ Call `rescan` afterwards to see the new pictures in the library.",
             }, "required": ["group"] }),
         },
         Spec {
+            name: "import_lut",
+            description: "Bring in a colour lookup table (LUT) file: a .cube file (3D, 1D or both) or a Hald CLUT picture (.png). It is copied once into the library's LUT folder and gets an id; put it on pictures with add_edit {\"Look\": {\"look\": {\"lut\": {\"id\", \"name\"}}, \"amount\": 0-1}} (it takes the place of the picture's preset). With `keep_as_preset` (default true) it is also listed in the editor's Presets tab under My presets, named `name` (default: the file's title or name).",
+            schema: || json!({ "type": "object", "properties": {
+                "file": { "type": "string", "description": "Path of the .cube or .png file" },
+                "name": { "type": "string" },
+                "keep_as_preset": { "type": "boolean", "default": true }
+            }, "required": ["file"] }),
+        },
+        Spec {
+            name: "list_lut_presets",
+            description: "The presets made from LUT files (the editor's Presets tab › My presets), in order: id, name and whether this computer has the LUT's file.",
+            schema: || json!({ "type": "object", "properties": {} }),
+        },
+        Spec {
+            name: "change_lut_preset",
+            description: "Rename a preset made from a LUT (`name`) or take it out of My presets (`remove: true`). Pictures that use it keep it.",
+            schema: || json!({ "type": "object", "properties": {
+                "id": { "type": "string" }, "name": { "type": "string" }, "remove": { "type": "boolean", "default": false }
+            }, "required": ["id"] }),
+        },
+        Spec {
             name: "exclude_from_face_detection",
             description: "Keep pictures or whole folders (with everything under them) out of face detection: paintings in a museum, screenshots of games, posters. Their faces are not looked for, and those found before are left out of the people. `excluded: false` looks at them again (a picture inside a folder that is kept out stays out with it). Without pictures or folders, only lists what is kept out.",
             schema: || json!({ "type": "object", "properties": {
@@ -1059,6 +1086,32 @@ fn parse_flag(s: &str) -> Result<Flag, String> {
 }
 
 /// An edit step from JSON, checked and kept within sensible bounds.
+/// A LUT preset's name as kept: one line, at most 80 characters.
+pub fn lut_name(name: &str) -> String {
+    name.split(['\n', '\r']).next().unwrap_or("").trim().chars().take(80).collect()
+}
+
+/// Keep the LUT `id` as a preset (My presets) named `name`; one already kept is renamed.
+pub fn add_lut_preset(store: &mut Store, id: &str, name: &str) {
+    let name = lut_name(name);
+    match store.lut_presets.iter_mut().find(|p| p.id == id) {
+        Some(p) => p.name = name,
+        None => store.lut_presets.push(crate::library::LutPreset { id: id.to_string(), name }),
+    }
+}
+
+/// Rename the preset of LUT `id`; pictures that use it keep the name they had.
+pub fn rename_lut_preset(store: &mut Store, id: &str, name: &str) {
+    if let Some(p) = store.lut_presets.iter_mut().find(|p| p.id == id) {
+        p.name = lut_name(name);
+    }
+}
+
+/// Take the preset of LUT `id` out of My presets (its file stays: pictures may use it).
+pub fn remove_lut_preset(store: &mut Store, id: &str) {
+    store.lut_presets.retain(|p| p.id != id);
+}
+
 pub fn parse_edit(v: &Value) -> Result<EditOp, String> {
     let op: EditOp = serde_json::from_value(v.clone()).map_err(|e| format!("not a valid edit step ({e})"))?;
     let finite = |x: f32| x.is_finite();
@@ -1071,7 +1124,16 @@ pub fn parse_edit(v: &Value) -> Result<EditOp, String> {
         EditOp::Redeye(r) if r.iter().all(|x| finite(*x)) => EditOp::Redeye(r.map(|x| x.clamp(0.0, 1.0))),
         EditOp::Redeye(_) => return Err("Redeye needs four numbers".into()),
         EditOp::Adjust(a) => EditOp::Adjust(a.clamped()),
-        EditOp::Look { look, amount } => EditOp::Look { look, amount: if finite(amount) { amount.clamp(0.0, 1.0) } else { 1.0 } },
+        EditOp::Look { look: crate::looks::Look::Lut { id, name }, .. } if !crate::luts::has(&id) => {
+            return Err(format!("there is no LUT {id} ({name}) on this computer: bring it in with import_lut first"));
+        }
+        EditOp::Look { look, amount } => {
+            let look = match look {
+                crate::looks::Look::Lut { id, name } => crate::looks::Look::Lut { id, name: lut_name(&name) },
+                l => l,
+            };
+            EditOp::Look { look, amount: if finite(amount) { amount.clamp(0.0, 1.0) } else { 1.0 } }
+        }
         EditOp::Perspective { vertical, horizontal } => {
             let v = |x: f32| if finite(x) { x.clamp(-1.0, 1.0) } else { 0.0 };
             EditOp::Perspective { vertical: v(vertical), horizontal: v(horizontal) }
@@ -1146,6 +1208,10 @@ pub struct ExportJob {
     pub place: Option<Place>,
     /// The notes for the copy's XMP (`xmp_sync::for_copy`).
     pub notes: crate::xmp::XmpNotes,
+    /// The picture's faces, for placing a format's box (`face_rects`).
+    pub faces: Vec<[f32; 4]>,
+    /// Where the user put a format's box (None: placed by itself).
+    pub frame_at: Option<[f32; 2]>,
 }
 
 impl ExportJob {
@@ -1158,7 +1224,7 @@ impl ExportJob {
     /// place, else the file's GPS; reads the file).
     pub fn carried(&self, with_location: bool) -> crate::export::Carried {
         let gps = if with_location { geo::effective(self.place.as_ref(), geo::file_gps(&self.key)) } else { None };
-        crate::export::Carried { gps, notes: self.notes.clone() }
+        crate::export::Carried { gps, notes: self.notes.clone(), frame_at: self.frame_at, faces: self.faces.clone() }
     }
 }
 
@@ -1171,7 +1237,26 @@ pub fn export_job(host: &dyn Host, id: usize) -> ExportJob {
     let faces = host.faces();
     let people = people_union(store, faces.as_deref(), &p.key);
     notes.people = (!people.is_empty()).then_some(people);
-    ExportJob { key: p.key.clone(), name: p.name.clone(), edits: edits_of(host, id), place: meta.and_then(|m| m.place.clone()), notes }
+    let faces = face_rects(store, faces.as_deref(), &p.key);
+    ExportJob { key: p.key.clone(), name: p.name.clone(), edits: edits_of(host, id), place: meta.and_then(|m| m.place.clone()), notes, faces, frame_at: None }
+}
+
+/// A picture's faces (left, top, width, height in the unedited, upright picture): those found
+/// that the user did not turn down, and those drawn by hand. For placing a format's box.
+pub fn face_rects(store: &Store, faces: Option<&crate::faces::FaceIndex>, key: &str) -> Vec<[f32; 4]> {
+    use crate::faces::FaceState;
+    let notes = store.meta.get(key).map(|m| m.faces.as_slice()).unwrap_or(&[]);
+    let not_faces: Vec<[f32; 4]> = notes.iter().filter(|n| n.s == FaceState::NotFace).map(|n| n.r).collect();
+    let mut out: Vec<[f32; 4]> = faces
+        .and_then(|i| i.pictures.get(key))
+        .into_iter()
+        .flatten()
+        .filter(|f| f.counted && !matches!(f.state, Some(FaceState::NotFace)))
+        .filter(|f| !not_faces.iter().any(|r| crate::faces::note_target(r, std::iter::once((f.index, f.rect))).is_some()))
+        .map(|f| f.rect)
+        .collect();
+    out.extend(notes.iter().filter(|n| matches!(n.s, FaceState::Added(_))).map(|n| n.r));
+    out
 }
 
 /// The people of a picture for its XMP (`Iptc4xmpExt:PersonInImage`): the names typed on it and
@@ -1820,6 +1905,34 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let changed = !paths.is_empty() && host.store_mut().set_no_faces(&paths, out);
             now(json!({ "changed": changed, "excluded": host.store().faces_excluded }))
         }
+        "import_lut" => {
+            let file = str_arg(args, "file")?;
+            let dir = host.lut_dir().ok_or("no folder for application data")?;
+            let got = crate::luts::import_into(std::path::Path::new(file), &dir)?;
+            let name = opt_str(args, "name").map(lut_name).filter(|n| !n.is_empty()).unwrap_or(got.name);
+            let keep = opt_bool(args, "keep_as_preset")?.unwrap_or(true);
+            if keep {
+                add_lut_preset(host.store_mut(), &got.id, &name);
+            }
+            now(json!({ "id": got.id, "name": name, "preset": keep }))
+        }
+        "list_lut_presets" => {
+            let list: Vec<Value> = host.store().lut_presets.iter().map(|p| json!({ "id": p.id, "name": p.name, "available": crate::luts::has(&p.id) })).collect();
+            now(json!({ "presets": list }))
+        }
+        "change_lut_preset" => {
+            let id = str_arg(args, "id")?;
+            if !host.store().lut_presets.iter().any(|p| p.id == id) {
+                return Err(format!("no preset made from the LUT {id} (see list_lut_presets)"));
+            }
+            if opt_bool(args, "remove")?.unwrap_or(false) {
+                remove_lut_preset(host.store_mut(), id);
+                return now(json!({ "removed": id }));
+            }
+            let name = opt_str(args, "name").map(lut_name).filter(|n| !n.is_empty()).ok_or("give a `name`, or `remove: true`")?;
+            rename_lut_preset(host.store_mut(), id, &name);
+            now(json!({ "id": id, "name": name }))
+        }
         "hide_person" => {
             let g = crate::faces::resolve(host.store(), group_arg(&*host, args.get("group"), "group")?);
             let hidden = opt_bool(args, "hidden")?.unwrap_or(true);
@@ -2328,6 +2441,10 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 signature: None,
                 notes: opt_bool(args, "include_notes")?.unwrap_or(store.export_notes),
                 original_colours: opt_bool(args, "keep_colour_space")?.unwrap_or(store.export_original_colours),
+                format: match opt_str(args, "format") {
+                    None => None,
+                    Some(f) => Some(crate::export::Format::by_id(f).ok_or_else(|| format!("unknown format {f:?}; one of {}", crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>().join(", ")))?),
+                },
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
             Ok(Outcome::Later(Box::new(move || {
@@ -2958,6 +3075,9 @@ impl Host for Headless {
     }
     fn commit(&mut self) -> Result<(), String> {
         self.save()
+    }
+    fn lut_dir(&self) -> Option<PathBuf> {
+        crate::luts::dir_for(&self.path)
     }
     fn faces(&self) -> Option<std::sync::Arc<crate::faces::FaceIndex>> {
         self.faces
@@ -3737,6 +3857,54 @@ mod tests {
         go["plan"] = call(&mut h, "preview_rename", case).unwrap()["plan"].clone();
         call(&mut h, "rename_pictures", go).unwrap();
         assert!(std::fs::read_dir(&pics).unwrap().flatten().any(|e| e.file_name() == "dzZ3010002.jpg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_to_a_platform_format() {
+        let (dir, mut h, keys) = fixture("format");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let r = call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "instagram_square" })).unwrap();
+        let written = r["written"][0].as_str().unwrap();
+        // 120 × 80 sample: a square of its height, never enlarged to 1080
+        assert_eq!(image::image_dimensions(written).unwrap(), (80, 80));
+        assert!(call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "cinema" })).unwrap_err().contains("instagram_story"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn luts_are_brought_in_kept_as_presets_and_put_on_pictures() {
+        let (dir, mut h, keys) = fixture("luts");
+        let file = dir.join("negative_film.cube");
+        std::fs::write(&file, "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n").unwrap();
+        // once only: not kept as a preset
+        let once = call(&mut h, "import_lut", json!({ "file": file.to_string_lossy(), "keep_as_preset": false })).unwrap();
+        let id = once["id"].as_str().unwrap().to_string();
+        assert_eq!(once["name"], "negative film");
+        assert!(dir.join("luts").join(format!("{id}.cube")).is_file(), "beside the library file");
+        assert!(h.store.lut_presets.is_empty());
+        // kept, under a name of its own
+        call(&mut h, "import_lut", json!({ "file": file.to_string_lossy(), "name": "Negative\nsecond line" })).unwrap();
+        let list = call(&mut h, "list_lut_presets", json!({})).unwrap();
+        assert_eq!(list["presets"], json!([{ "id": id, "name": "Negative", "available": true }]));
+        // on a picture: it takes the place of the preset look
+        call(&mut h, "add_edit", json!({ "keys": [keys[0]], "edit": { "Look": { "look": "vivid", "amount": 1.0 } } })).unwrap();
+        call(&mut h, "add_edit", json!({ "keys": [keys[0]], "edit": { "Look": { "look": { "lut": { "id": id, "name": "Negative" } }, "amount": 0.5 } } })).unwrap();
+        let edits = &h.store.meta[&keys[0]].edits;
+        assert_eq!(edits, &vec![EditOp::Look { look: crate::looks::Look::Lut { id: id.clone(), name: "Negative".into() }, amount: 0.5 }]);
+        // an id this computer doesn't have, or one that isn't an id, is refused
+        assert!(call(&mut h, "add_edit", json!({ "keys": [keys[1]], "edit": { "Look": { "look": { "lut": { "id": "00000000deadbeef", "name": "x" } }, "amount": 1 } } })).is_err());
+        assert!(call(&mut h, "add_edit", json!({ "keys": [keys[1]], "edit": { "Look": { "look": { "lut": { "id": "../x", "name": "x" } }, "amount": 1 } } })).is_err());
+        assert!(call(&mut h, "import_lut", json!({ "file": dir.join("nothing.cube").to_string_lossy() })).is_err());
+        // renamed, then taken out of My presets: the picture keeps its LUT
+        call(&mut h, "change_lut_preset", json!({ "id": id, "name": "Neg" })).unwrap();
+        assert_eq!(h.store.lut_presets[0].name, "Neg");
+        assert!(call(&mut h, "change_lut_preset", json!({ "id": id })).is_err(), "nothing to change");
+        call(&mut h, "change_lut_preset", json!({ "id": id, "remove": true })).unwrap();
+        assert!(h.store.lut_presets.is_empty());
+        assert_eq!(h.store.meta[&keys[0]].edits.len(), 1);
+        assert!(call(&mut h, "change_lut_preset", json!({ "id": id, "remove": true })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

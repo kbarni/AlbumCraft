@@ -404,7 +404,7 @@ pub fn apply(mut img: RgbaImage, op: &EditOp) -> RgbaImage {
             img
         }
         EditOp::Look { look, amount } => {
-            crate::looks::apply(&mut img, *look, *amount);
+            crate::looks::apply(&mut img, look, *amount);
             img
         }
         EditOp::Decor(d) => d.apply(img),
