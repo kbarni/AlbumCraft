@@ -42,6 +42,8 @@ runs.
    brew install pkgconf meson ninja
    ```
 
+   On an Intel Mac, also `brew install nasm` (FFmpeg's and dav1d's x86 assembly).
+
 3. Get AlbumCraft's sources, on the branch with videos:
 
    ```

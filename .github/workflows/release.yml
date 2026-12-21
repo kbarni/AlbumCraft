@@ -10,9 +10,11 @@ name: Release
 #   Linux x86_64    .AppImage (+ .zsync), .deb, .rpm, .flatpak, .tar.gz   packaging/linux/
 #   Windows x64     .msi, -portable.zip                             packaging/windows/
 #   macOS arm64     .app in a .dmg (ad-hoc signed)                  below
+#   macOS x86_64    the same for Intel Macs, without the AI features (no ONNX Runtime for them)
 #
 # File names are <stem>-<version>-<os>-<arch>.<kind>, as craft-update (the update check, see
-# src/updates.rs) expects: albumcraft-0.6.0-windows-x64.msi, albumcraft-0.6.0-macos-arm64.dmg.
+# src/updates.rs) expects: albumcraft-0.6.0-windows-x64.msi, albumcraft-0.6.0-macos-arm64.dmg,
+# albumcraft-0.6.0-macos-x86_64.dmg.
 on:
   push:
     tags: ["v*"]
@@ -227,9 +229,24 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  # Apple Silicon and Intel, each built on its own kind of Mac. Intel Macs get no AI features:
+  # neither the ort crate nor Microsoft (its NuGet package, packaging/linux/package.sh) has an
+  # ONNX Runtime for x86_64 macOS any more, so that build leaves out the `onnx` feature.
   macos:
     needs: version
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: aarch64          # build.sh's folder name and the Rust target's
+            dmg-arch: arm64        # craft-update's token in the file name
+            features: ""
+          - runner: macos-15-intel
+            arch: x86_64
+            dmg-arch: x86_64
+            features: --no-default-features --features video,heif,avif
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The FFmpeg libraries videos are played with (packaging/ffmpeg/build.sh, built for macOS
@@ -238,20 +255,27 @@ jobs:
         id: ffmpeg-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tools/ffmpeg/macos-aarch64
-          key: ffmpeg-macos-aarch64-${{ hashFiles('packaging/ffmpeg/build.sh') }}
+          path: .tools/ffmpeg/macos-${{ matrix.arch }}
+          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('packaging/ffmpeg/build.sh') }}
       - name: Build the FFmpeg libraries
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: |
           brew install pkgconf meson ninja
+          # nasm: the x86 assembly of FFmpeg and dav1d (Intel only)
+          if [ "$(uname -m)" = x86_64 ]; then brew install nasm; fi
           packaging/ffmpeg/build.sh
       - name: Build
-        # macOS 13.4: the oldest the prebuilt ONNX Runtime (the AI features) is built for.
+        # macOS 13.4: the oldest the prebuilt ONNX Runtime (the AI features) and the FFmpeg
+        # libraries (build.sh's MACOS_MIN) are built for.
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.4"
+          ARCH: ${{ matrix.arch }}
         run: |
-          export PKG_CONFIG_PATH_aarch64_apple_darwin="$PWD/.tools/ffmpeg/macos-aarch64/lib/pkgconfig"
-          cargo build --release --locked
+          export "PKG_CONFIG_PATH_${ARCH}_apple_darwin=$PWD/.tools/ffmpeg/macos-$ARCH/lib/pkgconfig"
+          cargo build --release --locked ${{ matrix.features }}
+          # built for this Mac's processor
+          lipo -archs target/release/albumcraft | grep -qx "$(uname -m)"
+          lipo -archs target/release/albumcraft
       - name: Package
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -272,7 +296,7 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$app/Contents/Resources/"
           # The FFmpeg libraries, in Contents/Frameworks (the program's rpath, packaging/ffmpeg/rpath.rs),
           # each under the name it is asked for by (its @rpath/… install name), with their licence texts.
-          ffmpeg=.tools/ffmpeg/macos-aarch64
+          ffmpeg=.tools/ffmpeg/macos-${{ matrix.arch }}
           bin="$app/Contents/MacOS/albumcraft"
           mkdir -p "$app/Contents/Frameworks"
           for f in "$ffmpeg"/lib/*.dylib; do
@@ -300,7 +324,7 @@ jobs:
           mkdir -p "$dmg_root"
           ditto "$app" "$dmg_root/$app"
           ln -s /Applications "$dmg_root/Applications"
-          dmg="dist/release/albumcraft-${VERSION}-macos-arm64.dmg"
+          dmg="dist/release/albumcraft-${VERSION}-macos-${{ matrix.dmg-arch }}.dmg"
           hdiutil create -volname "AlbumCraft ${VERSION}" -srcfolder "$dmg_root" -fs HFS+ -format UDZO -ov "$dmg"
           # check it: mount it and run the app in it
           mnt=$(mktemp -d)
@@ -310,7 +334,7 @@ jobs:
           hdiutil detach "$mnt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos
+          name: macos-${{ matrix.dmg-arch }}
           path: dist/release/*
           if-no-files-found: error
 

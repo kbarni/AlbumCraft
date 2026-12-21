@@ -102,7 +102,7 @@ Download the build for your system from the [releases](https://github.com/kbarni
   - the `.flatpak` (`flatpak install --user albumcraft-….flatpak`);
   - the `.AppImage` (make it executable and run it);
   - the `.tar.gz` (unpack and run `albumcraft`; keep the libraries beside it).
-- **macOS** (Apple Silicon, macOS 13.4 or newer): open the `.dmg` and drag `AlbumCraft.app` to Applications.
+- **macOS** (macOS 13.4 or newer): open the `.dmg` (`macos-arm64` for Apple Silicon, `macos-x86_64` for Intel Macs) and drag `AlbumCraft.app` to Applications. The Intel build has no AI features (smart search, faces, tag proposals): ONNX Runtime is no longer made for Intel Macs.
 
 Everything the app needs comes with it. Video playback and movie export use *FFmpeg*, which is included.
 
