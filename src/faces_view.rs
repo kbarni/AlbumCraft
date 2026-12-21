@@ -364,12 +364,7 @@ impl App {
             if let Some(g) = group {
                 self.person_drag(ui, &resp, g);
             }
-            resp.context_menu(|ui| {
-                if ui.button(tr!("person-edit")).clicked() {
-                    self.edit_person(Some(name.clone()), group);
-                    ui.close();
-                }
-            });
+            resp.context_menu(|ui| self.person_row_menu(ui, Some(name), group));
         }
         if faces_on || server_on {
             // this computer's groups and the server's people nobody named, most faces first
@@ -387,12 +382,7 @@ impl App {
                             self.pick_set(TraySet::Group(p.id));
                         }
                         self.person_drag(ui, &resp, p.id);
-                        resp.context_menu(|ui| {
-                            if ui.button(tr!("person-edit")).clicked() {
-                                self.edit_person(None, Some(p.id));
-                                ui.close();
-                            }
-                        });
+                        resp.context_menu(|ui| self.person_row_menu(ui, None, Some(p.id)));
                     }
                     Err(p) => {
                         let sel = self.source == Source::ServerPerson(p.id.clone());
@@ -489,6 +479,55 @@ impl App {
     pub fn edit_person(&mut self, old: Option<String>, group: Option<GroupId>) {
         let (caption, text) = old.as_deref().and_then(|n| self.store.person_texts.get(&crate::tags::key(n)).cloned()).unwrap_or_default();
         self.dialog = Some(crate::app::Dialog::Person { name: old.clone().unwrap_or_default(), old, group, server: None, caption, text, error: String::new() });
+    }
+
+    /// The right-click menu of a person's sidebar row (a name, a group of faces, or both).
+    fn person_row_menu(&mut self, ui: &mut egui::Ui, name: Option<&String>, group: Option<GroupId>) {
+        if ui.button(tr!("person-edit")).on_hover_text(tr!("person-edit-hint")).clicked() {
+            self.edit_person(name.cloned(), group);
+            ui.close();
+        }
+        if let Some(g) = group
+            && ui.button(tr!("faces-check")).on_hover_text(tr!("faces-check-hint")).clicked()
+        {
+            self.source = Source::Faces(g);
+            self.tray_set = None;
+            ui.close();
+        }
+        // a name the Immich server gives is the server's to change
+        if name.is_some_and(|n| self.server_people.list.iter().any(|p| !p.name.is_empty() && crate::tags::key(&p.name) == crate::tags::key(n))) {
+            return;
+        }
+        ui.separator();
+        if ui.button(tr!("person-remove")).on_hover_text(tr!("person-remove-hint")).clicked() {
+            self.remove_person(name.cloned(), group);
+            ui.close();
+        }
+    }
+
+    /// Remove a person (`faces::remove_person`), with Undo.
+    pub fn remove_person(&mut self, name: Option<String>, group: Option<GroupId>) {
+        let undo_names = self.store.person_names.clone();
+        let texts = self.store.person_texts.clone();
+        let hidden = self.store.hidden_groups.clone();
+        let typed = crate::faces::remove_person(&mut self.store, name.as_deref(), group);
+        let g = group.map(|g| crate::faces::resolve(&self.store, g));
+        let showing = match &self.source {
+            Source::Person(n) => name.as_ref().is_some_and(|m| crate::tags::key(m) == crate::tags::key(n)),
+            Source::Group(x) | Source::Faces(x) => Some(crate::faces::resolve(&self.store, *x)) == g,
+            _ => false,
+        };
+        if showing {
+            self.source = Source::People;
+            self.tray_set = None;
+        }
+        self.dirty = true;
+        self.people_changed();
+        let text = match &name {
+            Some(n) => tr!("person-removed", name = n.as_str()),
+            None => tr!("person-removed-unnamed"),
+        };
+        self.undoable(text, Undo::PersonRemoved { names: undo_names, texts, hidden, typed });
     }
 
     /// Edit the person shown (the title line's pencil).

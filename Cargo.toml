@@ -6,7 +6,7 @@ default-members = [".", "crates/albumcraft-edit", "crates/albumcraft-core", "cra
 resolver = "3"
 
 [workspace.package]
-version = "1.3.0"
+version = "1.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kbarni/AlbumCraft"
@@ -117,6 +117,7 @@ craft-ipp = { git = "https://github.com/storytold/craft-libs", rev = "7963d62e6f
 craft-print = { git = "https://github.com/storytold/craft-libs", rev = "30a568b97fa2927d2217f98ba9c799bc76102144" }
 
 [dev-dependencies]
+tempfile.workspace = true
 ab_glyph.workspace = true
 # the test that every UI character can be drawn tells real emoji (from the system's emoji font) apart
 unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }

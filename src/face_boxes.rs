@@ -40,8 +40,13 @@ impl App {
             return vec![];
         }
         let mut out = vec![];
+        // faces just turned down: the index learns it at the next grouping
+        let not_faces: Vec<[f32; 4]> = self.store.meta.get(&photo.key).into_iter().flat_map(|m| &m.faces).filter(|n| n.s == FaceState::NotFace).map(|n| n.r).collect();
         if let Some(list) = self.face_groups.index.as_ref().and_then(|i| i.pictures.get(&photo.key)) {
             for f in list.iter().filter(|f| f.counted && !matches!(f.state, Some(FaceState::NotFace))) {
+                if not_faces.iter().any(|r| faces::note_target(r, std::iter::once((f.index, f.rect))).is_some()) {
+                    continue;
+                }
                 let group = f.group.map(|g| faces::resolve(&self.store, g));
                 let name = group.and_then(|g| faces::name_of(&self.store, g)).map(str::to_string);
                 out.push(EditorFace { rect: f.rect, index: Some(f.index), group, name, server: None });
@@ -102,6 +107,17 @@ impl App {
         self.dirty = true;
         self.people_changed();
         self.undoable(tr!("face-added"), crate::app::Undo::Faces(vec![(key, before)]));
+    }
+
+    /// Remove a face from the editor's list: a drawn one is forgotten, a found one is noted as
+    /// not a face (out of the groups and the counts, not found again). With Undo.
+    fn remove_face(&mut self, key: &str, f: &EditorFace) {
+        let before = self.store.meta.get(key).map(|m| m.faces.clone()).unwrap_or_default();
+        let state = f.index.map(|_| FaceState::NotFace);
+        faces::note_face(self.store.meta.entry(key.to_string()).or_default(), f.rect, state);
+        self.dirty = true;
+        self.people_changed();
+        self.undoable(tr!("face-removed"), crate::app::Undo::Faces(vec![(key.to_string(), before)]));
     }
 
     /// Name a face (found or drawn): the person with that name when there is one, else a new one.
@@ -166,7 +182,7 @@ impl App {
                 ui.label(RichText::new(tr!("persons-no-faces")).size(12.5).color(t().text_weak));
             }
             let mut rename: Option<(EditorFace, String)> = None;
-            let mut remove: Option<[f32; 4]> = None;
+            let mut remove: Option<EditorFace> = None;
             // the library's names, for the drop-down under a name being typed
             let known: Vec<String> = self.sidebar_counts().people.iter().map(|(n, _)| n.clone()).collect();
             for (n, f) in list.iter().enumerate() {
@@ -183,7 +199,9 @@ impl App {
                         let slot = ui.scope_id().with(("face-name", n, f.index));
                         let current = f.name.clone().unwrap_or_default();
                         let mut text: String = ui.data_mut(|d| d.get_temp(slot)).unwrap_or_else(|| current.clone());
-                        let w = (ui.available_width() - if f.index.is_none() { 30.0 } else { 0.0 }).max(60.0);
+                        // the server's faces are Immich's: removed there, not here
+                        let removable = f.server.is_none();
+                        let w = (ui.available_width() - if removable { 30.0 } else { 0.0 }).max(60.0);
                         let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text(tr!("persons-unnamed")).desired_width(w));
                         // where the drop-down was last frame: a click on it takes the focus off the
                         // field first, and must not count as the end of typing
@@ -198,8 +216,8 @@ impl App {
                             }
                             ui.data_mut(|d| d.remove::<String>(slot));
                         }
-                        if f.index.is_none() && ui.small_button(icons::CLOSE).on_hover_text(tr!("persons-remove-face")).clicked() {
-                            remove = Some(f.rect);
+                        if removable && ui.small_button(icons::CLOSE).on_hover_text(tr!("persons-remove-face")).clicked() {
+                            remove = Some(f.clone());
                         }
                         // existing names that fit what is typed: a click gives the face to that person
                         let typed = crate::tags::key(&text);
@@ -230,12 +248,8 @@ impl App {
             if let Some((f, name)) = rename {
                 self.name_face(id, &f, &name);
             }
-            if let Some(rect) = remove {
-                if let Some(m) = self.store.meta.get_mut(&key) {
-                    faces::note_face(m, rect, None);
-                }
-                self.dirty = true;
-                self.people_changed();
+            if let Some(f) = remove {
+                self.remove_face(&key, &f);
             }
             let adding = self.edit.tool == Tool::AddFace;
             if !server && ui.selectable_label(adding, format!("{}  {}", icons::PERSON, tr!("persons-add-face"))).on_hover_text(tr!("persons-add-face-hint")).clicked() {

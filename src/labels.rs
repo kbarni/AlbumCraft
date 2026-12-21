@@ -32,6 +32,7 @@ pub fn look(l: &Look) -> String {
         Look::Glow => tr!("look-glow"),
         Look::FilmGrain => tr!("look-film-grain"),
         Look::FocalBw => tr!("look-focal-bw"),
+        Look::Lut { name, .. } => name.clone(),
     }
 }
 
@@ -54,6 +55,7 @@ pub fn look_tip(l: &Look) -> String {
         Look::Glow => tr!("look-glow-tip"),
         Look::FilmGrain => tr!("look-film-grain-tip"),
         Look::FocalBw => tr!("look-focal-bw-tip"),
+        Look::Lut { .. } => tr!("lut-preset-tip"),
     }
 }
 
@@ -278,4 +280,24 @@ pub fn import_summary(r: &ImportReport, dest: &std::path::Path) -> String {
         }
     }
     s
+}
+
+/// The name of an export format (`export::FORMATS`): the platform and what the size is for.
+pub fn export_format(id: &str) -> String {
+    match id {
+        "youtube_video" => tr!("format-youtube-video"),
+        "youtube_thumbnail" => tr!("format-youtube-thumbnail"),
+        "instagram_portrait" => tr!("format-instagram-portrait"),
+        "instagram_square" => tr!("format-instagram-square"),
+        "instagram_landscape" => tr!("format-instagram-landscape"),
+        "instagram_story" => tr!("format-instagram-story"),
+        "tiktok" => tr!("format-tiktok"),
+        "facebook_post" => tr!("format-facebook-post"),
+        "x_post" => tr!("format-x-post"),
+        "linkedin_post" => tr!("format-linkedin-post"),
+        "pinterest_pin" => tr!("format-pinterest-pin"),
+        "screen_full_hd" => tr!("format-screen-full-hd"),
+        "screen_4k" => tr!("format-screen-4k"),
+        other => other.to_string(),
+    }
 }
