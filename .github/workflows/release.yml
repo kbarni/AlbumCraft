@@ -260,9 +260,23 @@ jobs:
       - name: Build the FFmpeg libraries
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: |
-          brew install pkgconf meson ninja
-          # nasm: the x86 assembly of FFmpeg and dav1d (Intel only)
-          if [ "$(uname -m)" = x86_64 ]; then brew install nasm; fi
+          if [ "$(uname -m)" = arm64 ]; then
+            brew install pkgconf meson ninja
+          else
+            # Homebrew has no prebuilt packages for Intel Macs since September 2026: meson's
+            # dependencies (Python, OpenSSL, CMake…) would be compiled for 40 minutes. meson and
+            # ninja from PyPI instead, and nasm (the x86 assembly of FFmpeg and dav1d) from its
+            # own release; pkg-config is on the runner already.
+            tools="$RUNNER_TEMP/tools"
+            python3 -m venv "$tools"
+            "$tools/bin/pip" install --quiet meson==1.13.0 ninja==1.13.2
+            curl --proto '=https' -fsSL -o "$RUNNER_TEMP/nasm.zip" \
+              https://www.nasm.us/pub/nasm/releasebuilds/3.02/macosx/nasm-3.02-macosx.zip
+            echo "4c1bbb09853f5f5ffc9b7832cbc9366c4761bc79ce7ffb148b0e427e5f3fa114  $RUNNER_TEMP/nasm.zip" | shasum -a 256 -c
+            unzip -q -j "$RUNNER_TEMP/nasm.zip" nasm-3.02/nasm -d "$tools/bin"
+            export PATH="$tools/bin:$PATH"
+            pkg-config --version; meson --version; ninja --version; nasm -v
+          fi
           packaging/ffmpeg/build.sh
       - name: Build
         # macOS 13.4: the oldest the prebuilt ONNX Runtime (the AI features) and the FFmpeg
