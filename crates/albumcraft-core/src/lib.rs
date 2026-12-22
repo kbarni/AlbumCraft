@@ -44,6 +44,13 @@ pub mod collage;
 pub mod print;
 pub mod raw;
 pub mod remote;
+pub mod rename;
+pub mod camera_numbers;
+#[cfg(test)]
+mod camera_audit_tests;
+pub mod rename_tx;
+#[cfg(test)]
+mod rename_audit_tests;
 pub mod immich;
 pub mod slides;
 pub mod smart_search;
