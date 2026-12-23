@@ -350,6 +350,14 @@ impl Library for ImmichLibrary {
         self.local.import_sources()
     }
 
+    fn plan_import(&self, round: u64, req: crate::import_plan::Request, lib: crate::import_plan::Library) {
+        self.local.plan_import(round, req, lib);
+    }
+
+    fn import_named(&self, req: crate::import_plan::Request, approval: crate::import_tx::Approval, lib: crate::import_plan::Library, applied: crate::import_tx::Applied, stop: Arc<AtomicBool>) {
+        self.local.import_named(req, approval, lib, applied, stop);
+    }
+
     fn analyse(&self, files: Vec<FileStamp>) {
         // Immich analyses its own pictures (faces, smart search)
         self.local.analyse(files.into_iter().filter(|f| !is_remote(&f.0)).collect());
