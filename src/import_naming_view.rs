@@ -34,13 +34,18 @@ pub(crate) struct Named {
     pub profiles: Vec<(u32, String)>,
     /// The plan shown and the request it was made for.
     pub plan: Option<Box<Plan>>,
-    pub plan_for: Option<Request>,
+    pub plan_for: Option<Arc<Request>>,
+    /// The plan shown is for the choices as they are, looked at once a frame (`look`): the
+    /// tiles only ask this. Import itself compares again (`ready`, and the plan's fingerprint).
+    pub current: bool,
+    /// The request the choices ask for, and the choices it was made from.
+    wanted: Option<(Choices, Option<Arc<Request>>)>,
     pub error: Option<String>,
     /// The request being planned, under the number `round`.
-    pub asked: Option<Request>,
+    pub asked: Option<Arc<Request>>,
     pub round: u64,
     /// The request as last seen, and when it changed (the plan waits until the choices rest).
-    pub last: Option<Request>,
+    pub last: Option<Arc<Request>>,
     pub changed_at: f64,
     /// The user checked the camera numbering's doubts, and accepts that held-back pictures stay.
     pub confirmed: bool,
@@ -57,6 +62,8 @@ impl Named {
             profiles: store.camera_profiles.iter().map(|p| (p.id, p.name.clone())).collect(),
             plan: None,
             plan_for: None,
+            current: false,
+            wanted: None,
             error: None,
             asked: None,
             round: 0,
@@ -95,6 +102,55 @@ impl Named {
     }
 }
 
+/// All the view's choices that make a request, the checked pictures as a hash of the checks (a
+/// card of 50,000 pictures: well under a millisecond, where their paths take six to copy).
+#[derive(Clone, PartialEq)]
+struct Choices {
+    source: Option<PathBuf>,
+    dest: Option<PathBuf>,
+    naming: Naming,
+    hide_dups: bool,
+    items: u64,
+    checked: u64,
+}
+
+impl Choices {
+    fn of(st: &ImportState) -> Choices {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut bits = [0u8; 256];
+        for part in st.checked.chunks(bits.len()) {
+            for (b, c) in bits.iter_mut().zip(part) {
+                *b = *c as u8;
+            }
+            h.write(&bits[..part.len()]);
+        }
+        Choices { source: st.source.clone(), dest: st.dest().ok(), naming: st.named.naming.clone(), hide_dups: st.hide_dups_on(), items: st.items_rev, checked: h.finish() }
+    }
+}
+
+fn same(a: &Option<Arc<Request>>, b: &Option<Arc<Request>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// The request for the choices as they are, made again only when one changed, and whether the
+/// plan shown is for it (`Named::current`). Once a frame, and after the names row changed them.
+fn look(st: &mut ImportState) -> Option<Arc<Request>> {
+    let choices = Choices::of(st);
+    if st.named.wanted.as_ref().is_none_or(|w| w.0 != choices) {
+        let req = request(st).map(Arc::new);
+        // choices put back as they were: the plan's own request, so the next look is quick
+        let req = if same(&req, &st.named.plan_for) { st.named.plan_for.clone() } else { req };
+        st.named.wanted = Some((choices, req));
+    }
+    let req = st.named.wanted.as_ref().and_then(|w| w.1.clone());
+    st.named.current = req.is_some() && same(&st.named.plan_for, &req);
+    req
+}
+
 /// The named import the view's choices ask for (None: an ordinary import, or nothing chosen).
 pub(crate) fn request(st: &ImportState) -> Option<Request> {
     if !st.named.is_named() {
@@ -122,8 +178,7 @@ pub(crate) fn request(st: &ImportState) -> Option<Request> {
 pub(crate) fn ready(st: &ImportState) -> Option<usize> {
     let n = &st.named;
     let plan = n.plan.as_ref()?;
-    let req = request(st)?;
-    if n.plan_for.as_ref() != Some(&req) || plan.truncated || plan.totals.captures == 0 {
+    if !n.current || plan.truncated || plan.totals.captures == 0 {
         return None;
     }
     if !plan.to_confirm().is_empty() && !n.confirmed {
@@ -201,16 +256,16 @@ pub(crate) fn naming_ui(ui: &mut egui::Ui, st: &mut ImportState) {
     if !n.is_named() {
         return;
     }
-    let current = request(st);
+    let wanted = look(st).is_some();
     let n = &mut st.named;
     let small = |text: String| RichText::new(text).size(12.5);
     if let Some(e) = &n.error {
         ui.label(small(e.clone()).color(t().bad));
         return;
     }
-    let shown = n.plan.as_ref().filter(|_| n.plan_for.is_some() && n.plan_for == current);
+    let shown = n.plan.as_ref().filter(|_| n.current);
     let Some(plan) = shown else {
-        if current.is_some() {
+        if wanted {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(small(tr!("import-names-planning")).color(t().text_weak));
@@ -253,7 +308,7 @@ pub(crate) fn naming_ui(ui: &mut egui::Ui, st: &mut ImportState) {
 
 /// The new name of a picture of the card (or why it stays), for the preview panel and the grid.
 pub(crate) fn row_of<'a>(st: &'a ImportState, path: &str) -> Option<&'a Row> {
-    if !st.named.is_named() || st.named.plan_for.is_none() || st.named.plan_for != request(st) {
+    if !st.named.current || !st.named.is_named() {
         return None;
     }
     st.named.rows.get(path)
@@ -286,15 +341,15 @@ impl App {
         let pictures = || -> Arc<Vec<(String, u64)>> { Arc::new(self.photos.iter().map(|p| (p.key.clone(), p.bytes)).collect()) };
         let file = if self.persist && !self.using_samples { crate::library::store_path() } else { None };
         let Some(st) = self.import.as_mut() else { return };
-        let req = request(st);
+        let req = look(st);
         let n = &mut st.named;
-        if req != n.last {
+        if !same(&req, &n.last) {
             n.last = req.clone();
             n.changed_at = now;
             n.error = None;
         }
         let Some(req) = req else { return };
-        if n.plan_for.as_ref() == Some(&req) || n.asked.as_ref() == Some(&req) {
+        if n.current || n.asked.as_ref().is_some_and(|a| Arc::ptr_eq(a, &req) || **a == *req) {
             return;
         }
         if now - n.changed_at < 0.3 {
@@ -309,7 +364,7 @@ impl App {
         n.asked = Some(req.clone());
         let round = n.round;
         let lib = crate::import_plan::Library::of(&self.store, file, pictures(), &req.destination);
-        self.lib.plan_import(round, req, lib);
+        self.lib.plan_import(round, (*req).clone(), lib);
     }
 
     pub(crate) fn on_import_plan(&mut self, round: u64, plan: Result<Box<Plan>, String>) {
@@ -335,6 +390,10 @@ impl App {
     pub(crate) fn start_named_import(&mut self) {
         let Some(st) = self.import.as_ref() else { return };
         let (Some(req), Some(captures), Some(plan)) = (request(st), ready(st), st.named.plan.as_ref()) else { return };
+        // the choices compared here once more, whatever the last frame found
+        if st.named.plan_for.as_deref() != Some(&req) {
+            return;
+        }
         let approval = crate::import_tx::Approval {
             fingerprint: plan.fingerprint(),
             confirmed: if st.named.confirmed { plan.to_confirm() } else { vec![] },
@@ -438,7 +497,7 @@ impl App {
                 key: format!("/media/card/DCIM/{}", c.name.to_lowercase()),
                 folder: "/media/card/DCIM".into(),
                 stem: c.name.clone(),
-                files: vec![File { from: c.path.clone(), to, role: crate::rename::Role::Picture, len: c.bytes, modified: 0, id: 0, sample: 1, facts: None }],
+                files: vec![File { from: c.path.clone(), to, role: crate::rename::Role::Picture, len: c.bytes, modified: 0, id: 0, sample: 1, changed: 0, facts: None }],
                 left: vec![],
                 profile: Some(profile),
                 suggested: Some(profile),
@@ -486,9 +545,89 @@ impl App {
             groups,
         };
         let n = &mut st.named;
+        let req = Arc::new(req);
         n.plan_for = Some(req.clone());
         n.last = Some(req);
         n.set_plan(Some(Box::new(plan)));
         n.accept_skips = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::Candidate;
+
+    fn view(n: usize) -> ImportState {
+        let mut st = ImportState::for_test(Named::from_store(&Default::default()));
+        let items = (0..n).map(|i| Candidate { path: format!("/media/card/DCIM/100ND850/DSC_{i:05}.JPG"), name: format!("DSC_{i:05}.JPG"), taken: i as i64, bytes: 1, duplicate: false }).collect();
+        st.set_items(items);
+        st.named.naming.lowercase_extension = true;
+        st
+    }
+
+    fn planned(st: &mut ImportState) {
+        st.named.plan_for = look(st);
+        assert!(st.named.plan_for.is_some());
+        for c in &st.items {
+            st.named.rows.insert(c.path.clone(), Row::To("x.jpg".into()));
+        }
+        look(st);
+    }
+
+    /// Every choice that changes the import makes the shown names out of date at the next look;
+    /// put back, they count again.
+    #[test]
+    fn the_shown_names_follow_every_choice() {
+        let mut st = view(5);
+        planned(&mut st);
+        let first = st.items[0].path.clone();
+        assert!(row_of(&st, &first).is_some());
+        type Change = (&'static str, fn(&mut ImportState));
+        let changes: [Change; 6] = [
+            ("a check", |st| st.checked[3] = !st.checked[3]),
+            ("the folder's name", |st| st.name.push('x')),
+            ("its place", |st| st.dest_root.push('x')),
+            ("the source", |st| st.source = Some("/media/other".into())),
+            ("a preset", |st| st.named.naming.preset = "other".into()),
+            ("a camera", |st| st.named.naming.profile = Some(9)),
+        ];
+        for (what, change) in changes {
+            let (checked, name, root, source, naming) = (st.checked.clone(), st.name.clone(), st.dest_root.clone(), st.source.clone(), st.named.naming.clone());
+            change(&mut st);
+            look(&mut st);
+            assert!(row_of(&st, &first).is_none(), "{what}");
+            (st.checked, st.name, st.dest_root, st.source, st.named.naming) = (checked, name, root, source, naming);
+            look(&mut st);
+            assert!(row_of(&st, &first).is_some(), "{what} put back");
+        }
+        // the card listed again: other pictures under the same number of checks
+        let items = st.items.iter().cloned().map(|mut c| { c.path.push('x'); c }).collect();
+        st.set_items(items);
+        look(&mut st);
+        assert!(row_of(&st, &first).is_none(), "the card listed again");
+    }
+
+    /// `cargo test --release row_lookup_speed -- --ignored --nocapture`: a frame's work on the
+    /// names with 16 tiles in view.
+    #[test]
+    #[ignore]
+    fn row_lookup_speed() {
+        for n in [1_000, 10_000, 50_000] {
+            let mut st = view(n);
+            planned(&mut st);
+            let paths: Vec<String> = st.items.iter().step_by(n / 16).take(16).map(|c| c.path.clone()).collect();
+            let mut times: Vec<f64> = (0..50)
+                .map(|_| {
+                    let t0 = std::time::Instant::now();
+                    look(&mut st); // the tick
+                    look(&mut st); // the names row
+                    assert_eq!(paths.iter().filter(|p| matches!(row_of(&st, p), Some(Row::To(_)))).count(), 16);
+                    t0.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("{n} selected: a frame with 16 tiles {:.3} ms (median)", times[25]);
+        }
     }
 }

@@ -2597,6 +2597,7 @@ import-recover-unproven = { $path } ha un nome riservato da un'importazione, ma 
 import-recover-evidence = Il registro { $path } di un'importazione non può essere letto ({ $error }): le sue copie vengono mantenute.
 import-library-unreadable = Non è stato possibile leggere la libreria durante l'importazione ({ $error }): le foto copiate finora restano.
 import-profile-changed = La fotocamera { $name } è stata modificata in un'altra finestra o programma durante l'importazione: le foto copiate finora restano; rifai l'anteprima per importare il resto.
+import-copy-changed = { $name } è stato modificato, sostituito o rimosso nella cartella durante l'importazione: ciò che c'è ora resta.
 import-name-claimed = { $name } ha ricevuto note nella libreria durante l'importazione: rifai l'anteprima per importare il resto.
 import-request-reused = L'id di richiesta { $id } è stato usato per un'altra importazione ({ $transaction }): usa un nuovo id per una nuova importazione.
 import-unresolved = Un'importazione precedente in questa libreria non è stata completata; non si importa nulla finché questi non vengono controllati:

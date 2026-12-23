@@ -417,10 +417,10 @@ impl Library for LocalLibrary {
             .ok_or_else(|| tr!("backend-no-data-dir"))
             .and_then(|path| Ok((path, store.snapshot()?)));
         // under the library's writer lock, with any import committed since applied first
-        let applied = store.imports.clone();
+        let saved = albumcraft_core::import_tx::Saved::of(store);
         match job {
-            Ok((path, bytes)) if now => self.saved = Some(albumcraft_core::import_tx::save_library_file(&path, &bytes, &applied)),
-            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || albumcraft_core::import_tx::save_library_file(&path, &bytes, &applied))),
+            Ok((path, bytes)) if now => self.saved = Some(albumcraft_core::import_tx::save_library_file(&path, &bytes, saved)),
+            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || albumcraft_core::import_tx::save_library_file(&path, &bytes, saved))),
             Err(e) => self.saved = Some(Err(e)),
         }
     }

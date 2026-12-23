@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Changes when the plan's JSON (and so its fingerprint) changes meaning.
-pub const PLAN_VERSION: u32 = 1;
+pub const PLAN_VERSION: u32 = 2;
 
 /// How the copies are named.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -259,6 +259,10 @@ pub struct File {
     /// file number) makes the approval stale; the copy is checked against it again.
     #[serde(with = "hex_id")]
     pub sample: u128,
+    /// When anything about it last changed, nanoseconds since 1970 (`import_tx::change_time`;
+    /// 0: not known, on Windows). The sample leaves out the middle of a large file; a program that
+    /// rewrites it there and puts its date back can't put this back.
+    pub changed: i128,
     /// The camera facts read from it (camera numbering).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facts: Option<Facts>,
@@ -431,6 +435,9 @@ pub struct Library {
     pub claims: HashSet<String>,
     /// Every picture of the library, (path, size), for the duplicate check.
     pub pictures: std::sync::Arc<Vec<(String, u64)>>,
+    /// The profiles as this process last read or wrote the library file, taken together with
+    /// `profiles` (which may hold changes not saved yet): what an import compares the file with.
+    pub saved: Option<crate::import_tx::Saved>,
 }
 
 impl Library {
@@ -441,12 +448,13 @@ impl Library {
         if let Ok((_, dest)) = destination_of(destination) {
             dirs.insert(dest.to_string_lossy().into_owned());
         }
+        let saved = file.as_deref().and_then(crate::import_tx::last_seen);
         // the counters as the imports committed so far leave them, saved or not
         let profiles = match &file {
             Some(f) => crate::import_tx::profiles_now(&store.camera_profiles, &store.imports, f),
             None => store.camera_profiles.clone(),
         };
-        Library { file, presets: store.rename_presets.clone(), profiles, claims: store.claims_in(&dirs), pictures }
+        Library { file, presets: store.rename_presets.clone(), profiles, claims: store.claims_in(&dirs), pictures, saved }
     }
 }
 
@@ -554,38 +562,46 @@ pub(crate) enum Samples {
 /// A file as a sample is read for it: (path, size, date, number).
 type SampleKey = (String, u64, i128, u128);
 
+/// A content sample and the file's change time just before it was read (`File::changed`).
+type Sampled = (u128, i128);
+
 /// Samples read for previews, by file.
-fn sample_cache() -> &'static std::sync::Mutex<HashMap<SampleKey, u128>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<SampleKey, u128>>> = std::sync::OnceLock::new();
+fn sample_cache() -> &'static std::sync::Mutex<HashMap<SampleKey, Sampled>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<SampleKey, Sampled>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
-/// The content samples of these files (path, size, date, number); 0 for a file that can't be
-/// read (its capture is then held back).
-fn read_samples(files: &[SampleKey], how: Samples) -> HashMap<String, u128> {
+/// The content samples of these files (path, size, date, number) and their change times; a
+/// sample of 0 for a file that can't be read (its capture is then held back).
+fn read_samples(files: &[SampleKey], how: Samples) -> HashMap<String, Sampled> {
     use rayon::prelude::*;
     let cache = sample_cache();
-    let known: HashMap<String, u128> = if how == Samples::Cached {
+    let known: HashMap<&str, Sampled> = if how == Samples::Cached {
         let c = cache.lock().unwrap_or_else(|e| e.into_inner());
-        files.iter().filter_map(|f| c.get(f).map(|s| (f.0.clone(), *s))).collect()
+        files.iter().filter_map(|f| c.get(f).map(|s| (f.0.as_str(), *s))).collect()
     } else {
         HashMap::new()
     };
-    let read: Vec<(SampleKey, u128)> = files
+    let read: Vec<(&SampleKey, Sampled)> = files
         .par_iter()
-        .filter(|f| !known.contains_key(&f.0))
-        .map(|f| (f.clone(), crate::rename_tx::fingerprint(Path::new(&f.0), f.1).unwrap_or(0)))
+        .map(|f| {
+            let changed = std::fs::symlink_metadata(&f.0).map_or(0, |m| crate::import_tx::change_time(&m));
+            match known.get(f.0.as_str()) {
+                Some(s) if s.1 == changed => (f, *s),
+                _ => (f, (crate::rename_tx::fingerprint(Path::new(&f.0), f.1).unwrap_or(0), changed)),
+            }
+        })
         .collect();
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     if c.len() > 400_000 {
         c.clear();
     }
-    let mut out = known;
+    let mut out = HashMap::with_capacity(read.len());
     for (f, s) in read {
-        if s != 0 {
+        if s.0 != 0 && known.get(f.0.as_str()) != Some(&s) {
             c.insert(f.clone(), s);
         }
-        out.insert(f.0, s);
+        out.insert(f.0.clone(), s);
     }
     out
 }
@@ -763,6 +779,7 @@ pub(crate) fn plan_reading(req: &Request, lib: &Library, read: &Reader, how: Sam
             .iter()
             .map(|r| {
                 let to_name = if matches!(r.status, Status::Skipped(_)) { r.from_name() } else { r.to_name() };
+                let (sample, changed) = samples.get(&r.from).copied().unwrap_or((0, 0));
                 File {
                     from: r.from.clone(),
                     to: dest.join(&to_name).to_string_lossy().into_owned(),
@@ -770,7 +787,8 @@ pub(crate) fn plan_reading(req: &Request, lib: &Library, read: &Reader, how: Sam
                     len: r.len,
                     modified: r.modified,
                     id: r.id,
-                    sample: samples.get(&r.from).copied().unwrap_or(0),
+                    sample,
+                    changed,
                     facts: facts.get(&r.from).cloned(),
                 }
             })
@@ -933,6 +951,61 @@ fn left_on_card(stems: &Stems, dir: &str, stem: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// The names one capture's copies take in the destination, to find a file there that stands in
+/// their way: `reserve`'s rules, for one capture and names that appeared since the plan.
+pub(crate) struct Taken {
+    /// The copies' names and their pictures' `<name>.xmp`, folded.
+    names: HashSet<String>,
+    /// The pictures' names without the extension, as stacks compare them.
+    stems: HashSet<String>,
+    /// The same as written, and the pictures' names.
+    written: std::collections::BTreeSet<String>,
+    pictures: Vec<String>,
+}
+
+impl Taken {
+    /// Of the copies' names, each with whether it is a sidecar.
+    pub fn of(files: impl Iterator<Item = (String, bool)>) -> Taken {
+        let mut t = Taken { names: HashSet::new(), stems: HashSet::new(), written: Default::default(), pictures: vec![] };
+        for (name, sidecar) in files {
+            t.names.insert(rename::fold(&name));
+            if !sidecar {
+                let stem = rename::split_name(&name).0;
+                t.stems.insert(crate::stacks::name_key(stem));
+                t.written.insert(stem.to_string());
+                t.names.insert(rename::fold(&format!("{name}.xmp")));
+                t.pictures.push(name);
+            }
+        }
+        t
+    }
+
+    /// A file called `name` is one of the names, would be in the capture's stack, or would be
+    /// read as its sidecar.
+    pub fn by(&self, name: &str) -> bool {
+        self.names.contains(&rename::fold(name)) || self.stems.contains(&crate::stacks::name_key(rename::split_name(name).0))
+    }
+
+    /// The likely names of such a file, to ask for one by one: every ending the library knows
+    /// and `.xmp`, the names as written, in lower and in upper case.
+    pub fn likely(&self) -> std::collections::BTreeSet<String> {
+        let spellings = |s: &str| [s.to_string(), s.to_lowercase(), s.to_uppercase()];
+        let endings = || crate::library::EXTENSIONS.iter().chain(&crate::raw::RAW_EXTENSIONS).chain(&crate::video::VIDEO_EXTENSIONS).chain(&crate::heif::HEIC_EXTENSIONS).chain(&crate::heif::AVIF_EXTENSIONS).chain(&["xmp"]);
+        let mut out = std::collections::BTreeSet::new();
+        for stem in self.written.iter().flat_map(|s| spellings(s)) {
+            for e in endings() {
+                out.insert(format!("{stem}.{e}"));
+                out.insert(format!("{stem}.{}", e.to_uppercase()));
+            }
+        }
+        for name in self.pictures.iter().flat_map(|n| spellings(n)) {
+            out.insert(format!("{name}.xmp"));
+            out.insert(format!("{name}.XMP"));
+        }
+        out
+    }
 }
 
 /// Check every name the copies take against the destination and each other, holding back

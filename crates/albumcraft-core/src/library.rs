@@ -1078,6 +1078,9 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     let _held = crate::import_tx::writer_lock(&old)?;
     let bytes = &crate::import_tx::reconciled(&old, bytes)?[..];
     write_library(&new, bytes)?;
+    if let Ok(s) = serde_json::from_slice::<Store>(bytes) {
+        crate::import_tx::note_seen(&new, crate::import_tx::Saved::of(&s));
+    }
     if let Err(e) = remember(folder) {
         let _ = std::fs::remove_file(&new);
         return Err(e);
@@ -1174,7 +1177,10 @@ impl Store {
     pub fn load_from(path: &Path) -> Loaded {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::import_tx::note_seen(path, Default::default());
+                return Loaded::Fresh;
+            }
             Err(e) => return Loaded::Unreadable { error: e.to_string(), backup: None },
         };
         // a newer version's library: keep it as it is (this version would drop what it added)
@@ -1193,6 +1199,7 @@ impl Store {
         }
         match serde_json::from_str::<Store>(&text) {
             Ok(mut store) => {
+                crate::import_tx::note_seen(path, crate::import_tx::Saved::of(&store));
                 for r in unreadable_records(&text) {
                     if !store.rename_log_unreadable.contains(&r) {
                         store.rename_log_unreadable.push(r);
@@ -1239,7 +1246,7 @@ impl Store {
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
         crate::import_tx::reconcile(self, path);
         let bytes = self.snapshot()?;
-        crate::import_tx::save_library_file(path, &bytes, &self.imports)
+        crate::import_tx::save_library_file(path, &bytes, crate::import_tx::Saved::of(self))
     }
 
     /// The library as compact JSON, dropping notes that became empty. Quick next to writing it:

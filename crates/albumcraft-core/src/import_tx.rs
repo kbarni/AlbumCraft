@@ -16,13 +16,16 @@
 //! - `receipts/<id>.json`: what an import did, kept: each capture's outcome, every copy with its
 //!   source, its SHA-1 and identity, the counters before and after.
 //!
-//! **One capture at a time.** For each capture copied: (1) each file is copied from the card into
-//! a hidden staging file in the destination (`.albumcraft-import-<id>-<group>-<n>.part`, made with
-//! `craft-atomic`'s `write_new`, flushed), the source checked unchanged after reading, the copy
-//! read back and its SHA-1 compared, its identity written to `s<group>.json`; (2) each staging file
-//! gets its final name with `rename::rename_no_replace`, which never replaces a file (a name taken
+//! **One capture at a time.** For each capture copied: (1) its hidden staging files are made in the
+//! destination (`.albumcraft-import-<id>-<group>-<n>.part`, never over a file), each holding the
+//! import's mark (`stage_mark`), and which files they are is written to `s<group>.json` (`Made`);
+//! then each file is copied from the card into its own, flushed, the source checked unchanged
+//! after reading, the copy read back and its SHA-1 compared, its identity written there too;
+//! (2) each staging file gets its final name with `rename::rename_no_replace`, which never replaces a file (a name taken
 //! meanwhile stops the import: the plan no longer holds); the folder is synced; (3) **the
-//! commit**: `c<n>.json`, written new (`write_new`) under the writer lock, names the capture, its
+//! commit**: under the writer lock, the library's cameras, the destination and the copies are
+//! looked at once more (`Watch::check`: what others changed stops the import), then
+//! `c<n>.json`, written new (`write_new`), names the capture, its
 //! copies, its camera place, and for the first one the folder to add to the library. That file
 //! is the capture's import: nothing else decides it. A cancel waits for the capture under way.
 //!
@@ -39,8 +42,9 @@
 //! **Recovery** (`recover`, under the import lock, for imports whose lock is free): committed
 //! captures stay (a second name a crash left on a staging file, proven the same file, goes);
 //! a capture not committed is taken back: its staging files and published copies go only when
-//! they are still the files recorded in `s<group>.json` (same identity); anything else, a file
-//! changed or put there by someone else, an unreadable record, stays, the import stays live,
+//! they are still the files recorded in `s<group>.json` (or hold the import's mark, before that
+//! is written); what a file holds never proves who made it. Anything else, a file changed or
+//! put there by someone else, an unreadable record, stays, the import stays live,
 //! and the user is told. Then the receipt is written and `live/<id>` removed. A card that is gone
 //! changes nothing: recovery never reads it.
 //!
@@ -151,6 +155,8 @@ pub struct IntentFile {
     pub id: String,
     /// Its content as approved (`import_plan::File::sample`, hex).
     pub sample: String,
+    /// When anything about it last changed (`import_plan::File::changed`; 0: not known).
+    pub changed: i128,
 }
 
 /// One capture as the import intends it.
@@ -184,15 +190,65 @@ pub struct Intent {
     pub groups: Vec<IntentGroup>,
     /// The counters as the import started, per profile.
     pub before: BTreeMap<u32, Option<Counter>>,
+    /// Random text only this import knows: each staging file holds it from the moment it is
+    /// made until its identity is recorded (`stage_mark`).
+    pub token: String,
 }
 
-/// A staged file: recorded before it is made (`ident` None: being made, at the staging name the
-/// intent reserved), then with its identity as made and the SHA-1 of its content once checked.
+/// Which file a staging file is, taken from the open file as it was made (`create_new`: nothing
+/// was at the name): what proves an unfinished copy is the import's own.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Made {
+    /// The disk and the file's number on it; 0 where there is none (nothing is then proven).
+    #[serde(with = "hex_id")]
+    pub id: u128,
+    /// When it was made, where that never changes later (Linux; 0 elsewhere): a file number may
+    /// be given again after a file is removed.
+    pub at: i128,
+}
+
+mod hex_id {
+    pub fn serialize<S: serde::Serializer>(n: &u128, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{n:x}"))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u128, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(d)?;
+        u128::from_str_radix(&text, 16).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Made {
+    fn of(file: &std::fs::File) -> std::io::Result<Made> {
+        // not the creation date on Windows: it gives a file made under a name just left the old
+        // one's
+        #[cfg(windows)]
+        let id = {
+            let i = winapi_util::file::information(file)?;
+            ((i.volume_serial_number() as u128) << 64) | i.file_index() as u128
+        };
+        #[cfg(not(windows))]
+        let id = crate::rename::file_id(&file.metadata()?);
+        // macOS moves the creation date back with the modification date
+        let at = if cfg!(target_os = "linux") { file.metadata()?.created().map_or(0, |t| crate::rename::nanos(Ok(t))) } else { 0 };
+        Ok(Made { id, at })
+    }
+
+    /// The file at `at` is the one made.
+    fn is_at(&self, at: &Path) -> bool {
+        self.id != 0 && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file()) && std::fs::File::open(at).and_then(|f| Made::of(&f)).is_ok_and(|m| m == *self)
+    }
+}
+
+/// A staged file: recorded once it is made, empty, and before anything is copied into it
+/// (`made`), then with its identity and the SHA-1 of its content once checked (`ident`).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct StagedFile {
     pub staging: String,
     pub to: String,
+    pub made: Option<Made>,
     pub ident: Option<Ident>,
     pub sha1: String,
 }
@@ -467,17 +523,60 @@ fn behind(library: &Path, applied: &Applied) -> bool {
     ledger(library, &known).iter().any(|(id, commits, _)| applied.imports.get(id).is_none_or(|a| a.commits < commits.len()))
 }
 
+/// The camera profiles of a library file and the imports they have applied.
+#[derive(Clone, Debug, Default)]
+pub struct Saved {
+    pub profiles: Vec<crate::camera_numbers::Profile>,
+    pub applied: Applied,
+}
+
+impl Saved {
+    pub fn of(store: &crate::library::Store) -> Saved {
+        Saved { profiles: store.camera_profiles.clone(), applied: store.imports.clone() }
+    }
+}
+
+/// Library files as this process last read or wrote them.
+fn seen() -> &'static std::sync::Mutex<HashMap<PathBuf, Saved>> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Saved>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
+/// One key for a library file, whatever spelling of its folder names it.
+fn seen_key(library: &Path) -> PathBuf {
+    match (library.parent().and_then(|p| p.canonicalize().ok()), library.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => library.to_path_buf(),
+    }
+}
+
+/// This process read `library`, or wrote it, with these profiles in it.
+pub(crate) fn note_seen(library: &Path, saved: Saved) {
+    seen().lock().unwrap_or_else(|e| e.into_inner()).insert(seen_key(library), saved);
+}
+
+/// The profiles of `library` as this process last read or wrote the file: what is there now and
+/// is neither these nor the ones an import was planned with was put there by someone else.
+pub(crate) fn last_seen(library: &Path) -> Option<Saved> {
+    seen().lock().unwrap_or_else(|e| e.into_inner()).get(&seen_key(library)).cloned()
+}
+
 /// Write the library file: under the writer lock, with the import commits the bytes miss
-/// applied first (`reconcile`), so no save can take back a committed import.
-pub fn save_library_file(library: &Path, bytes: &[u8], applied: &Applied) -> Result<(), String> {
+/// applied first (`reconcile`), so no save can take back a committed import. `saved`: what the
+/// bytes hold.
+pub fn save_library_file(library: &Path, bytes: &[u8], saved: Saved) -> Result<(), String> {
     let _held = writer_lock(library)?;
-    if behind(library, applied) {
+    if behind(library, &saved.applied) {
         let mut store: crate::library::Store = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         reconcile(&mut store, library);
         let bytes = store.snapshot()?;
-        return crate::library::write_library(library, &bytes);
+        crate::library::write_library(library, &bytes)?;
+        note_seen(library, Saved::of(&store));
+        return Ok(());
     }
-    crate::library::write_library(library, bytes)
+    crate::library::write_library(library, bytes)?;
+    note_seen(library, saved);
+    Ok(())
 }
 
 /// The library file with every committed import applied, written only when it misses some
@@ -496,7 +595,9 @@ pub fn settle(library: &Path) -> Result<(), String> {
         return Ok(());
     }
     reconcile(&mut store, library);
-    crate::library::write_library(library, &store.snapshot()?)
+    crate::library::write_library(library, &store.snapshot()?)?;
+    note_seen(library, Saved::of(&store));
+    Ok(())
 }
 
 /// The library moved from `old` to `new` (`library::relocate_library`): its receipts go with it
@@ -631,7 +732,35 @@ pub fn run(req: &crate::import_plan::Request, approval: &Approval, lib: &crate::
         return Err(Refused::Error(crate::msg!("import-nothing", "Nothing to copy.").into()));
     }
     let before: BTreeMap<u32, Option<Counter>> = plan.profiles.iter().map(|p| (p.id, p.before)).collect();
-    Ok(execute(&plan, &library, approval.request_id.clone(), before, &lib.profiles, run))
+    // the cameras as the file had them when the library planned from was read: what another
+    // program saved since then, also before the first copy, is noticed (`Watch`)
+    let used: HashSet<u32> = plan.copied().filter_map(|g| g.profile).collect();
+    let of = |list: Vec<crate::camera_numbers::Profile>| -> Vec<crate::camera_numbers::Profile> { list.into_iter().filter(|p| used.contains(&p.id)).collect() };
+    let planned = of(lib.profiles);
+    let baseline = match &lib.saved {
+        Some(s) => of(profiles_now(&s.profiles, &s.applied, &library)),
+        // not known: only the plan's own cameras are accepted
+        None => planned.clone(),
+    };
+    Ok(execute(&plan, &library, approval.request_id.clone(), before, Cameras { planned, baseline }, run))
+}
+
+/// The cameras a plan numbers with: as planned, and as the library file had them then.
+struct Cameras {
+    planned: Vec<crate::camera_numbers::Profile>,
+    baseline: Vec<crate::camera_numbers::Profile>,
+}
+
+/// What a staging file holds from the moment it is made until its identity is recorded: a file
+/// at a reserved name with this text is the import's, stopped in between.
+fn stage_mark(token: &str, group: usize, n: usize) -> String {
+    format!("AlbumCraft import {token} {group} {n}\n")
+}
+
+/// A file at a reserved name holds just its mark.
+fn is_marked(at: &Path, token: &str, group: usize, n: usize) -> bool {
+    let mark = stage_mark(token, group, n);
+    !token.is_empty() && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file() && m.len() == mark.len() as u64) && std::fs::read(at).is_ok_and(|b| b == mark.as_bytes())
 }
 
 /// The staging name of a file: hidden (scans pass over it), in the destination, named by the
@@ -670,7 +799,7 @@ struct GroupError {
 
 /// Copy a plan as one import (see the module's documentation). The caller holds the import
 /// lock and checked the plan is the one approved.
-pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: BTreeMap<u32, Option<Counter>>, profiles: &[crate::camera_numbers::Profile], run: &Run) -> Receipt {
+fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: BTreeMap<u32, Option<Counter>>, cameras: Cameras, run: &Run) -> Receipt {
     let id = crate::rename_tx::new_id();
     let dest = PathBuf::from(&plan.destination);
     let mut receipt = Receipt {
@@ -726,6 +855,7 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
                     modified: f.modified,
                     id: format!("{:x}", f.id),
                     sample: format!("{:x}", f.sample),
+                    changed: f.changed,
                 })
                 .collect(),
             profile: g.profile,
@@ -745,6 +875,7 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
         started: receipt.started,
         groups: groups.clone(),
         before: before.clone(),
+        token: crate::rename_tx::new_id(),
     };
     if let Err(e) = write_json(&live.join("intent.json"), &intent) {
         let _ = std::fs::remove_dir_all(&live);
@@ -766,9 +897,18 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
         return fail(receipt, e);
     }
     let total = groups.len();
-    let mut watch = Watch::start(library, profiles, &plan.destination);
+    let mut watch = Watch::new(cameras, &plan.destination);
     let mut status = Status::Complete;
     let mut message = None;
+    // nothing is copied from a plan another program's save has overtaken
+    let overtaken = match writer_lock(library) {
+        Ok(_held) => watch.library_changed(library),
+        Err(e) => Some(e),
+    };
+    if let Some(why) = overtaken {
+        status = Status::Diverged;
+        message = Some(why);
+    }
     let mut stuck: Vec<String> = vec![];
     let skipped: HashMap<usize, &Reason> = plan.groups.iter().filter_map(|g| Some((g.id, g.skip.as_ref()?))).collect();
     let mut outcome: BTreeMap<usize, GroupOutcome> = plan
@@ -776,13 +916,14 @@ pub fn execute(plan: &Plan, library: &Path, request_id: Option<String>, before: 
         .iter()
         .map(|g| (g.id, GroupOutcome { group: g.id, key: g.key.clone(), outcome: if skipped.contains_key(&g.id) { "skipped".into() } else { "not_started".into() }, detail: skipped.get(&g.id).map(|r| r.text()) }))
         .collect();
-    for (i, g) in groups.iter().enumerate() {
+    let copy: &[IntentGroup] = if message.is_none() { &groups } else { &[] };
+    for (i, g) in copy.iter().enumerate() {
         if run.stop.load(Ordering::Relaxed) {
             status = Status::Stopped;
             break;
         }
         (run.progress)(Phase::Copying, i, total);
-        match copy_group(g, library, &live, receipt.committed.len(), &dest, run, &mut watch) {
+        match copy_group(g, &intent, library, &live, receipt.committed.len(), run, &mut watch) {
             Ok(c) => {
                 if let Some(o) = outcome.get_mut(&g.group) {
                     o.outcome = "committed".into();
@@ -901,40 +1042,57 @@ fn owned(at: &Path, ident: &Ident, sha1: &str) -> Owned {
     }
 }
 
-/// Whether an unfinished copy (`at`, never recorded with an identity) is proven to be the
-/// card's file `f`, or the start of it: the source is still the file planned, and the bytes
-/// are its bytes. Without the card, or on any difference, it is not.
-fn copy_of_source(at: &Path, f: &IntentFile, prefix: bool) -> bool {
-    use std::io::Read;
-    let planned = (f.len, f.modified, u128::from_str_radix(&f.id, 16).unwrap_or(0));
-    match source_now(&f.from) {
-        Some(now) if now.0 == planned.0 && now.1 == planned.1 && (planned.2 == 0 || now.2 == planned.2) => {}
-        _ => return false,
-    }
-    let Ok(m) = std::fs::symlink_metadata(at) else { return false };
-    if !m.is_file() || m.len() > f.len || (!prefix && m.len() != f.len) {
-        return false;
-    }
-    let (Ok(mut a), Ok(b)) = (std::fs::File::open(at), std::fs::File::open(&f.from)) else { return false };
-    let mut b = b.take(m.len());
-    let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
-    loop {
-        let Ok(k) = a.read(&mut x) else { return false };
-        if k == 0 {
-            // all of it read: the copy ends where the source does (prefix: where it got to)
-            let mut rest = [0u8; 1];
-            return b.read(&mut rest).is_ok_and(|n| n == 0);
-        }
-        if b.read_exact(&mut y[..k]).is_err() || x[..k] != y[..k] {
-            return false;
-        }
+/// A file of the card as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceNow {
+    len: u64,
+    modified: i128,
+    id: u128,
+    changed: i128,
+}
+
+impl SourceNow {
+    /// Still the file planned (what was not known then is not compared).
+    fn is_planned(&self, f: &IntentFile) -> bool {
+        let id = u128::from_str_radix(&f.id, 16).unwrap_or(0);
+        self.len == f.len && self.modified == f.modified && (id == 0 || self.id == id) && (f.changed == 0 || self.changed == f.changed)
     }
 }
 
-/// The source as it is now: (size, date, identity), when it is a regular file.
-fn source_now(path: &str) -> Option<(u64, i128, u128)> {
+/// The source as it is now, when it is a regular file.
+fn source_now(path: &str) -> Option<SourceNow> {
     let m = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-    Some((m.len(), crate::rename::nanos(m.modified()), crate::rename::file_id(&m)))
+    Some(SourceNow { len: m.len(), modified: crate::rename::nanos(m.modified()), id: crate::rename::file_id(&m), changed: change_time(&m) })
+}
+
+/// When anything about a file last changed, nanoseconds since 1970 (Unix; 0 elsewhere). Unlike
+/// the date of the last change to its content, a program can't put it back.
+pub(crate) fn change_time(m: &std::fs::Metadata) -> i128 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.ctime() as i128 * 1_000_000_000 + m.ctime_nsec() as i128
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        0
+    }
+}
+
+fn change_time_at(path: &Path) -> i128 {
+    std::fs::symlink_metadata(path).map_or(0, |m| change_time(&m))
+}
+
+/// Whether a published copy is still the file that was checked. `at` is its change time
+/// right after it got its name: when that and its identity are the same, nothing touched it
+/// (no reading: this runs under the writer lock); else, or where there is no change time, its
+/// content is read again.
+fn still_ours(path: &Path, c: &Copied, at: i128) -> bool {
+    if at != 0 && change_time_at(path) == at && Ident::of(path).is_some_and(|now| now.unchanged(&c.ident)) {
+        return true;
+    }
+    owned(path, &c.ident, &c.sha1) == Owned::Ours
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -953,6 +1111,11 @@ struct Watch {
     /// The names in the destination the library keeps notes for, folded.
     claims: HashSet<String>,
     dirs: HashSet<String>,
+    /// How long listing the destination, and asking for single names in it, took last, and when
+    /// it was last listed (`arrived`).
+    listing: Option<std::time::Duration>,
+    asking: Option<std::time::Duration>,
+    listed: Option<std::time::Instant>,
 }
 
 /// A profile as numbering sees it (its history is only a record).
@@ -980,39 +1143,90 @@ fn library_now(library: &Path, dirs: &HashSet<String>) -> Result<LibraryNow, Str
 }
 
 impl Watch {
-    fn start(library: &Path, planned: &[crate::camera_numbers::Profile], dest: &str) -> Watch {
+    fn new(cameras: Cameras, dest: &str) -> Watch {
         let mut dirs = HashSet::new();
         dirs.insert(dest.to_string());
         if let Ok((_, d)) = crate::import_plan::destination_of(dest) {
             dirs.insert(d.to_string_lossy().into_owned());
         }
-        let mut w = Watch { file: None, disk: planned.to_vec(), planned: planned.to_vec(), claims: HashSet::new(), dirs };
-        if let Ok(_held) = writer_lock(library)
-            && let Ok((file, disk, claims)) = library_now(library, &w.dirs)
-        {
-            (w.file, w.disk, w.claims) = (file, disk, claims);
-        }
-        w
+        // no file read yet: the first look reads it and compares it with the baseline
+        Watch { file: None, disk: cameras.baseline, planned: cameras.planned, claims: HashSet::new(), dirs, listing: None, asking: None, listed: None }
     }
 
-    /// Before committing `g`, the writer lock held: why the import must stop, if it must. A
-    /// profile of the plan that is now neither as it was nor as the plan has it was changed by
-    /// someone else (a save of this window's own newer profile is the plan's: no stop).
-    fn check(&mut self, library: &Path, g: &IntentGroup) -> Option<String> {
-        if Ident::of(library) != self.file {
-            let (file, disk, claims) = match library_now(library, &self.dirs) {
-                Ok(x) => x,
-                Err(e) => return Some(crate::msg!("import-library-unreadable", "The library could not be read during the import ({error}): the pictures copied so far stay.", error = e).into()),
-            };
-            for p in &self.planned {
-                let (was, is, planned) = (numbering(&self.disk, p.id), numbering(&disk, p.id), numbering(&self.planned, p.id));
-                if is != was && is != planned {
-                    return Some(crate::msg!("import-profile-changed", "The camera {name} was changed in another window or program during the import: the pictures copied so far stay; preview again to import the rest.", name = p.name.clone()).into());
-                }
-            }
-            (self.file, self.disk, self.claims) = (file, disk, claims);
+    /// The library file looked at again when it changed (the caller holds the writer lock): why
+    /// the import must stop, if it must. A profile of the plan that is now neither as it was nor
+    /// as the plan has it was changed by someone else (a save of this window's own newer
+    /// profile is the plan's: no stop).
+    fn library_changed(&mut self, library: &Path) -> Option<String> {
+        let now = Ident::of(library);
+        if now.is_some() && now == self.file {
+            return None;
         }
-        g.files.iter().find(|f| self.claims.contains(&crate::rename::fold(&crate::files::name_of(&f.to)))).map(|f| crate::msg!("import-name-claimed", "{name} got notes in the library during the import: preview again to import the rest.", name = crate::files::name_of(&f.to)).into())
+        let (file, disk, claims) = match library_now(library, &self.dirs) {
+            Ok(x) => x,
+            Err(e) => return Some(crate::msg!("import-library-unreadable", "The library could not be read during the import ({error}): the pictures copied so far stay.", error = e).into()),
+        };
+        for p in &self.planned {
+            let (was, is, planned) = (numbering(&self.disk, p.id), numbering(&disk, p.id), numbering(&self.planned, p.id));
+            if is != was && is != planned {
+                return Some(crate::msg!("import-profile-changed", "The camera {name} was changed in another window or program during the import: the pictures copied so far stay; preview again to import the rest.", name = p.name.clone()).into());
+            }
+        }
+        (self.file, self.disk, self.claims) = (file, disk, claims);
+        None
+    }
+
+    /// Before committing `g`, its copies under their names and the writer lock held: why the
+    /// import must stop, if it must. `at`: each copy's change time (`still_ours`).
+    fn check(&mut self, library: &Path, dest: &Path, g: &IntentGroup, copied: &[Copied], at: &[i128]) -> Option<String> {
+        if let Some(why) = self.library_changed(library) {
+            return Some(why);
+        }
+        if let Some(f) = g.files.iter().find(|f| self.claims.contains(&crate::rename::fold(&crate::files::name_of(&f.to)))) {
+            return Some(crate::msg!("import-name-claimed", "{name} got notes in the library during the import: preview again to import the rest.", name = crate::files::name_of(&f.to)).into());
+        }
+        match self.arrived(dest, g, copied) {
+            Ok(None) => {}
+            Ok(Some(name)) => return Some(crate::msg!("import-name-appeared", "{name} appeared in the folder since the preview.", name = name).into()),
+            Err(e) => return Some(crate::msg!("import-dest-unreadable", "The folder {folder} can't be read: {error}", folder = dest.display().to_string(), error = e.to_string()).into()),
+        }
+        let gone = copied.iter().zip(at).find(|(c, at)| !still_ours(Path::new(&c.to), c, **at))?.0;
+        Some(crate::msg!("import-copy-changed", "{name} was changed, replaced or removed in the folder while it was being imported: what is there now stays.", name = crate::files::name_of(&gone.to)).into())
+    }
+
+    /// A file in the destination, not one of this capture's copies, that would share a name, a
+    /// stack or an XMP sidecar with it (`import_plan::Taken`, the planner's rules).
+    ///
+    /// The folder is listed when that is quick next to the copying (at most a tenth of the time
+    /// since it was last listed); else, a very large or slow folder, the names themselves are
+    /// asked for: every ending the library knows, as written, in lower and in upper case.
+    fn arrived(&mut self, dest: &Path, g: &IntentGroup, copied: &[Copied]) -> std::io::Result<Option<String>> {
+        let taken = crate::import_plan::Taken::of(g.files.iter().map(|f| (crate::files::name_of(&f.to), f.sidecar)));
+        let own: HashSet<String> = g.files.iter().map(|f| crate::files::name_of(&f.to)).collect();
+        // one of the copies, its name spelled another way by the disk
+        // (without file numbers, by its content, size and date)
+        let ours = |name: &str| own.contains(name) || Ident::of(&dest.join(name)).is_some_and(|i| copied.iter().any(|c| i.same_file(&c.ident) || (i.ino == 0 && i.unchanged(&c.ident))));
+        let start = std::time::Instant::now();
+        let list = match (self.listing, self.listed) {
+            (Some(took), Some(when)) => took * 10 <= when.elapsed() || self.asking.is_some_and(|a| took <= a),
+            _ => true,
+        };
+        if !list {
+            let found = taken.likely().into_iter().find(|n| std::fs::symlink_metadata(dest.join(n)).is_ok() && !ours(n));
+            self.asking = Some(start.elapsed());
+            return Ok(found);
+        }
+        let mut found = None;
+        for e in std::fs::read_dir(dest)? {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            if taken.by(&name) && !ours(&name) {
+                found = Some(name);
+                break;
+            }
+        }
+        self.listing = Some(start.elapsed());
+        self.listed = Some(std::time::Instant::now());
+        Ok(found)
     }
 
     /// A capture committed: its counter moves on as `reconcile` moves it.
@@ -1026,7 +1240,8 @@ impl Watch {
 }
 
 /// Copy, check, publish and commit one capture; on any failure take back what it made.
-fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &Path, run: &Run, watch: &mut Watch) -> Result<Commit, GroupError> {
+fn copy_group(g: &IntentGroup, intent: &Intent, library: &Path, live: &Path, seq: usize, run: &Run, watch: &mut Watch) -> Result<Commit, GroupError> {
+    let dest = Path::new(&intent.destination);
     let evidence = live.join(format!("s{}.json", g.group));
     let mut staged: Vec<StagedFile> = vec![];
     let mut copied: Vec<Copied> = vec![];
@@ -1034,7 +1249,13 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
     let take_back = |staged: &[StagedFile], published: usize, e: String, diverged: bool| -> GroupError {
         let mut stuck = vec![];
         for (i, s) in staged.iter().enumerate() {
-            let Some(ident) = &s.ident else { continue };
+            let Some(ident) = &s.ident else {
+                // not finished: removed when it is the file made here
+                if s.made.is_some_and(|m| m.is_at(Path::new(&s.staging))) && std::fs::remove_file(&s.staging).is_err() {
+                    stuck.push(s.staging.clone());
+                }
+                continue;
+            };
             let at = if i < published { &s.to } else { &s.staging };
             // removed only when proven the copy made (identity and content); anything else
             // stays, and the import stays live for recovery to report
@@ -1056,28 +1277,57 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
         GroupError { diverged, text: e, stuck }
     };
     let changed = |f: &IntentFile| crate::msg!("import-source-changed", "{name} changed on the card since the preview.", name = crate::files::name_of(&f.from)).to_string();
-    // the capture's staging names, recorded before any is made: recovery may remove what
-    // appears at them (one record for the capture, not one per file: each is a file and a
-    // folder flushed)
-    staged.extend(g.files.iter().map(|f| StagedFile { staging: f.staging.clone(), to: f.to.clone(), ident: None, sha1: String::new() }));
+    let failed = |f: &IntentFile, e: std::io::Error| crate::msg!("import-copy-failed", "{name} could not be copied: {error}", name = crate::files::name_of(&f.from), error = e.to_string()).to_string();
+    // the capture's staging files, made (never over a file) before anything is copied, and
+    // recorded with their identity: that, not what they hold, is how recovery knows them. Until
+    // the record is written each holds the import's mark (one record for the capture, not one
+    // per file: each is a file and a folder flushed)
+    staged.extend(g.files.iter().map(|f| StagedFile { staging: f.staging.clone(), to: f.to.clone(), ..Default::default() }));
+    let mut open: Vec<std::fs::File> = vec![];
+    for (i, f) in g.files.iter().enumerate() {
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&f.staging).and_then(|mut out| {
+            staged[i].made = Some(Made::of(&out)?);
+            out.write_all(stage_mark(&intent.token, g.group, i).as_bytes())?;
+            Ok(out)
+        });
+        match made {
+            Ok(out) => open.push(out),
+            Err(e) => {
+                drop(open);
+                return Err(take_back(&staged, 0, failed(f, e), false));
+            }
+        }
+    }
+    crash_point();
     if let Err(e) = write_json(&evidence, &staged) {
-        staged.clear();
+        drop(open);
         return Err(take_back(&staged, 0, e, false));
     }
     crash_point();
+    let mut open = open.into_iter();
+    // each copy's change time as it was checked
+    let mut checked: Vec<i128> = vec![];
     for (i, f) in g.files.iter().enumerate() {
+        let Some(mut out) = open.next() else { break };
         // the card's file is still the one previewed
-        let planned = (f.len, f.modified, u128::from_str_radix(&f.id, 16).unwrap_or(0));
         let before = match source_now(&f.from) {
-            Some(now) if now.0 == planned.0 && now.1 == planned.1 && (planned.2 == 0 || now.2 == planned.2) => now,
-            Some(_) => return Err(take_back(&staged, 0, changed(f), true)),
-            None => return Err(take_back(&staged, 0, crate::msg!("import-source-gone", "{name} can't be read any more.", name = crate::files::name_of(&f.from)).into(), true)),
+            Some(now) if now.is_planned(f) => now,
+            Some(_) => {
+                drop((out, open));
+                return Err(take_back(&staged, 0, changed(f), true));
+            }
+            None => {
+                drop((out, open));
+                return Err(take_back(&staged, 0, crate::msg!("import-source-gone", "{name} can't be read any more.", name = crate::files::name_of(&f.from)).into(), true));
+            }
         };
-        let modified = std::fs::metadata(&f.from).ok().and_then(|m| m.modified().ok());
         let mut src_sha = String::new();
         let mut read = 0u64;
-        let made = craft_atomic::write_new_with(Path::new(&f.staging), |out| {
+        let made = (|| {
             use sha1::Digest;
+            use std::io::Seek;
+            out.set_len(0)?;
+            out.rewind()?;
             let mut src = std::fs::File::open(&f.from)?;
             let mut h = sha1::Sha1::new();
             let mut buf = vec![0u8; 1 << 20];
@@ -1091,22 +1341,20 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
                 read += k as u64;
             }
             src_sha = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if let Some(t) = modified {
+            if let Ok(t) = src.metadata().and_then(|m| m.modified()) {
                 let _ = out.set_modified(t);
             }
-            Ok(())
-        });
+            out.sync_all()
+        })();
+        drop(out);
         if let Err(e) = made {
-            // craft-atomic removed its temporary file; nothing was made at the staging name
-            return Err(take_back(&staged, 0, crate::msg!("import-copy-failed", "{name} could not be copied: {error}", name = crate::files::name_of(&f.from), error = e.to_string()).into(), false));
+            drop(open);
+            return Err(take_back(&staged, 0, failed(f, e), false));
         }
-        // a disk without hard links copied the stage once more, with today's date
-        if let Some(t) = modified
-            && let Ok(o) = std::fs::OpenOptions::new().write(true).open(&f.staging)
-            && o.metadata().ok().and_then(|m| m.modified().ok()) != Some(t)
-        {
-            let _ = o.set_modified(t);
-            let _ = o.sync_all();
+        if !staged[i].made.is_some_and(|m| m.is_at(Path::new(&f.staging))) {
+            // another file took the staging name while it was written
+            drop(open);
+            return Err(take_back(&staged, 0, crate::msg!("import-copy-changed", "{name} was changed, replaced or removed in the folder while it was being imported: what is there now stays.", name = crate::files::name_of(&f.staging)).into(), true));
         }
         // what was made, and what it holds (the bytes written): from here on it can be
         // proven ours, in this process; recovery has only the record written below
@@ -1120,9 +1368,10 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
             return Err(take_back(&staged, 0, changed(f), true));
         }
         // the card's file did not change while it was read, and the copy is what was read
-        if source_now(&f.from) != Some(before) || read != before.0 {
+        if source_now(&f.from) != Some(before) || read != before.len {
             return Err(take_back(&staged, 0, changed(f), true));
         }
+        checked.push(change_time_at(Path::new(&f.staging)));
         match sha1_of(Path::new(&f.staging)) {
             Ok((sum, len)) if sum == src_sha && len == read => {}
             Ok(_) => return Err(take_back(&staged, 0, crate::msg!("import-verify-failed", "The copy of {name} is not the same as the original: the disk may be failing.", name = crate::files::name_of(&f.from)).into(), false)),
@@ -1138,7 +1387,9 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
     }
     crash_point();
     // every file under its name, never over another file
+    let mut at: Vec<i128> = vec![];
     for (i, s) in staged.iter().enumerate() {
+        let untouched = change_time_at(Path::new(&s.staging)) == checked[i];
         if let Err(e) = (run.publish)(Path::new(&s.staging), Path::new(&s.to)) {
             let diverged = e.kind() == std::io::ErrorKind::AlreadyExists;
             let text = if diverged {
@@ -1148,6 +1399,8 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
             };
             return Err(take_back(&staged, i, text, diverged));
         }
+        // its new name changed the time; 0: touched before that, so its content is read again
+        at.push(if untouched { change_time_at(Path::new(&s.to)) } else { 0 });
         crash_point();
     }
     sync_dir(dest);
@@ -1167,8 +1420,9 @@ fn copy_group(g: &IntentGroup, library: &Path, live: &Path, seq: usize, dest: &P
     // Err((true, why)): something changed under the import; Err((false, error)): not written
     let written = (|| {
         let _held = writer_lock(library).map_err(|e| (false, e))?;
-        // nothing another window or program changed since the plan stands in its way
-        if let Some(why) = watch.check(library, g) {
+        // nothing another window or program changed since the plan stands in its way, and the
+        // copies are there as they were checked
+        if let Some(why) = watch.check(library, dest, g, &commit.files, &at) {
             return Err((true, why));
         }
         let bytes = serde_json::to_vec_pretty(&commit).map_err(|e| (false, e.to_string()))?;
@@ -1241,18 +1495,8 @@ fn recover_locked(library: &Path) -> Recovered {
     out
 }
 
-/// craft-atomic's temporary files beside an unfinished staging file
-/// (`.<staging name>.<pid>-<n>.craft_tmp`). Their names say nothing about who made them.
-fn unfinished_temps(staging: &str) -> Vec<PathBuf> {
-    let p = Path::new(staging);
-    let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else { return vec![] };
-    let prefix = format!(".{name}.");
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    rd.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".craft_tmp"))).map(|e| e.path()).collect()
-}
-
-/// A capture's evidence: None when there is none (written before anything is made, so then
-/// nothing was), an error when it is there but can't be read or makes no sense.
+/// A capture's evidence: None when there is none (then at most its staging files were made,
+/// with nothing copied into them: `stage_mark`), an error when it is there but can't be read or makes no sense.
 fn read_evidence(path: &Path, g: &IntentGroup) -> Result<Option<Vec<StagedFile>>, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -1288,7 +1532,6 @@ fn recover_one(live: &Path, intent: &Intent, library: &Path) -> Result<Vec<Strin
                 continue;
             }
         };
-        let by_staging: HashMap<&str, &IntentFile> = g.files.iter().map(|f| (f.staging.as_str(), f)).collect();
         let recorded: HashSet<&str> = staged.iter().map(|s| s.staging.as_str()).collect();
         for s in &staged {
             match &s.ident {
@@ -1313,38 +1556,33 @@ fn recover_one(live: &Path, intent: &Intent, library: &Path) -> Result<Vec<Strin
                         }
                     }
                 }
-                // being made when AlbumCraft stopped: removed only when its bytes are the card's
-                // file (or, for craft-atomic's temporary file, the start of it), read now; else
-                // kept (no card, a difference, someone else's file at the name)
+                // being copied when AlbumCraft stopped: removed only when it is the file made
+                // here (its identity, recorded before anything was copied), never for what it
+                // holds: a copy of the card's file may be anyone's
                 None => {
-                    let Some(f) = by_staging.get(s.staging.as_str()) else { continue };
                     let at = Path::new(&s.staging);
-                    if std::fs::symlink_metadata(at).is_ok() {
-                        if copy_of_source(at, f, false) && std::fs::remove_file(at).is_ok() {
-                            taken.push(s.staging.clone());
-                        } else {
-                            kept.push(unproven(&s.staging));
-                        }
+                    if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                        continue;
                     }
-                    for t in unfinished_temps(&s.staging) {
-                        if copy_of_source(&t, f, true) && std::fs::remove_file(&t).is_ok() {
-                            taken.push(t.to_string_lossy().into_owned());
-                        } else {
-                            kept.push(unproven(&t.to_string_lossy()));
-                        }
+                    if s.made.is_some_and(|m| m.is_at(at)) && std::fs::remove_file(at).is_ok() {
+                        taken.push(s.staging.clone());
+                    } else {
+                        kept.push(unproven(&s.staging));
                     }
                 }
             }
         }
-        // a file at a staging name never recorded: not made by this import
-        for f in &g.files {
-            if !recorded.contains(f.staging.as_str()) {
-                if std::fs::symlink_metadata(&f.staging).is_ok() {
-                    kept.push(unproven(&f.staging));
-                }
-                for t in unfinished_temps(&f.staging) {
-                    kept.push(unproven(&t.to_string_lossy()));
-                }
+        // a file at a staging name with no record: the import's when it holds its mark (stopped
+        // between making it and recording it), else someone else's
+        for (n, f) in g.files.iter().enumerate().filter(|(_, f)| !recorded.contains(f.staging.as_str())) {
+            let at = Path::new(&f.staging);
+            if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                continue;
+            }
+            if is_marked(at, &intent.token, g.group, n) && std::fs::remove_file(at).is_ok() {
+                taken.push(f.staging.clone());
+            } else {
+                kept.push(unproven(&f.staging));
             }
         }
     }
@@ -1632,17 +1870,15 @@ pub(crate) mod tests {
             }
         }
         assert!(finished, "the import ends");
-        // the intent; per capture: its staging names, its copies verified, each file's name
-        // (3 captures, 4 files), the commit; the receipt; the record retired
-        // the intent; per capture: its staging names, then each copy made, its copies
-        // verified, each file's name, the commit (3 captures, 4 files); the receipt; the record
-        // retired
-        assert_eq!(stops, 1 + 2 * 3 + 4 + 4 + 3 + 2, "{stops} steps");
+        // the intent; per capture: its staging files made, recorded, then each copy made, its
+        // copies verified, each file's name, the commit (3 captures, 4 files); the receipt; the
+        // record retired
+        assert_eq!(stops, 1 + 3 * 3 + 4 + 4 + 3 + 2, "{stops} steps");
     }
 
     /// A child import of `card` stopped at step `at` (see `an_import_stopped_at_any_step`;
-    /// the first capture, one file: 2 its staging names, 3 the copy made, 4 verified, 5 named,
-    /// 6 committed). Returns (folder, card, library, the live record's folder).
+    /// the first capture, one file: 2 its staging file made, 3 recorded, 4 the copy made,
+    /// 5 verified, 6 named, 7 committed). Returns (folder, card, library, the live record's folder).
     fn stopped_at(name: &str, at: u32) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let exe = std::env::current_exe().unwrap();
         let dir = temp(name);
@@ -1681,7 +1917,7 @@ pub(crate) mod tests {
     /// date): recovery keeps it and the record, says so, and no import starts meanwhile.
     #[test]
     fn recovery_keeps_a_copy_changed_since() {
-        let (dir, card, library, live) = stopped_at("changed-copy", 5);
+        let (dir, card, library, live) = stopped_at("changed-copy", 6);
         let copy = dir.join("out/DZZ3019998.jpg");
         assert!(copy.exists());
         rewrite_in_place(&copy);
@@ -1699,55 +1935,298 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Astra 2: a file that is not the import's at a reserved staging name, or at its
-    /// temporary name, is kept (with or without the card); an unfinished copy is removed only
-    /// when its bytes are proven the card's.
+    /// Astra 2 and its second audit's 4: at a reserved staging name, recovery removes only the
+    /// file the import made (its identity, or its mark before that is recorded), with or without
+    /// the card. Any other file there stays, whatever it holds (something else, nothing, the
+    /// start of the card's file, a whole copy of it), and so does the record.
     #[test]
     fn recovery_keeps_files_it_did_not_make() {
-        // nothing made yet: an unrelated file at the staging name, and at a temporary name
-        let (dir, _card, library, live) = stopped_at("staging-unrelated", 2);
-        let staging = PathBuf::from(&intent_of(&live).groups[0].files[0].staging);
-        assert!(!staging.exists());
-        std::fs::write(&staging, b"someone else's").unwrap();
-        let tmp = staging.with_file_name(format!(".{}.4242-0.craft_tmp", staging.file_name().unwrap().to_string_lossy()));
-        std::fs::write(&tmp, b"neither").unwrap();
-        for _ in 0..2 {
+        // the import's own: marked, recorded, copied; all go, the card away
+        for at in [2, 3, 4] {
+            let (dir, _card, library, live) = stopped_at(&format!("own-stage-{at}"), at);
+            let staging = PathBuf::from(&intent_of(&live).groups[0].files[0].staging);
+            assert!(staging.exists(), "step {at}");
+            std::fs::rename(dir.join("card"), dir.join("card-away")).unwrap();
             let r = recover(&library);
-            assert_eq!(r.kept.len(), 2, "{r:?}");
-            let _ = open(&library);
-            assert_eq!(std::fs::read(&staging).unwrap(), b"someone else's");
-            assert_eq!(std::fs::read(&tmp).unwrap(), b"neither");
-            assert!(pending(&library));
+            assert!(r.kept.is_empty(), "step {at}: {r:?}");
+            assert!(!staging.exists() && !pending(&library), "step {at}");
+            let _ = std::fs::remove_dir_all(&dir);
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        // someone else's file put in its place
+        for at in [2, 3, 4] {
+            for what in ["other", "empty", "start", "copy"] {
+                let (dir, _card, library, live) = stopped_at(&format!("other-stage-{at}-{what}"), at);
+                let f = intent_of(&live).groups[0].files[0].clone();
+                let staging = PathBuf::from(&f.staging);
+                let source = std::fs::read(&f.from).unwrap();
+                let bytes: &[u8] = match what {
+                    "other" => b"someone else's",
+                    "empty" => b"",
+                    "start" => &source[..2],
+                    _ => &source,
+                };
+                let theirs = dir.join("theirs");
+                std::fs::write(&theirs, bytes).unwrap();
+                std::fs::rename(&theirs, &staging).unwrap();
+                let tmp = staging.with_file_name(format!(".{}.own-notes.craft_tmp", staging.file_name().unwrap().to_string_lossy()));
+                std::fs::write(&tmp, &source[..2]).unwrap();
+                for _ in 0..2 {
+                    let r = recover(&library);
+                    assert_eq!(r.kept.len(), 1, "step {at}, {what}: {r:?}");
+                    assert!(r.kept[0].contains(&*staging.to_string_lossy()), "{r:?}");
+                    let _ = open(&library);
+                    assert_eq!(std::fs::read(&staging).unwrap(), bytes, "step {at}, {what}");
+                    assert_eq!(std::fs::read(&tmp).unwrap(), &source[..2], "step {at}, {what}");
+                    assert!(pending(&library), "step {at}, {what}");
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
 
-        // the copy made, not yet recorded: kept without the card, removed once it is back
-        let (dir, card, library, live) = stopped_at("staging-no-card", 3);
-        let intent = intent_of(&live);
-        let staging = PathBuf::from(&intent.groups[0].files[0].staging);
-        assert!(staging.exists());
-        let away = dir.join("card-away");
-        std::fs::rename(dir.join("card"), &away).unwrap();
-        let r = recover(&library);
-        assert!(r.kept.iter().any(|k| k.contains(&*staging.to_string_lossy())), "{r:?}");
-        assert!(staging.exists() && pending(&library), "kept without the card");
-        // a temporary file that is the start of the card's file, beside it
-        std::fs::rename(&away, dir.join("card")).unwrap();
-        let start = std::fs::read(&intent.groups[0].files[0].from).unwrap();
-        let tmp = staging.with_file_name(format!(".{}.4242-1.craft_tmp", staging.file_name().unwrap().to_string_lossy()));
-        std::fs::write(&tmp, &start[..start.len() / 2]).unwrap();
-        let r = recover(&library);
-        assert!(r.kept.is_empty(), "{r:?}");
-        assert!(!staging.exists() && !tmp.exists() && !pending(&library), "proven copies of the card's file go");
-        let _ = card;
-        let _ = std::fs::remove_dir_all(&dir);
+    /// Run the approved import of `card` with `publish`, planned from `lib`.
+    fn run_with(req: &Request, lib: &Library, applied: &Applied, p: &Plan, publish: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Receipt {
+        let stop = AtomicBool::new(false);
+        let reader = Reader { facts: &crate::import_plan::read_facts, progress: &|_, _, _| {}, stop: &stop };
+        run(req, &approve(p), lib, applied, &reader, &Run { progress: &|_, _, _| {}, stop: &stop, publish }).unwrap()
+    }
+
+    fn frame_of(library: &Path) -> Option<(u32, u32)> {
+        open(library).camera_profiles.first().and_then(|p| p.counter).map(|c| (c.cycle, c.frame))
+    }
+
+    /// Astra, second audit, 1: the camera changed by another program after this one read the
+    /// library, before the first copy: nothing is copied, and the other program's change stays
+    /// (also when this window has a change of its own not saved yet). The window's own change,
+    /// saved or not, and changes to other cameras are no reason to stop.
+    #[test]
+    fn a_camera_changed_before_the_first_copy_stops_the_import() {
+        type Change = fn(&mut crate::library::Store);
+        let set: Change = |s| {
+            crate::camera_numbers::set_counter(&mut s.camera_profiles, 7, Some(Counter { cycle: 1, frame: 23, taken: None }), "hand");
+        };
+        let remove: Change = |s| s.camera_profiles.retain(|p| p.id != 7);
+        let rename: Change = |s| s.camera_profiles[0].name = "renamed in this window".into();
+        let other: Change = |s| {
+            s.camera_profiles.push(crate::camera_numbers::Profile { id: 9, ..dzz(None) });
+            s.meta.entry("/x.jpg".into()).or_default().caption = "unrelated".into();
+        };
+        let nothing: Change = |_| {};
+        // (what, this window's unsaved change, what is saved meanwhile, the import goes on)
+        let cases: [(&str, Change, Change, bool); 7] = [
+            ("counter", nothing, set, false),
+            ("removed", nothing, remove, false),
+            ("counter, unsaved here", rename, set, false),
+            ("removed, unsaved here", rename, remove, false),
+            ("unsaved here", rename, nothing, true),
+            ("own change saved", rename, rename, true),
+            ("unrelated", nothing, other, true),
+        ];
+        for (what, own, meanwhile, goes_on) in cases {
+            let d = temp(&format!("before-{}", what.replace([' ', ','], "-")));
+            let (card, library) = card(&d);
+            let dest = d.join("out");
+            let req = request(&card, &dest);
+            let mut store = open(&library);
+            own(&mut store);
+            let lib = lib_of(&store, &library, &dest);
+            let p = preview(&req, &lib);
+            edit_elsewhere(&library, meanwhile);
+            let r = run_with(&req, &lib, &store.imports, &p, &|a, b| crate::rename::rename_no_replace(a, b));
+            let s = open(&library);
+            if goes_on {
+                assert_eq!((r.status, r.committed.len()), (Status::Complete, 3), "{what}: {:?}", r.message);
+                assert_eq!(frame_of(&library), Some((2, 1)), "{what}");
+                continue;
+            }
+            assert_eq!((r.status, r.committed.len()), (Status::Diverged, 0), "{what}");
+            assert!(r.message.as_deref().is_some_and(|m| m.contains("was changed in another window")), "{what}: {:?}", r.message);
+            assert!(!dest.exists() && !pending(&library), "{what}: nothing is left");
+            if what.starts_with("removed") {
+                assert!(s.camera_profiles.is_empty(), "{what}");
+            } else {
+                assert_eq!(frame_of(&library), Some((1, 23)), "{what}");
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        // the library can't be read: nothing is copied
+        let d = temp("before-unreadable");
+        let (card, library) = card(&d);
+        let dest = d.join("out");
+        let req = request(&card, &dest);
+        let store = open(&library);
+        let lib = lib_of(&store, &library, &dest);
+        let p = preview(&req, &lib);
+        std::fs::write(&library, b"{ not json").unwrap();
+        let r = run_with(&req, &lib, &store.imports, &p, &|a, b| crate::rename::rename_no_replace(a, b));
+        assert_eq!((r.status, r.committed.len()), (Status::Diverged, 0), "{:?}", r.message);
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Astra, second audit, 2: a file put in the folder while the import runs that would be the
+    /// second capture's sidecar or join its stack: that capture is taken back, the file stays.
+    #[test]
+    fn a_late_sidecar_or_stack_member_stops_the_import() {
+        for name in ["DZZ3019999.xmp", "DZZ3019999.XMP", "DZZ3019999.jpg.xmp", "DZZ3019999.png", "dzz3019999.PnG", "DZZ3019999.NEF", "DZZ3019999.txt"] {
+            let d = temp(&format!("late-{name}"));
+            let (card, library) = card(&d);
+            let dest = d.join("out");
+            let req = request(&card, &dest);
+            let store = open(&library);
+            let lib = lib_of(&store, &library, &dest);
+            let p = preview(&req, &lib);
+            // it arrives as the second capture gets its name
+            let publish = |a: &Path, b: &Path| {
+                if b.file_name().is_some_and(|n| n == "DZZ3019999.jpg") {
+                    std::fs::write(dest.join(name), b"someone else's").unwrap();
+                }
+                crate::rename::rename_no_replace(a, b)
+            };
+            let r = run_with(&req, &lib, &store.imports, &p, &publish);
+            assert_eq!((r.status, r.committed.len()), (Status::Diverged, 1), "{name}: {:?}", r.message);
+            assert!(r.message.as_deref().is_some_and(|m| m.contains(name)), "{:?}", r.message);
+            assert_eq!(std::fs::read(dest.join(name)).unwrap(), b"someone else's");
+            let mut want = vec!["DZZ3019998.jpg".to_string(), name.to_string()];
+            want.sort();
+            assert_eq!(listing(&dest), want);
+            assert_eq!(frame_of(&library), Some((1, 9998)), "{name}");
+            assert!(!pending(&library));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// The same found by asking for the names, in a folder too slow to list for each capture.
+    #[test]
+    fn a_slow_folder_is_asked_for_the_names() {
+        let d = temp("slow-folder");
+        let g = IntentGroup { files: vec![IntentFile { to: d.join("DZZ3019999.jpg").to_string_lossy().into(), ..Default::default() }], ..Default::default() };
+        std::fs::write(d.join("DZZ3019999.jpg"), b"the copy").unwrap();
+        std::fs::write(d.join("DZZ3019998.xmp"), b"another capture's").unwrap();
+        let copied = [Copied { ident: Ident::of(&d.join("DZZ3019999.jpg")).unwrap(), ..Default::default() }];
+        let mut w = Watch::new(Cameras { planned: vec![], baseline: vec![] }, &d.to_string_lossy());
+        for name in ["DZZ3019999.xmp", "DZZ3019999.jpg.xmp", "DZZ3019999.png", "dzz3019999.nef", "DZZ3019999.MOV"] {
+            for listed in [true, false] {
+                let slow = std::time::Duration::from_secs(3600);
+                (w.listing, w.asking, w.listed) = if listed { (None, None, None) } else { (Some(slow), None, Some(std::time::Instant::now())) };
+                assert_eq!(w.arrived(&d, &g, &copied).unwrap(), None);
+                assert_eq!(w.asking.is_some(), !listed);
+                std::fs::write(d.join(name), b"x").unwrap();
+                if !listed {
+                    w.asking = Some(slow * 2);
+                }
+                assert!(w.arrived(&d, &g, &copied).unwrap().is_some_and(|n| n.eq_ignore_ascii_case(name)), "{name}, listed: {listed}");
+                std::fs::remove_file(d.join(name)).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Astra, second audit, 3: a copy replaced, removed or changed in place (its size and date
+    /// put back) between getting its name and the commit: the capture does not count, what is
+    /// there stays, the counter does not move.
+    #[test]
+    fn a_copy_changed_before_its_commit_does_not_count() {
+        for what in ["replaced", "removed", "edited"] {
+            let d = temp(&format!("before-commit-{what}"));
+            let (card, library) = card(&d);
+            let dest = d.join("out");
+            let req = request(&card, &dest);
+            let store = open(&library);
+            let lib = lib_of(&store, &library, &dest);
+            let p = preview(&req, &lib);
+            let left: std::cell::RefCell<Option<Vec<u8>>> = Default::default();
+            let publish = |a: &Path, b: &Path| {
+                // changed once the import noted the copy under its name: as another program
+                // does while it waits for the writer lock
+                crate::rename::rename_no_replace(a, b)?;
+                if b.file_name().is_some_and(|n| n == "DZZ3019998.jpg") {
+                    let (b, d) = (b.to_path_buf(), d.clone());
+                    let held = writer_lock(&d.join("library.json")).unwrap();
+                    let t = std::thread::spawn(move || {
+                        let _held = held;
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        match what {
+                            "replaced" => {
+                                std::fs::write(d.join("theirs"), b"another photo").unwrap();
+                                std::fs::rename(d.join("theirs"), &b).unwrap();
+                            }
+                            "removed" => std::fs::remove_file(&b).unwrap(),
+                            _ => rewrite_in_place(&b),
+                        }
+                        std::fs::read(&b).ok()
+                    });
+                    THREAD.with(|x| *x.borrow_mut() = Some(t));
+                }
+                Ok(())
+            };
+            thread_local!(static THREAD: std::cell::RefCell<Option<std::thread::JoinHandle<Option<Vec<u8>>>>> = const { std::cell::RefCell::new(None) });
+            let r = run_with(&req, &lib, &store.imports, &p, &publish);
+            *left.borrow_mut() = THREAD.with(|x| x.borrow_mut().take()).unwrap().join().unwrap();
+            assert_eq!((r.status, r.committed.len()), (Status::Diverged, 0), "{what}: {:?}", r.message);
+            assert!(r.message.as_deref().is_some_and(|m| m.contains("DZZ3019998.jpg")), "{:?}", r.message);
+            for _ in 0..2 {
+                assert_eq!(frame_of(&library), Some((1, 9997)), "{what}");
+                assert_eq!(std::fs::read(dest.join("DZZ3019998.jpg")).ok(), *left.borrow(), "{what}: what is there stays");
+            }
+            // the import's own file with other content: kept, with the record, for the user
+            assert!(what != "edited" || pending(&library));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Astra, second audit, 5: a change in the middle of a photo, outside the sample, its size
+    /// and date put back: noticed by the file's change time, before the import and during it.
+    #[test]
+    #[cfg(unix)]
+    fn a_change_in_the_middle_is_noticed() {
+        use std::io::{Seek, SeekFrom, Write};
+        let d = temp("middle");
+        let (card, library) = card(&d);
+        let dir = card.join("DCIM/100ND850");
+        for n in ["DSC_9998.JPG", "DSC_9999.JPG"] {
+            let mut bytes = std::fs::read(dir.join(n)).unwrap();
+            bytes.resize(200_000, 0);
+            std::fs::write(dir.join(n), bytes).unwrap();
+        }
+        let rewrite = |p: &Path| {
+            // a coarse file clock would give the same time twice
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let before = (Ident::of(p).unwrap(), crate::rename_tx::fingerprint(p, 200_000));
+            let modified = std::fs::metadata(p).unwrap().modified().unwrap();
+            let mut f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.seek(SeekFrom::Start(100_000)).unwrap();
+            f.write_all(b"changed").unwrap();
+            f.set_modified(modified).unwrap();
+            drop(f);
+            assert_eq!((Ident::of(p).unwrap(), crate::rename_tx::fingerprint(p, 200_000)), before, "nothing else tells");
+        };
+        let dest = d.join("out");
+        let req = request(&card, &dest);
+        let p = preview(&req, &lib_of(&open(&library), &library, &dest));
+        rewrite(&dir.join("DSC_9998.JPG"));
+        let r = import_with(&library, &req, &approve(&p), &|a, b| crate::rename::rename_no_replace(a, b));
+        assert!(matches!(r, Err(Refused::Stale(_))), "{r:?}");
+        assert!(!dest.exists());
+        // a new preview does not take the old sample for it
+        let p = preview(&req, &lib_of(&open(&library), &library, &dest));
+        let publish = |a: &Path, b: &Path| {
+            if b.file_name().is_some_and(|n| n == "DZZ3019998.jpg") {
+                rewrite(&dir.join("DSC_9999.JPG"));
+            }
+            crate::rename::rename_no_replace(a, b)
+        };
+        let r = import_with(&library, &req, &approve(&p), &publish).unwrap();
+        assert_eq!((r.status, r.committed.len()), (Status::Diverged, 1), "{:?}", r.message);
+        assert_eq!(listing(&dest), ["DZZ3019998.jpg"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Astra 3: the capture's record damaged after its copy was named: the copy and the record
     /// stay, the import stays pending, and new imports are refused until it is looked at.
     #[test]
     fn a_damaged_record_keeps_the_import_pending() {
-        let (dir, card, library, live) = stopped_at("damaged-record", 5);
+        let (dir, card, library, live) = stopped_at("damaged-record", 6);
         let g = intent_of(&live).groups[0].group;
         std::fs::write(live.join(format!("s{g}.json")), b"{ not json").unwrap();
         let copy = dir.join("out/DZZ3019998.jpg");
@@ -1935,7 +2414,7 @@ pub(crate) mod tests {
             for i in 0..40 {
                 s.meta.entry(format!("/notes/{i}.jpg")).or_default().caption = format!("note {i}");
                 let bytes = s.snapshot().unwrap();
-                save_library_file(&library, &bytes, &s.imports).unwrap();
+                save_library_file(&library, &bytes, Saved::of(&s)).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(3));
             }
             return;

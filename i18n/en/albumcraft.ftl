@@ -2605,6 +2605,7 @@ import-recover-unproven = { $path } is at a name an import reserved, but AlbumCr
 import-recover-evidence = The record { $path } of an import can't be read ({ $error }): its copies are kept.
 import-library-unreadable = The library could not be read during the import ({ $error }): the pictures copied so far stay.
 import-profile-changed = The camera { $name } was changed in another window or program during the import: the pictures copied so far stay; preview again to import the rest.
+import-copy-changed = { $name } was changed, replaced or removed in the folder while it was being imported: what is there now stays.
 import-name-claimed = { $name } got notes in the library during the import: preview again to import the rest.
 import-request-reused = The request id { $id } was used for another import ({ $transaction }): use a new id for a new import.
 import-unresolved = An earlier import into this library could not be finished; nothing is imported until these are looked at:

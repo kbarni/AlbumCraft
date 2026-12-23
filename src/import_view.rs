@@ -31,6 +31,8 @@ pub struct ImportState {
     pub(crate) source: Option<PathBuf>,
     pub(crate) listing: bool,
     pub(crate) items: Vec<Candidate>,
+    /// Counts the times `items` was listed or emptied.
+    pub(crate) items_rev: u64,
     groups: Vec<Range<usize>>,
     pub(crate) checked: Vec<bool>,
     pub(crate) truncated: bool,
@@ -59,6 +61,48 @@ pub struct Importing {
 }
 
 impl ImportState {
+    fn new(named: crate::import_naming_view::Named) -> ImportState {
+        ImportState {
+            back: View::Library,
+            sources: vec![],
+            source: None,
+            listing: false,
+            items: vec![],
+            items_rev: 0,
+            groups: vec![],
+            checked: vec![],
+            truncated: false,
+            hide_dups: true,
+            current: None,
+            scroll_to_current: false,
+            thumbs: HashMap::new(),
+            thumb_req: HashSet::new(),
+            thumb_failed: HashSet::new(),
+            preview: None,
+            dest_root: String::new(),
+            dest_roots: vec![],
+            name: String::new(),
+            name_edited: false,
+            named,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(named: crate::import_naming_view::Named) -> ImportState {
+        let mut st = ImportState::new(named);
+        st.source = Some("/media/card".into());
+        (st.dest_root, st.name) = ("/home/me/Pictures".into(), "Trip".into());
+        st
+    }
+
+    /// The card's pictures as listed, all but the library's checked.
+    pub(crate) fn set_items(&mut self, items: Vec<Candidate>) {
+        self.groups = import::groups(&items);
+        self.checked = items.iter().map(|c| !c.duplicate).collect();
+        self.items = items;
+        self.items_rev += 1;
+    }
+
     fn visible(&self, i: usize) -> bool {
         !(self.hide_dups && self.items.get(i).is_some_and(|c| c.duplicate))
     }
@@ -130,28 +174,10 @@ impl App {
         let dest_root = self.store.import_to.clone().or_else(|| dest_roots.first().cloned()).unwrap_or_default();
         let sources = self.lib.import_sources();
         let only = if sources.len() == 1 { sources.first().map(|s| s.1.clone()) } else { None };
-        self.import = Some(Box::new(ImportState {
-            back: if self.view == View::Edit { View::Edit } else { View::Library },
-            sources,
-            source: None,
-            listing: false,
-            items: vec![],
-            groups: vec![],
-            checked: vec![],
-            truncated: false,
-            hide_dups: true,
-            current: None,
-            scroll_to_current: false,
-            thumbs: HashMap::new(),
-            thumb_req: HashSet::new(),
-            thumb_failed: HashSet::new(),
-            preview: None,
-            dest_root,
-            dest_roots,
-            name: String::new(),
-            name_edited: false,
-            named: crate::import_naming_view::Named::from_store(&self.store),
-        }));
+        let mut st = ImportState::new(crate::import_naming_view::Named::from_store(&self.store));
+        st.back = if self.view == View::Edit { View::Edit } else { View::Library };
+        (st.sources, st.dest_root, st.dest_roots) = (sources, dest_root, dest_roots);
+        self.import = Some(Box::new(st));
         self.view = View::Import;
         if let Some(s) = only {
             self.set_import_source(s);
@@ -174,6 +200,7 @@ impl App {
         st.source = Some(source.clone());
         st.listing = true;
         st.items.clear();
+        st.items_rev += 1;
         st.groups.clear();
         st.checked.clear();
         st.current = None;
@@ -203,9 +230,7 @@ impl App {
             return; // an older source
         }
         st.listing = false;
-        st.groups = import::groups(&items);
-        st.checked = items.iter().map(|c| !c.duplicate).collect();
-        st.items = items;
+        st.set_items(items);
         st.truncated = truncated;
         st.current = None;
         st.step(0);

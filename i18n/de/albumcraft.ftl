@@ -2597,6 +2597,7 @@ import-recover-unproven = { $path } trägt einen Namen, den ein Import reservier
 import-recover-evidence = Der Eintrag { $path } eines Imports kann nicht gelesen werden ({ $error }): seine Kopien bleiben erhalten.
 import-library-unreadable = Die Bibliothek konnte während des Imports nicht gelesen werden ({ $error }): die bisher kopierten Bilder bleiben.
 import-profile-changed = Die Kamera { $name } wurde während des Imports in einem anderen Fenster oder Programm geändert: die bisher kopierten Bilder bleiben; für den Rest erneut eine Vorschau erstellen.
+import-copy-changed = { $name } wurde während des Imports im Ordner geändert, ersetzt oder entfernt: was jetzt dort ist, bleibt.
 import-name-claimed = { $name } hat während des Imports Notizen in der Bibliothek bekommen: für den Rest erneut eine Vorschau erstellen.
 import-request-reused = Die Anfrage-ID { $id } wurde für einen anderen Import verwendet ({ $transaction }): Verwenden Sie für einen neuen Import eine neue ID.
 import-unresolved = Ein früherer Import in diese Bibliothek konnte nicht abgeschlossen werden; es wird nichts importiert, bis diese geprüft sind:
