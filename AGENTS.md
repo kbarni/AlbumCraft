@@ -20,7 +20,7 @@ crates/albumcraft-edit/src/   the edit pipeline only: no files, no threads of it
   imaging.rs       EditOp, Effect, apply_all, sample pictures, copyable_edits
   develop.rs       Adjust sliders and the analysis behind the one-click fixes
   looks.rs         preset looks (built-in, and LUTs by id: `Look::Lut`)
-  framing.rs       a platform's format: the box of its shape, placed over faces / the subject, crop and scale
+  framing.rs       a platform's format: the box of its shape, placed over faces / the subject, crop and scale; or the whole picture on a background colour
   lut.rs           colour lookup tables: .cube and Hald CLUT reading, tetrahedral interpolation
   steps.rs         changing an edit list: one adjustment, look, straighten, perspective, crop per picture
   decor.rs         Effects tab: vignette, borders, shadow, text

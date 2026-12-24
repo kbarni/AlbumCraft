@@ -96,6 +96,8 @@ pub struct Options {
     pub original_colours: bool,
     /// Cropped to this format's shape and scaled to its size (`max_dim` is then not used).
     pub format: Option<Format>,
+    /// With a format: the whole picture inside it, this colour around it, instead of cropped.
+    pub padding: Option<crate::framing::Padding>,
 }
 
 /// What a copy carries besides the picture: the position for its EXIF and XMP, and the notes
@@ -166,16 +168,22 @@ pub fn export_one(key: &str, edits: &[EditOp], dir: &Path, stem: &str, opts: &Op
     let src = src.ok_or_else(|| crate::msg!("export-unreadable", "the picture could not be read"))?;
     // the edits and the signature work on the pixels as they are, in that colour space
     let mut img = imaging::apply_all(&src, edits);
-    if let Some(f) = opts.format {
+    let signed = |img: RgbaImage| match &opts.signature {
+        Some(sig) => sign(img, sig, logo),
+        None => img,
+    };
+    if let (Some(f), Some(pad)) = (opts.format, &opts.padding) {
+        // signed before the background goes round it: on the picture, not on its border
+        img = crate::framing::fit(&img, f.width, f.height, pad, signed);
+    } else if let Some(f) = opts.format {
         let at = carried.frame_at.unwrap_or_else(|| {
             let size = [src.width() as f32, src.height() as f32];
             let faces: Vec<[f32; 4]> = carried.faces.iter().filter_map(|r| crate::geometry::rect_to_edited(edits, size, *r)).collect();
             crate::framing::auto_at(&img, &faces, f.ratio())
         });
-        img = crate::framing::apply(&img, f.width, f.height, at);
-    }
-    if let Some(sig) = &opts.signature {
-        img = sign(img, sig, logo);
+        img = signed(crate::framing::apply(&img, f.width, f.height, at));
+    } else {
+        img = signed(img);
     }
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
     // encoded before the file is made, so that a failure leaves nothing behind
@@ -291,6 +299,31 @@ mod tests {
     }
 
     #[test]
+    fn a_format_can_keep_the_whole_picture() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-export-fit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // dark on the left half and light on the right: both are kept
+        let src = dir.join("halves.png");
+        image::RgbImage::from_fn(600, 400, |x, _| if x < 300 { image::Rgb([20, 20, 20]) } else { image::Rgb([230, 230, 230]) }).save(&src).unwrap();
+        let key = src.to_string_lossy().to_string();
+        let sig = Signature { on: true, text: "Ana".into(), anchor: 6, text_size: 0.2, halo: false, opacity: 1.0, ..Default::default() };
+        let blue = crate::framing::Padding { color: [0, 0, 255], margin: 0.05 };
+        let opts = Options { quality: 95, format: Some(Format { id: "t", width: 200, height: 200 }), padding: Some(blue), signature: Some(sig), ..Default::default() };
+        let out = export_one(&key, &[], &dir, "fit", &opts, &Carried::default(), None).unwrap();
+        let img = image::open(&out).unwrap().to_rgb8();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(img.dimensions(), (200, 200));
+        // the picture is 180 × 120, from (10, 40)
+        assert!(img.get_pixel(30, 60)[0] < 50 && img.get_pixel(170, 60)[0] > 200, "both halves");
+        let is_blue = |p: &image::Rgb<u8>| p[2] > 200 && p[0] < 60 && p[1] < 60;
+        assert!((0..200).all(|x| (0..36).chain(164..200).all(|y| is_blue(img.get_pixel(x, y)))), "nothing on the border");
+        assert!((0..200).all(|y| is_blue(img.get_pixel(3, y)) && is_blue(img.get_pixel(196, y))));
+        // the white signature is in the picture's own bottom left corner
+        assert!((12..90).any(|x| (120..158).any(|y| img.get_pixel(x, y)[0] > 180)), "signed");
+    }
+
+    #[test]
     fn creator_and_copyright_replace_the_originals() {
         let dir = std::env::temp_dir().join(format!("albumcraft-export-credit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -298,7 +331,7 @@ mod tests {
         let original = dir.join("original.jpg");
         crate::exifinfo::write_demo_jpeg(&original).unwrap();
         let key = original.to_string_lossy().to_string();
-        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false, original_colours: false, format: None };
+        let opts = Options { max_dim: 200, quality: 80, camera_info: true, creator: "Ana Pérez".into(), copyright: "© 2026 Ana Pérez".into(), signature: None, notes: false, original_colours: false, format: None, padding: None };
         let out = export_one(&key, &[], &dir, "credited", &opts, &Carried::default(), None).unwrap();
         let m = crate::filemeta::exif(&out).unwrap();
         let (artist, copyright, model) = (m.artist, m.copyright, m.model);

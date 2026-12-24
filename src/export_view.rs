@@ -6,6 +6,8 @@
 //! A format (a platform's size, `export::FORMATS`) crops each copy to its shape: the grid shows
 //! the box on each picture, placed at first over its faces or subject (`framing::auto_at`, on
 //! the thumbnail), and a drag moves it (`ExportState.frames`, by key). Not kept for next time.
+//! Or the whole picture is kept, on a background colour in that shape (`Store.export_fit`,
+//! `export_padding`, kept): the grid then shows each copy as it will be.
 
 use crate::app::*;
 use crate::i18n::tr;
@@ -132,6 +134,7 @@ impl App {
         let task = self.start_task(tr!("export-task", n = jobs.len()));
         let mut opts = self.store.export_options(max_dim, quality);
         opts.format = format;
+        opts.padding = (format.is_some() && self.store.export_fit).then_some(self.store.export_padding);
         self.lib.export(task, jobs, dir, opts, self.store.export_location);
         self.leave_export();
     }
@@ -252,7 +255,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(tr!("export-format"));
                 let shown = st.format.map(|f| format_label(&f)).unwrap_or_else(|| tr!("export-format-none"));
-                egui::ComboBox::from_id_salt("export_format").selected_text(shown).width(ui.available_width().min(260.0)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("export_format").selected_text(shown).width(ui.available_width().min(260.0)).truncate().show_ui(ui, |ui| {
                     ui.selectable_value(&mut st.format, None, tr!("export-format-none"));
                     for f in crate::export::FORMATS {
                         ui.selectable_value(&mut st.format, Some(f), format_label(&f));
@@ -260,7 +263,29 @@ impl App {
                 });
             });
             if st.format.is_some() {
-                note(ui, &tr!("export-format-note"));
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.radio_value(&mut self.store.export_fit, false, tr!("export-format-crop")).changed();
+                    changed |= ui.radio_value(&mut self.store.export_fit, true, tr!("export-format-fit")).changed();
+                });
+                if self.store.export_fit {
+                    let pad = &mut self.store.export_padding;
+                    egui::Grid::new("padding_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        ui.label(tr!("export-fit-background"));
+                        ui.horizontal(|ui| {
+                            changed |= ui.selectable_value(&mut pad.color, [255; 3], tr!("export-fit-white")).changed();
+                            changed |= ui.selectable_value(&mut pad.color, [0; 3], tr!("export-fit-black")).changed();
+                            changed |= ui.color_edit_button_srgb(&mut pad.color).on_hover_text(tr!("export-fit-custom")).changed();
+                        });
+                        ui.end_row();
+                        ui.label(tr!("export-fit-margin"));
+                        let slider = egui::Slider::new(&mut pad.margin, 0.0..=crate::framing::MAX_MARGIN).step_by(0.01);
+                        changed |= ui.add(slider.custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).custom_parser(percent)).on_hover_text(tr!("export-fit-margin-hint")).changed();
+                        ui.end_row();
+                    });
+                    note(ui, &tr!("export-fit-note"));
+                } else {
+                    note(ui, &tr!("export-format-note"));
+                }
             }
             ui.add_enabled_ui(st.format.is_none(), |ui| {
                 for dim in SIZES {
@@ -375,6 +400,9 @@ impl App {
         let logo = st.logo_tex.clone();
         let sig = self.store.export_signature.clone();
         let format = st.format;
+        // the whole picture on a background, or (`crop`) the part of it in the frame
+        let padding = self.store.export_fit.then_some(self.store.export_padding);
+        let crop = format.filter(|_| padding.is_none());
         let avail = ui.available_width();
         let cols = ((avail / 240.0).ceil() as usize).max(1);
         let cell = (avail - 8.0) / cols as f32;
@@ -388,15 +416,22 @@ impl App {
                 for c in 0..cols {
                     let Some(&id) = ids.get(row * cols + c) else { break };
                     let r = Rect::from_min_size(Pos2::new(line.left() + c as f32 * cell, line.top()), Vec2::splat(cell)).shrink(8.0);
-                    let sense = if format.is_some() { Sense::click_and_drag() } else { Sense::click() };
+                    let sense = if crop.is_some() { Sense::click_and_drag() } else { Sense::click() };
                     let resp = ui.interact(r, ui.scope_id().with(("export_cell", id)), sense);
                     let p = ui.painter_at(r.expand(4.0));
                     self.want_thumb(id);
-                    let pic = crate::library_view::paint_thumb(&p, r, self.thumbs.get(&id), true);
+                    let tex = self.thumbs.get(&id);
+                    let (pic, tile) = match (format, padding, tex) {
+                        (Some(f), Some(pad), Some(tex)) => paint_fitted(&p, r, tex, f, &pad),
+                        _ => {
+                            let pic = crate::library_view::paint_thumb(&p, r, tex, true);
+                            (pic, pic)
+                        }
+                    };
                     let out = skip.contains(&id);
                     // with a format: the part kept, the rest dimmed; the signature goes in its corner
                     let mut signed = pic;
-                    if let Some(f) = format
+                    if let Some(f) = crop
                         && self.thumbs.contains_key(&id)
                     {
                         // at most a few placed per frame (each looks at the thumbnail)
@@ -427,13 +462,13 @@ impl App {
                         paint_signature(&p, signed, &sig, logo.as_ref().map(|l| &l.1));
                     }
                     if out {
-                        p.rect_filled(pic, 0, Color32::from_black_alpha(150));
+                        p.rect_filled(tile, 0, Color32::from_black_alpha(150));
                     }
                     if resp.hovered() {
-                        p.rect_stroke(pic.expand(2.0), 3, Stroke::new(2.0, t().select_border), egui::StrokeKind::Outside);
+                        p.rect_stroke(tile.expand(2.0), 3, Stroke::new(2.0, t().select_border), egui::StrokeKind::Outside);
                     }
                     // the check circle, top left
-                    let dot = pic.left_top() + egui::vec2(14.0, 14.0);
+                    let dot = tile.left_top() + egui::vec2(14.0, 14.0);
                     if out {
                         p.circle(dot, 10.0, Color32::from_black_alpha(90), Stroke::new(1.5, Color32::WHITE));
                     } else {
@@ -442,7 +477,7 @@ impl App {
                     }
                     let tip = if out {
                         tr!("export-left-out")
-                    } else if format.is_some() {
+                    } else if crop.is_some() {
                         tr!("export-leave-out-or-drag")
                     } else {
                         tr!("export-leave-out")
@@ -489,6 +524,23 @@ impl App {
         }
         at
     }
+}
+
+/// A copy as `framing::fit` makes it, drawn in `cell`: the background in the format's shape and
+/// the whole picture on it. Gives where the picture and the whole copy are.
+fn paint_fitted(p: &egui::Painter, cell: Rect, tex: &TextureHandle, f: crate::export::Format, pad: &crate::framing::Padding) -> (Rect, Rect) {
+    let s = (cell.width() / f.width as f32).min(cell.height() / f.height as f32);
+    let tile = Rect::from_center_size(cell.center(), egui::vec2(f.width as f32, f.height as f32) * s);
+    let [w, h] = tex.size();
+    // worked out for a large picture of that shape: a thumbnail is smaller than the format
+    let ([cw, ch], [pw, ph]) = crate::framing::fit_sizes(w as u32 * 64, h as u32 * 64, f.width, f.height, pad.margin);
+    let pic = Rect::from_center_size(tile.center(), egui::vec2(tile.width() * pw as f32 / cw as f32, tile.height() * ph as f32 / ch as f32));
+    let [r, g, b] = pad.color;
+    p.rect_filled(tile.translate(egui::vec2(2.0, 2.0)), 1, Color32::from_black_alpha(45));
+    p.rect_filled(tile, 0, Color32::from_rgb(r, g, b));
+    p.image(tex.id(), pic, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    p.rect_stroke(tile, 0, Stroke::new(1.0, t().border_strong), egui::StrokeKind::Outside);
+    (pic, tile)
 }
 
 /// A format's name with its size.
