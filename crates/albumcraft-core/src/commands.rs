@@ -492,6 +492,9 @@ Call `rescan` afterwards to see the new pictures in the library.",
                     "folder": { "type": "string" },
                     "max_size": { "type": "integer", "minimum": 0, "description": "Longest side; 0 = full size", "default": 0, "required": false },
                     "format": { "type": "string", "enum": crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>(), "description": "A platform's size (youtube_video 1920x1080, instagram_portrait 1080x1350, instagram_story / tiktok 1080x1920...): each copy is cropped to that shape, the crop placed over the faces or the subject, and scaled to that size (never enlarged: a smaller picture keeps its own size, in that shape). `max_size` is then not used.", "required": false },
+                    "format_mode": { "type": "string", "enum": ["crop", "fit"], "description": "With `format`: crop each copy to the shape, or fit the whole picture inside it with `background` around it (nothing cropped)", "default": "crop", "required": false },
+                    "background": { "type": "string", "description": "With format_mode fit: the colour around the picture, as #rrggbb", "default": "#ffffff", "required": false },
+                    "margin": { "type": "integer", "minimum": 0, "maximum": 25, "description": "With format_mode fit: the least border on every side, in percent of the format's shorter side", "default": 0, "required": false },
                     "quality": { "type": "integer", "minimum": 50, "maximum": 100, "default": 90, "required": false },
                     "include_location": { "type": "boolean", "description": "Write the picture's location (GPS) into the copy; default: the setting of the Export window", "required": false },
                     "include_notes": { "type": "boolean", "description": "Put the picture's rating, caption, tags and people in the copy's XMP; default: the setting of the Export window", "required": false },
@@ -2166,6 +2169,20 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let max = opt_u64(args, "max_size")?.unwrap_or(0).min(20_000) as u32;
             let quality = opt_u64(args, "quality")?.unwrap_or(90).clamp(50, 100) as u8;
             let with_location = opt_bool(args, "include_location")?.unwrap_or(host.store().export_location);
+            let fit = match opt_str(args, "format_mode") {
+                None | Some("crop") => false,
+                Some("fit") => true,
+                Some(m) => return Err(format!("unknown format_mode {m:?}; one of crop, fit")),
+            };
+            let background = opt_str(args, "background").map(hex_color).transpose()?;
+            let margin = opt_u64(args, "margin")?;
+            if fit && opt_str(args, "format").is_none() {
+                return Err("format_mode fit needs a `format`".into());
+            }
+            if !fit && (background.is_some() || margin.is_some()) {
+                return Err("`background` and `margin` are for format_mode fit".into());
+            }
+            let padding = fit.then(|| crate::framing::Padding { color: background.unwrap_or([255; 3]), margin: margin.unwrap_or(0).min(25) as f32 / 100.0 });
             let store = host.store();
             let opts = crate::export::Options {
                 max_dim: max,
@@ -2180,6 +2197,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                     None => None,
                     Some(f) => Some(crate::export::Format::by_id(f).ok_or_else(|| format!("unknown format {f:?}; one of {}", crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>().join(", ")))?),
                 },
+                padding,
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
             Ok(Outcome::Later(Box::new(move || {
@@ -3092,6 +3110,13 @@ mod tests {
         // 120 × 80 sample: a square of its height, never enlarged to 1080
         assert_eq!(image::image_dimensions(written).unwrap(), (80, 80));
         assert!(call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "cinema" })).unwrap_err().contains("instagram_story"));
+        // the whole picture on a background: its corner is that colour
+        let r = call(&mut h, "export", json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "instagram_square", "format_mode": "fit", "background": "#0000ff", "margin": 10 })).unwrap();
+        let file = r["written"][0].as_str().unwrap().to_string();
+        let img = image::open(&file).unwrap().to_rgb8();
+        assert_eq!(img.width(), img.height());
+        let p = img.get_pixel(1, 1);
+        assert!(p[2] > 200 && p[0] < 60, "{p:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3259,6 +3284,10 @@ mod tests {
             ("import_pictures", json!({ "source": dir.to_string_lossy(), "destination": dir.join("x").to_string_lossy(), "files": "a" })),
             ("import_pictures", json!({ "source": dir.to_string_lossy(), "destination": dir.join("x").to_string_lossy(), "skip_duplicates": 1 })),
             ("export", json!({ "keys": [k], "folder": "/no/such/folder" })),
+            ("export", json!({ "keys": [k], "folder": dir.to_string_lossy(), "format_mode": "fit" })),
+            ("export", json!({ "keys": [k], "folder": dir.to_string_lossy(), "format": "tiktok", "format_mode": "stretch" })),
+            ("export", json!({ "keys": [k], "folder": dir.to_string_lossy(), "format": "tiktok", "format_mode": "fit", "background": "red" })),
+            ("export", json!({ "keys": [k], "folder": dir.to_string_lossy(), "format": "tiktok", "margin": 5 })),
             ("render_preview", json!({ "key": k, "edits": "x" })),
             ("make_movie", json!({ "keys": [k], "path": dir.join("library.json").to_string_lossy() })),
             ("get_photo", json!([1, 2])),
