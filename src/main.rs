@@ -17,6 +17,7 @@ mod face_boxes;
 mod faces_view;
 mod file_actions;
 mod file_dialogs;
+mod first_start;
 mod folder_dates;
 mod folder_tree;
 mod folders_view;

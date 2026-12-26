@@ -591,6 +591,13 @@ impl App {
                 f.password = "demo".into();
             }
         }
+        if shot_view == "firststart" {
+            self.dialog = Some(Dialog::FirstStart(crate::first_start::FirstStart {
+                roots: ["/home/me/Pictures", "/media/me/Photos/Family"].map(String::from).to_vec(),
+                folder: Some("/home/me/Pictures".into()),
+                there: std::env::var_os("ALBUMCRAFT_SHOT_THERE").is_some(),
+            }));
+        }
         if shot_view == "maps" {
             self.dialog = Some(Dialog::OnlineMaps);
         }
