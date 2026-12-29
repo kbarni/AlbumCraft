@@ -221,6 +221,11 @@ impl App {
                 e.dest = "/home/ana/Pictures/Exports".into();
                 // ALBUMCRAFT_SHOT_FORMAT=<id>: a platform's format chosen (`export::FORMATS`)
                 e.format = std::env::var("ALBUMCRAFT_SHOT_FORMAT").ok().and_then(|f| crate::export::Format::by_id(&f));
+                // ALBUMCRAFT_SHOT_FIT=<percent>: the whole picture in it, with that margin
+                if let Some(m) = std::env::var("ALBUMCRAFT_SHOT_FIT").ok().and_then(|m| m.parse::<f32>().ok()) {
+                    self.store.export_fit = true;
+                    self.store.export_padding.margin = m / 100.0;
+                }
             }
         }
         if shot_view == "gallery" {

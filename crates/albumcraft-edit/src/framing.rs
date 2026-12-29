@@ -1,6 +1,7 @@
 //! Framing a picture for a fixed format (a platform's size): the largest box of the format's
 //! shape inside the edited picture, placed where the user dragged it or, at first, where its
-//! subject is (faces first, else what draws the eye), then cropped and scaled to the size.
+//! subject is (faces first, else what draws the eye), then cropped and scaled to the size. Or
+//! the whole picture inside the format, a background colour filling the rest (`Padding`, `fit`).
 //!
 //! Positions are the box's centre as fractions of the edited picture; only one axis moves
 //! (the box spans the other one entirely).
@@ -48,6 +49,64 @@ pub fn apply(img: &RgbaImage, out_w: u32, out_h: u32, at: [f32; 2]) -> RgbaImage
         return image::imageops::crop_imm(&crop, (cw - tw.min(cw)) / 2, (ch - th.min(ch)) / 2, tw.min(cw), th.min(ch)).to_image();
     }
     image::imageops::resize(&crop, out_w, out_h, image::imageops::FilterType::Lanczos3)
+}
+
+/// How a whole picture sits inside a format (`fit`): the colour around it and the least border.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Padding {
+    pub color: [u8; 3],
+    /// The least border on every side, as a fraction of the format's shorter side (at most
+    /// `MAX_MARGIN`).
+    pub margin: f32,
+}
+
+impl Default for Padding {
+    fn default() -> Self {
+        Padding { color: [255, 255, 255], margin: 0.0 }
+    }
+}
+
+/// The widest border `Padding.margin` gives.
+pub const MAX_MARGIN: f32 = 0.25;
+
+/// The copy's size and, inside it, the picture's, for a whole picture of `w` × `h` fitted into
+/// `out_w` × `out_h` with that margin. A picture smaller than its place is not enlarged: the
+/// copy is smaller instead, in the same shape.
+pub fn fit_sizes(w: u32, h: u32, out_w: u32, out_h: u32, margin: f32) -> ([u32; 2], [u32; 2]) {
+    let (w, h, ow, oh) = (w.max(1) as f64, h.max(1) as f64, out_w.max(1) as f64, out_h.max(1) as f64);
+    let margin = if margin.is_finite() { margin.clamp(0.0, MAX_MARGIN) as f64 } else { 0.0 };
+    let m = 2.0 * margin * ow.min(oh);
+    let s = ((ow - m) / w).min((oh - m) / h);
+    // smaller than its place: the copy shrinks, not the picture grows
+    let k = s.max(1.0);
+    let canvas = [ow / k, oh / k].map(|v| v.round().max(1.0) as u32);
+    let mut pic = [w * s / k, h * s / k].map(|v| v.round().max(1.0) as u32);
+    for i in 0..2 {
+        // the same shape but for the rounding: no line of background one pixel wide
+        if margin == 0.0 && pic[i] + 1 == canvas[i] {
+            pic[i] = canvas[i];
+        }
+        pic[i] = pic[i].min(canvas[i]);
+    }
+    (canvas, pic)
+}
+
+/// The whole picture, centred on the background colour in the format's shape and size.
+/// `finish` gets the picture at its final size before the background goes round it (the
+/// signature belongs on the picture, not on its border).
+pub fn fit(img: &RgbaImage, out_w: u32, out_h: u32, pad: &Padding, finish: impl FnOnce(RgbaImage) -> RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 || out_w == 0 || out_h == 0 {
+        return finish(img.clone());
+    }
+    let ([cw, ch], [pw, ph]) = fit_sizes(w, h, out_w, out_h, pad.margin);
+    let pic = if (pw, ph) == (w, h) { img.clone() } else { image::imageops::resize(img, pw, ph, image::imageops::FilterType::Lanczos3) };
+    let pic = finish(pic);
+    let [r, g, b] = pad.color;
+    let mut out = RgbaImage::from_pixel(cw, ch, image::Rgba([r, g, b, 255]));
+    image::imageops::overlay(&mut out, &pic, ((cw - pw) / 2) as i64, ((ch - ph) / 2) as i64);
+    out
 }
 
 /// The side of the map the subject is looked for on.
@@ -162,6 +221,46 @@ mod tests {
         // 1920 × 1080 asked of a 600 × 400 picture: its own 600 × 337
         assert_eq!(apply(&img, 1920, 1080, [0.5, 0.5]).dimensions(), (600, 337));
         assert_eq!(apply(&img, 1080, 1920, [0.5, 0.5]).dimensions(), (225, 400));
+    }
+
+    #[test]
+    fn a_whole_picture_fits_with_the_background_around_it() {
+        let red = Rgba([200, 10, 10, 255]);
+        let white = Rgba([255, 255, 255, 255]);
+        let img = RgbaImage::from_pixel(600, 400, red);
+        let fit = |img: &RgbaImage, w, h, pad: Padding| super::fit(img, w, h, &pad, |p| p);
+        // 3:2 into a square: bands above and below, nothing cropped
+        let out = fit(&img, 300, 300, Padding::default());
+        assert_eq!(out.dimensions(), (300, 300));
+        assert_eq!((*out.get_pixel(150, 48), *out.get_pixel(150, 52)), (white, red));
+        assert_eq!((*out.get_pixel(150, 251), *out.get_pixel(150, 247)), (white, red));
+        assert_eq!((*out.get_pixel(0, 150), *out.get_pixel(299, 150)), (red, red));
+        // a margin and a colour: a border on every side, also when the shape is the format's
+        let black = Padding { color: [0, 0, 0], margin: 0.1 };
+        let out = fit(&img, 300, 200, black);
+        assert_eq!(out.dimensions(), (300, 200));
+        for (x, y) in [(150, 5), (150, 195), (5, 100), (295, 100)] {
+            assert_eq!(*out.get_pixel(x, y), Rgba([0, 0, 0, 255]), "{x} {y}");
+        }
+        assert_eq!(*out.get_pixel(150, 100), red);
+        // never enlarged: the copy is smaller instead, in the format's shape
+        let out = fit(&img, 1080, 1920, Padding::default());
+        assert_eq!(out.dimensions(), (600, 1067));
+        assert_eq!(fit_sizes(600, 400, 3000, 2000, 0.1), ([750, 500], [600, 400]));
+        // rounding leaves no line of background
+        assert_eq!(fit_sizes(4000, 2247, 1920, 1080, 0.0), ([1920, 1080], [1920, 1080]));
+        // what is transparent shows the background; the last step sees the picture alone
+        let clear = RgbaImage::from_pixel(100, 100, Rgba([9, 9, 9, 0]));
+        assert_eq!(*fit(&clear, 100, 100, Padding::default()).get_pixel(50, 50), white);
+        super::fit(&img, 300, 300, &Padding::default(), |p| {
+            assert_eq!(p.dimensions(), (300, 200));
+            p
+        });
+        // nonsense in, sane sizes out
+        let (c, p) = fit_sizes(0, 9, 10, 0, f32::NAN);
+        assert!(c.iter().chain(&p).all(|v| *v >= 1) && p[0] <= c[0] && p[1] <= c[1]);
+        let (c, p) = fit_sizes(100_000, 1, 1080, 1080, 9.0);
+        assert_eq!((c, p), ([1080, 1080], [540, 1]));
     }
 
     #[test]

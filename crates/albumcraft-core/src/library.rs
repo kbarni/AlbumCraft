@@ -313,6 +313,11 @@ pub struct Store {
     /// Exported copies keep the original's colour space and profile (Display P3, Adobe RGB…)
     /// instead of sRGB (`export::Options.original_colours`). Emailed copies are always sRGB.
     pub export_original_colours: bool,
+    /// Copies in a format (`export::FORMATS`) keep the whole picture, with `export_padding`
+    /// around it, instead of being cropped to the shape.
+    pub export_fit: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub export_padding: crate::framing::Padding,
     /// Written into exported and emailed copies (EXIF Artist and Copyright) when not empty.
     pub export_creator: String,
     pub export_copyright: String,
@@ -611,6 +616,7 @@ impl Store {
             notes: self.export_notes,
             original_colours: self.export_original_colours,
             format: None,
+            padding: None,
         }
     }
 }
@@ -641,6 +647,8 @@ impl Default for Store {
             export_exif: true,
             export_notes: true,
             export_original_colours: false,
+            export_fit: false,
+            export_padding: Default::default(),
             export_creator: String::new(),
             export_copyright: String::new(),
             export_signature: Default::default(),
