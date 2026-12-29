@@ -15,6 +15,11 @@ impl App {
             self.settings_dialog(ctx, section);
             return;
         }
+        if let Some(Dialog::FirstStart(_)) = &self.dialog {
+            let Some(Dialog::FirstStart(st)) = self.dialog.take() else { return };
+            self.first_start_dialog(ctx, st);
+            return;
+        }
         // signing in to a server
         if let Some(Dialog::Immich(_)) = &self.dialog {
             let Some(Dialog::Immich(f)) = self.dialog.take() else { return };
@@ -73,6 +78,7 @@ impl App {
             Dialog::DateTaken(_) => tr!("date-title"),
             Dialog::Geotag(_) => tr!("geotag-title"),
             Dialog::Folders(_) => tr!("folders-title"),
+            Dialog::FirstStart(_) => tr!("first-start-title"),
         };
         let targets = self.targets();
         #[allow(deprecated)]
@@ -522,7 +528,7 @@ impl App {
                     });
                 }
                 // drawn by `settings_dialog` and `tag_manager_dialog`, before this one
-                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) => close = true,
+                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) | Dialog::FirstStart(_) => close = true,
             }
         });
         // Esc, or a click beside the dialog: the same as Cancel

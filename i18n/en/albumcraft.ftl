@@ -182,6 +182,11 @@ about-text = A desktop photo organizer: browse your picture folders, make albums
 about-edits = Edits never change your original files; they are applied when you look at or export a picture.
 about-credits = Built-in map: Natural Earth (public domain). City list: GeoNames (CC BY 4.0). Online maps: © OpenStreetMap contributors (ODbL).
 
+first-start-title = Welcome to AlbumCraft
+first-start-intro = Choose where your pictures are and where to keep your notes. Nothing is read before you press Start, and you can change both later in Settings.
+first-start-library-there = There is an AlbumCraft library in this folder already. It will be opened, with the folders and notes saved in it.
+first-start-start = Start
+
 online-maps-question = Show detailed maps from the internet?
 online-maps-what = AlbumCraft can show where your pictures were taken. With online maps, it downloads street maps from OpenStreetMap and can look up addresses when you set a location.
 online-maps-privacy = Your pictures and their locations are never sent. The map servers see your internet address, the areas you look at and the places you search for.

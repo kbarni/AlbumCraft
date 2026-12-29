@@ -52,6 +52,7 @@ src/                          the egui app (binary `albumcraft`)
   main.rs          entry point, --screenshot, --mcp; uses the core modules under their old names (crate::library, …)
   app.rs           App state + eframe update loop, screenshot capture
   dialogs.rs       the dialogs and the toast; demo.rs: the demo state behind --screenshot
+  first_start.rs   the first start's dialog: library folders and where to keep the notes, before anything is read
   backend.rs       the Library interface: how App reads pictures and saves notes (LocalLibrary)
   immich_library.rs the window's library: this computer's folders and an Immich server's pictures side by side (ImmichLibrary); immich_view.rs: sign-in dialog, show / hide the server, status
   shell.rs         library UI (top bar, sidebar, justified grid, selection bar, status bar)

@@ -387,6 +387,8 @@ pub enum Dialog {
     PrintReview { grades: Vec<(usize, String, f32, u8)>, before_print: bool },
     /// Asked once: may maps and place search use the internet?
     OnlineMaps,
+    /// No library yet: which folders to show and where to keep the notes (`first_start`).
+    FirstStart(crate::first_start::FirstStart),
     /// The question whether to find faces (asked once, like the online maps).
     Faces,
     /// The chosen folder for the library holds one already (`path`): open it instead?
@@ -847,14 +849,9 @@ impl App {
         crate::i18n::set_language(&store.language);
         // after the language: a script the built-in fonts lack needs a system font
         crate::theme::set_fonts(&ctx);
-        if first_run
-            && let Some(p) = dirs::picture_dir() {
-                store.roots.push(p.to_string_lossy().to_string());
-            }
-
         let mut app = App {
             store,
-            dirty: first_run,
+            dirty: false,
             unsaved: false,
             last_save: 0.0,
             persist,
@@ -1019,11 +1016,14 @@ impl App {
         } else {
             // the Immich server's pictures beside this computer's, when signed in
             app.open_server_at_start();
-            // the folders as the last scan found them, at once; the scan then brings what changed
-            if !app.store.roots.is_empty() {
-                app.lib.cached(app.store.roots.clone(), app.store.excluded.clone());
+            // at the first start nothing is read before the user has chosen (`open_first_start`)
+            if !first_run {
+                // the folders as the last scan found them, at once; the scan then brings what changed
+                if !app.store.roots.is_empty() {
+                    app.lib.cached(app.store.roots.clone(), app.store.excluded.clone());
+                }
+                app.rescan();
             }
-            app.rescan();
             app.lib.tidy();
             // screenshots stay in sRGB, the same on every computer
             app.apply_monitor_profile();
@@ -1033,6 +1033,8 @@ impl App {
         }
         if let Some(text) = load_problem {
             app.dialog = Some(Dialog::Info { title: crate::i18n::tr!("dialog-library"), text });
+        } else if first_run {
+            app.open_first_start();
         } else if persist && crate::crash_marker_path().is_some_and(|m| std::fs::remove_file(m).is_ok()) {
             let log = crate::crash_log_path().map(|p| p.display().to_string()).unwrap_or_default();
             app.dialog = Some(Dialog::Info {

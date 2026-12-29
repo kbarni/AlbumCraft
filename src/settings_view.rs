@@ -62,13 +62,13 @@ impl SettingsSection {
 }
 
 /// A section's sub-heading.
-fn group(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn group(ui: &mut egui::Ui, text: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(text).strong());
     ui.add_space(2.0);
 }
 
-fn note(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn note(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).weak());
 }
 
@@ -516,7 +516,7 @@ impl App {
         ui.horizontal(|ui| {
             // not while the library must not be saved (it could not be read, or a screenshot)
             if ui.add_enabled(self.persist, egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::FOLDER, tr!("settings-library-change")), 13.5))).on_hover_text(tr!("settings-library-change-hint")).clicked() {
-                self.ask_file(craft_dialogs::FileDialog::folder().title(tr!("choose-folder-dialog")), crate::file_dialogs::FileJob::LibraryLocation);
+                self.choose_library_location();
             }
             // also when the chosen folder can't be reached (then this library is not saved): the
             // way back to the library in the app's data folder
@@ -532,6 +532,11 @@ impl App {
         group(ui, &tr!("settings-thumbs"));
         let thumbs = self.cache_sizes.map(|c| c.0);
         self.cache_row(ui, thumbs, Cache::Thumbs, &tr!("settings-thumbs-after"));
+    }
+
+    /// Ask for the folder to keep the library file in.
+    pub(crate) fn choose_library_location(&mut self) {
+        self.ask_file(craft_dialogs::FileDialog::folder().title(tr!("choose-folder-dialog")), crate::file_dialogs::FileJob::LibraryLocation);
     }
 
     /// Save the library in `folder` from now on (None: the app's data folder). When a library is
@@ -550,7 +555,8 @@ impl App {
     }
 
     /// Open the library saved in `folder` in place of this one (which stays where it is).
-    pub(crate) fn open_library_in(&mut self, ctx: &egui::Context, folder: Option<std::path::PathBuf>) {
+    /// False when it can't be opened (the user was told why).
+    pub(crate) fn open_library_in(&mut self, ctx: &egui::Context, folder: Option<std::path::PathBuf>) -> bool {
         // this library's latest changes first, where it is now
         if self.dirty && self.persist {
             self.lib.save(&mut self.store, true);
@@ -560,7 +566,7 @@ impl App {
             Ok(s) => s,
             Err(e) => {
                 self.error(tr!("settings-library-open-failed", error = e));
-                return;
+                return false;
             }
         };
         self.store = store;
@@ -593,6 +599,7 @@ impl App {
         self.list_rev += 1;
         self.rescan();
         self.toast(tr!("settings-library-opened", path = crate::library::store_path().map(|p| p.display().to_string()).unwrap_or_default()));
+        true
     }
 
     /// The size of a cache and a button to empty it.

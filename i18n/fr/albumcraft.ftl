@@ -180,6 +180,11 @@ about-text = Un organiseur de photos pour l'ordinateur : parcourez vos dossiers 
 about-edits = Les retouches ne modifient jamais vos fichiers originaux ; elles sont appliquées quand vous regardez ou exportez une photo.
 about-credits = Carte intégrée : Natural Earth (domaine public). Liste des villes : GeoNames (CC BY 4.0). Cartes en ligne : © les contributeurs d'OpenStreetMap (ODbL).
 
+first-start-title = Bienvenue dans AlbumCraft
+first-start-intro = Choisissez où sont vos photos et où garder vos notes. Rien n'est lu avant que vous cliquiez sur Commencer, et vous pourrez changer les deux plus tard dans les Paramètres.
+first-start-library-there = Ce dossier contient déjà une bibliothèque AlbumCraft. Elle sera ouverte, avec les dossiers et les notes qui y sont enregistrés.
+first-start-start = Commencer
+
 online-maps-question = Afficher des cartes détaillées depuis Internet ?
 online-maps-what = AlbumCraft peut montrer où vos photos ont été prises. Avec les cartes en ligne, il télécharge des plans d'OpenStreetMap et peut rechercher des adresses quand vous indiquez un lieu.
 online-maps-privacy = Vos photos et leurs lieux ne sont jamais envoyés. Les serveurs de cartes voient votre adresse internet, les zones que vous regardez et les lieux que vous recherchez.
