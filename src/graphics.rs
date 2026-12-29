@@ -1,4 +1,4 @@
-//! Picking the graphics API on Windows.
+//! How wgpu is set up: the graphics API on Windows, and no shaders AlbumCraft doesn't need.
 //!
 //! wgpu tries Vulkan, DirectX 12 and OpenGL by default and takes Vulkan when it is there. The
 //! Vulkan driver of Intel's 7th-generation (and older) graphics, no longer fixed by Intel, crashes
@@ -6,6 +6,21 @@
 //! ends at once with 0xc0000005). DirectX 12 works on those, so Windows uses it alone when it finds
 //! a graphics adapter; otherwise (a virtual machine without one…) the usual choice stays.
 //! `WGPU_BACKEND` (`vulkan`, `dx12`, `gl`) still picks one by hand.
+//!
+//! wgpu also compiles shaders of its own that check indirect draw calls. The Metal compiler of
+//! old Intel graphics (Iris Pro) can fail on them, and then no window opens ("Parent device is
+//! lost", issue #35).
+
+/// Leave out wgpu's check of indirect draw and dispatch calls, on every platform: neither egui nor
+/// AlbumCraft makes any. **Turn it back on if one is ever added.** `WGPU_VALIDATION_INDIRECT_CALL`
+/// still decides when it is set.
+pub fn skip_indirect_validation(options: &mut eframe::NativeOptions) {
+    use eframe::egui_wgpu::{WgpuSetup, wgpu};
+    let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else { return };
+    let flags = &mut setup.instance_descriptor.flags;
+    flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    *flags = flags.with_env();
+}
 
 /// On Windows, draw with DirectX 12 only when it has an adapter and `WGPU_BACKEND` is not set.
 /// Does nothing on other platforms.
@@ -53,6 +68,23 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indirect_calls_are_not_checked() {
+        use eframe::egui_wgpu::{WgpuSetup, wgpu::InstanceFlags};
+        let mut options = eframe::NativeOptions::default();
+        let flags = |o: &eframe::NativeOptions| {
+            let WgpuSetup::CreateNew(setup) = &o.wgpu_options.wgpu_setup else { panic!("a new setup by default") };
+            setup.instance_descriptor.flags
+        };
+        let before = flags(&options);
+        skip_indirect_validation(&mut options);
+        let wanted = std::env::var_os("WGPU_VALIDATION_INDIRECT_CALL").is_some_and(|v| v != "0");
+        assert_eq!(flags(&options).contains(InstanceFlags::VALIDATION_INDIRECT_CALL), wanted);
+        // nothing else changes
+        let but = |f: InstanceFlags| f - InstanceFlags::VALIDATION_INDIRECT_CALL;
+        assert_eq!(but(flags(&options)), but(before));
+    }
 
     #[test]
     fn without_directx_the_usual_backends_stay() {

@@ -1,10 +1,10 @@
 use objc2::rc::autoreleasepool;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{available, sel};
-use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSString};
 use objc2_metal::{
-    MTLArgumentBuffersTier, MTLCounterSamplingPoint, MTLDevice, MTLFeatureSet, MTLGPUFamily,
-    MTLIndirectAccelerationStructureInstanceDescriptor, MTLLanguageVersion, MTLPixelFormat,
+    MTLArgumentBuffersTier, MTLCompileOptions, MTLCounterSamplingPoint, MTLDevice, MTLFeatureSet,
+    MTLGPUFamily, MTLIndirectAccelerationStructureInstanceDescriptor, MTLLanguageVersion, MTLPixelFormat,
     MTLReadWriteTextureTier,
 };
 use wgt::{AstcBlock, AstcChannel};
@@ -610,6 +610,54 @@ const DEPTH_CLIP_MODE: &[MTLFeatureSet] = &[
     MTLFeatureSet::macOS_GPUFamily1_v1,
 ];
 
+// AlbumCraft: everything down to `supported_msl_version` is ours (vendor/README.md).
+/// MSL versions from newest to oldest, to step down through.
+#[allow(deprecated)]
+const MSL_VERSIONS: &[MTLLanguageVersion] = &[
+    MTLLanguageVersion::Version4_0,
+    MTLLanguageVersion::Version3_2,
+    MTLLanguageVersion::Version3_1,
+    MTLLanguageVersion::Version3_0,
+    MTLLanguageVersion::Version2_4,
+    MTLLanguageVersion::Version2_3,
+    MTLLanguageVersion::Version2_2,
+    MTLLanguageVersion::Version2_1,
+    MTLLanguageVersion::Version2_0,
+    MTLLanguageVersion::Version1_2,
+    MTLLanguageVersion::Version1_1,
+    MTLLanguageVersion::Version1_0,
+];
+
+/// The newest MSL version, no newer than the OS's, that this device's shader compiler accepts.
+///
+/// Intel Macs running a macOS newer than Apple supports on them (OpenCore Legacy Patcher) have
+/// older drivers whose compiler refuses the OS's version, and with it every shader. A trivial
+/// kernel is compiled at each version, newest first; elsewhere the first one succeeds. Apple
+/// silicon has no such drivers and keeps the OS's version without a trial.
+fn supported_msl_version(
+    device: &ProtocolObject<dyn MTLDevice>,
+    os_version: MTLLanguageVersion,
+) -> MTLLanguageVersion {
+    if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        return os_version;
+    }
+    let source = NSString::from_str("kernel void wgpu_msl_probe() {}");
+    for &version in MSL_VERSIONS.iter().filter(|&&v| v <= os_version) {
+        let options = MTLCompileOptions::new();
+        options.setLanguageVersion(version);
+        if device
+            .newLibraryWithSource_options_error(&source, Some(&options))
+            .is_ok()
+        {
+            if version != os_version {
+                log::warn!("The Metal compiler refuses MSL {os_version:?}: using {version:?}");
+            }
+            return version;
+        }
+    }
+    os_version
+}
+
 impl super::CapabilitiesQuery {
     fn supports_any(raw: &ProtocolObject<dyn MTLDevice>, features_sets: &[MTLFeatureSet]) -> bool {
         features_sets
@@ -704,7 +752,7 @@ impl super::CapabilitiesQuery {
                     // Mesh shaders don't work on virtual devices even if they should be supported. CI thing
                 && !is_virtual;
 
-        let msl_version = if available!(macos = 26.0, ios = 26.0, tvos = 26.0, visionos = 26.0) {
+        let os_msl_version = if available!(macos = 26.0, ios = 26.0, tvos = 26.0, visionos = 26.0) {
             MTLLanguageVersion::Version4_0
         } else if available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0) {
             MTLLanguageVersion::Version3_2
@@ -729,6 +777,7 @@ impl super::CapabilitiesQuery {
         } else {
             MTLLanguageVersion::Version1_0
         };
+        let msl_version = supported_msl_version(device, os_msl_version);
 
         Self {
             msl_version,
