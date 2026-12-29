@@ -329,6 +329,7 @@ settings-library-change-hint = Die Bibliotheksdatei in einem anderen Ordner aufb
 settings-library-default = Zurück zum Standardordner
 settings-library-default-hint = Die Bibliotheksdatei wieder im Ordner von AlbumCraft aufbewahren
 settings-library-note = In einem selbst gewählten Ordner heißt die Datei albumcraft-library.json. Enthält der Ordner bereits eine, bietet AlbumCraft an, sie zu öffnen.
+settings-library-portable = Liegt sie in Ihrem Fotoordner, bleibt beides zusammen: Sie können diesen Ordner verschieben, aus einer Sicherung wiederherstellen oder auf einem anderen Computer öffnen, und AlbumCraft findet die Fotos wieder.
 settings-library-moved = Die Bibliothek wird jetzt in { $path } gespeichert
 settings-library-move-failed = Die Bibliothek konnte nicht verschoben werden: { $error }
 settings-library-open-failed = Diese Bibliothek konnte nicht geöffnet werden: { $error }

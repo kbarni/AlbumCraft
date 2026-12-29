@@ -46,6 +46,7 @@ crates/albumcraft-core/src/   everything without a window (native: desktop app, 
   video.rs         videos through the FFmpeg libraries (feature `video`): size, length, date, GPS, frames, the Playback thread
   mail.rs          Email: small copies attached to a new message in the mail program (Windows: Simple MAPI, `unsafe`)
   online.rs        online map services (tiles on disk, place search), only when allowed
+  portable.rs      a library file found in another folder than it was saved in: its paths follow, when the pictures are there
   print.rs         print layouts and page rendering, the PDF writer; slides.rs: slideshow settings and motion
   collage.rs       collage styles and contact sheets: layouts, rendering, PDF / picture files
 src/                          the egui app (binary `albumcraft`)

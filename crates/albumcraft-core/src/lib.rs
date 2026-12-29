@@ -41,6 +41,7 @@ pub mod movie;
 pub mod msg;
 pub mod online;
 pub mod collage;
+mod portable;
 pub mod print;
 pub mod raw;
 pub mod remote;

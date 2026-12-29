@@ -399,7 +399,10 @@ impl Library for LocalLibrary {
     fn save(&mut self, store: &mut Store, now: bool) {
         let job = library::store_path()
             .ok_or_else(|| tr!("backend-no-data-dir"))
-            .and_then(|path| Ok((path, store.snapshot()?)));
+            .and_then(|path| {
+                let bytes = store.snapshot_for(&path)?;
+                Ok((path, bytes))
+            });
         match job {
             Ok((path, bytes)) if now => self.saved = Some(library::write_library(&path, &bytes)),
             Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || library::write_library(&path, &bytes))),
@@ -409,7 +412,8 @@ impl Library for LocalLibrary {
 
     fn relocate(&mut self, store: &mut Store, folder: Option<PathBuf>) -> Result<library::Relocated, String> {
         self.finish_saving();
-        library::relocate_library(&store.snapshot()?, folder.as_deref())
+        let path = library::library_file_in(folder.as_deref()).ok_or_else(|| tr!("backend-no-data-dir"))?;
+        library::relocate_library(&store.snapshot_for(&path)?, folder.as_deref())
     }
 
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String> {

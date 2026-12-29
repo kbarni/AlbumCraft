@@ -263,6 +263,10 @@ pub struct Store {
     /// The format version it was saved in (`FORMAT_VERSION`; libraries saved before it was
     /// recorded read as this one).
     pub version: u32,
+    /// The folder the library file was in when it was last saved: when it is found in another
+    /// one, the paths follow it (`portable.rs`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub saved_in: String,
     pub roots: Vec<String>,
     /// Folders inside the roots that are left out (with everything under them).
     pub excluded: Vec<String>,
@@ -626,6 +630,7 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             version: FORMAT_VERSION,
+            saved_in: String::new(),
             roots: vec![],
             excluded: vec![],
             meta: HashMap::new(),
@@ -998,6 +1003,14 @@ fn write_location(path: &Path, folder: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// The library file in `folder` (None: the app's data folder).
+pub fn library_file_in(folder: Option<&Path>) -> Option<PathBuf> {
+    match folder {
+        Some(f) => Some(f.join(LIBRARY_FILE)),
+        None => default_store_path(),
+    }
+}
+
 /// What moving the library to another folder did.
 #[derive(Debug, PartialEq)]
 pub enum Relocated {
@@ -1138,6 +1151,7 @@ impl Store {
         }
         match serde_json::from_str::<Store>(&text) {
             Ok(mut store) => {
+                store.follow_library(path);
                 store.sanitize();
                 Loaded::Store(Box::new(store))
             }
@@ -1177,8 +1191,14 @@ impl Store {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = self.snapshot()?;
+        let bytes = self.snapshot_for(path)?;
         write_library(path, &bytes)
+    }
+
+    /// `snapshot`, to be written to `path`: the library notes which folder it is in.
+    pub fn snapshot_for(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+        self.note_library_folder(path);
+        self.snapshot()
     }
 
     /// The library as compact JSON, dropping notes that became empty. Quick next to writing it:
@@ -1288,6 +1308,12 @@ impl Store {
             let rest = Path::new(k).strip_prefix(from).ok()?;
             Some(if rest.as_os_str().is_empty() { to.to_string() } else { Path::new(to).join(rest).to_string_lossy().into_owned() })
         };
+        self.rename_paths(&new_path);
+        crate::video::sync_posters(&self.meta);
+    }
+
+    /// Everything noted under a path takes the one `new_path` gives for it (None: it stays).
+    pub(crate) fn rename_paths(&mut self, new_path: &dyn Fn(&str) -> Option<String>) {
         fn rekey<V>(m: &mut HashMap<String, V>, f: &dyn Fn(&str) -> Option<String>) {
             let hit: Vec<String> = m.keys().filter(|k| f(k).is_some()).cloned().collect();
             for k in hit {
@@ -1303,21 +1329,20 @@ impl Store {
                 }
             }
         }
-        rekey(&mut self.meta, &new_path);
-        rekey(&mut self.folder_notes, &new_path);
-        rekey(&mut self.folder_captions, &new_path);
-        rekey(&mut self.xmp_seen, &new_path);
-        rekey(&mut self.xmp_recovered, &new_path);
+        rekey(&mut self.meta, new_path);
+        rekey(&mut self.folder_notes, new_path);
+        rekey(&mut self.folder_captions, new_path);
+        rekey(&mut self.xmp_seen, new_path);
+        rekey(&mut self.xmp_recovered, new_path);
         for a in &mut self.albums {
-            relist(&mut a.keys, &new_path);
+            relist(&mut a.keys, new_path);
         }
-        relist(&mut self.roots, &new_path);
-        relist(&mut self.excluded, &new_path);
-        relist(&mut self.faces_excluded, &new_path);
-        relist(&mut self.imported_ini, &new_path);
-        relist(&mut self.unstacked, &new_path);
-        relist(&mut self.stack_covers, &new_path);
-        crate::video::sync_posters(&self.meta);
+        relist(&mut self.roots, new_path);
+        relist(&mut self.excluded, new_path);
+        relist(&mut self.faces_excluded, new_path);
+        relist(&mut self.imported_ini, new_path);
+        relist(&mut self.unstacked, new_path);
+        relist(&mut self.stack_covers, new_path);
     }
 
     /// The window's pictures (`photos`, by index) as stacks (`stacks.rs`): those whose names
@@ -2030,7 +2055,7 @@ mod store_tests {
         s.save_to(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!text.contains("star") && text.contains("\"flag\":\"pick\""));
+        assert!(!text.contains("\"star\"") && text.contains("\"flag\":\"pick\""));
     }
 
     #[test]
