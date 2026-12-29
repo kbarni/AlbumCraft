@@ -281,7 +281,8 @@ pub struct Store {
     /// No longer used (a question of the two-version view, removed); kept so that older
     /// libraries load.
     pub dont_ask_end_2up: bool,
-    /// Last used print layout, fit, border, text, copies and printer.
+    /// Last used print layout or size, the sizes added, fit, border, text, copies and printer.
+    #[serde(deserialize_with = "or_default")]
     pub print: crate::print::PrintSettings,
     /// Appearance: "system", "light" or "dark".
     pub theme: String,
@@ -1156,7 +1157,7 @@ impl Store {
     /// Bring values that a hand-edited or damaged file could hold back into range.
     pub fn sanitize(&mut self) {
         self.thumb_size = if self.thumb_size.is_finite() { self.thumb_size.clamp(64.0, 256.0) } else { 120.0 };
-        self.print.copies = self.print.copies.clamp(1, 99);
+        self.print.sanitize();
         for m in self.meta.values_mut() {
             m.upgrade();
         }

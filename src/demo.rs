@@ -115,7 +115,16 @@ impl App {
         if shot_view == "print" && self.photos.len() > 5 {
             self.selection = [0usize, 1, 2, 3, 5].into_iter().collect();
             self.store.print.layout = crate::print::PrintLayout::Cm9x13;
+            // ALBUMCRAFT_SHOT_SIZES: with sizes added, and one being typed in
+            let sizes = std::env::var_os("ALBUMCRAFT_SHOT_SIZES").is_some();
+            if sizes {
+                self.store.print.add_size(crate::print::PrintSize::cm(3.5, 4.5));
+                self.store.print.add_size(crate::print::PrintSize::inches(4.0, 6.0));
+            }
             self.open_print();
+            if let Some(ps) = self.print.as_mut().filter(|_| sizes) {
+                ps.new_size = Some(crate::print::PrintSize::cm(12.5, 17.5));
+            }
         }
         if matches!(shot_view.as_str(), "collage" | "sheet") && self.photos.len() > 12 {
             self.selection = (0..12usize).collect();

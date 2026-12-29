@@ -43,6 +43,78 @@ impl PrintLayout {
     }
 }
 
+/// A print size beside the `PrintLayout`s: one of `MORE_SIZES`, or typed in by the user.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct PrintSize {
+    pub w: f32,
+    pub h: f32,
+    /// Inches rather than centimetres.
+    #[serde(default)]
+    pub inches: bool,
+}
+
+/// The sizes offered besides the page layouts, added to the print screen when picked.
+pub const MORE_SIZES: [PrintSize; 16] = [
+    PrintSize::cm(3.5, 4.5),
+    PrintSize::cm(7.0, 10.0),
+    PrintSize::cm(10.0, 10.0),
+    PrintSize::cm(13.0, 13.0),
+    PrintSize::cm(15.0, 20.0),
+    PrintSize::cm(18.0, 24.0),
+    PrintSize::cm(20.0, 20.0),
+    PrintSize::cm(20.0, 30.0),
+    PrintSize::cm(30.0, 40.0),
+    PrintSize::inches(2.0, 2.0),
+    PrintSize::inches(2.5, 3.5),
+    PrintSize::inches(3.5, 5.0),
+    PrintSize::inches(4.0, 6.0),
+    PrintSize::inches(5.0, 7.0),
+    PrintSize::inches(8.0, 10.0),
+    PrintSize::inches(11.0, 14.0),
+];
+
+impl PrintSize {
+    pub const fn cm(w: f32, h: f32) -> PrintSize {
+        PrintSize { w, h, inches: false }
+    }
+    pub const fn inches(w: f32, h: f32) -> PrintSize {
+        PrintSize { w, h, inches: true }
+    }
+    /// The smallest and largest side that can be asked for, in centimetres or inches.
+    pub fn limits(inches: bool) -> (f32, f32) {
+        if inches { (0.8, 40.0) } else { (2.0, 100.0) }
+    }
+    /// The size with its sides within `limits`, to a tenth, the shorter one first (which way
+    /// the prints lie is worked out for each page). None when a side is not a number.
+    pub fn tidy(self) -> Option<PrintSize> {
+        if !(self.w.is_finite() && self.h.is_finite()) {
+            return None;
+        }
+        let (min, max) = PrintSize::limits(self.inches);
+        let side = |v: f32| (v.clamp(min, max) * 10.0).round() / 10.0;
+        let (a, b) = (side(self.w), side(self.h));
+        Some(PrintSize { w: a.min(b), h: a.max(b), inches: self.inches })
+    }
+    /// The same size turned into the other unit (or as it is).
+    pub fn in_unit(self, inches: bool) -> PrintSize {
+        let k = match (self.inches, inches) {
+            (true, false) => 2.54,
+            (false, true) => 1.0 / 2.54,
+            _ => 1.0,
+        };
+        PrintSize { w: self.w * k, h: self.h * k, inches }
+    }
+    /// In millimetres (short side, long side).
+    pub fn mm(&self) -> (f32, f32) {
+        let k = if self.inches { 25.4 } else { 10.0 };
+        (self.w.min(self.h) * k, self.w.max(self.h) * k)
+    }
+    /// "15 x 20 cm", "3.5 x 5 in" (with a decimal point).
+    pub fn label(&self) -> String {
+        format!("{} x {} {}", self.w, self.h, if self.inches { "in" } else { "cm" })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub enum BorderStyle {
     #[default]
@@ -64,7 +136,15 @@ pub enum CaptionMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrintSettings {
+    /// **No new values here**: AlbumCraft up to 1.4 can't read a library with one it doesn't
+    /// know. Other sizes go in `size`.
     pub layout: PrintLayout,
+    /// The print size when it is not one of the page layouts: used instead of `layout`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<PrintSize>,
+    /// The sizes the user added to the print screen.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<PrintSize>,
     /// true = "Crop to Fit" (fill the print size), false = "Shrink to Fit" (whole picture visible)
     pub crop: bool,
     pub border: BorderStyle,
@@ -75,7 +155,52 @@ pub struct PrintSettings {
 
 impl Default for PrintSettings {
     fn default() -> Self {
-        Self { layout: PrintLayout::Cm10x15, crop: false, border: BorderStyle::None, caption: CaptionMode::None, copies: 1, printer: None }
+        Self { layout: PrintLayout::Cm10x15, size: None, sizes: vec![], crop: false, border: BorderStyle::None, caption: CaptionMode::None, copies: 1, printer: None }
+    }
+}
+
+impl PrintSettings {
+    /// The chosen print size in millimetres (short side, long side); None = the whole printable
+    /// area.
+    pub fn size_mm(&self) -> Option<(f32, f32)> {
+        self.size.map(|s| s.mm()).or_else(|| self.layout.size_mm())
+    }
+
+    /// Add a size to the print screen (once) and choose it.
+    pub fn add_size(&mut self, size: PrintSize) {
+        let Some(size) = size.tidy() else { return };
+        if !self.sizes.contains(&size) {
+            self.sizes.push(size);
+        }
+        self.size = Some(size);
+    }
+
+    /// Take a size the user added off the print screen; when it was the chosen one, the page
+    /// layout chosen before is used again.
+    pub fn remove_size(&mut self, size: PrintSize) {
+        self.sizes.retain(|s| *s != size);
+        if self.size == Some(size) {
+            self.size = None;
+        }
+    }
+
+    /// Bring values that a hand-edited file could hold back into range.
+    pub fn sanitize(&mut self) {
+        self.copies = self.copies.clamp(1, 99);
+        let mut sizes: Vec<PrintSize> = vec![];
+        for s in self.sizes.iter().filter_map(|s| s.tidy()) {
+            if !sizes.contains(&s) {
+                sizes.push(s);
+            }
+        }
+        self.sizes = sizes;
+        self.size = self.size.and_then(PrintSize::tidy);
+        // the chosen size is always one that is shown
+        if let Some(s) = self.size
+            && !self.sizes.contains(&s)
+        {
+            self.sizes.push(s);
+        }
     }
 }
 
@@ -135,8 +260,22 @@ pub const WHITE_BORDER_MM: f32 = 4.0;
 /// The grid of print positions for one page: as many prints of the chosen size as fit, turned
 /// whichever way fits more, spread evenly over the printable area.
 pub fn page_cells(paper: &Paper, layout: PrintLayout) -> Vec<Cell> {
+    cells_of(paper, layout.size_mm())
+}
+
+/// A print of this size (millimetres) is larger than the printable area, whichever way it is
+/// held: `cells_of` then makes it as big as fits.
+pub fn too_large(paper: &Paper, size: (f32, f32)) -> bool {
+    let (s, l) = size;
+    let fits = |w: f32, h: f32| w * FIT_TOLERANCE <= paper.area_w && h * FIT_TOLERANCE <= paper.area_h;
+    !fits(s, l) && !fits(l, s)
+}
+
+/// `page_cells` for a print size in millimetres (short side, long side); None = one print on
+/// the whole printable area.
+pub fn cells_of(paper: &Paper, size: Option<(f32, f32)>) -> Vec<Cell> {
     let (aw, ah) = (paper.area_w, paper.area_h);
-    let Some((s, l)) = layout.size_mm() else {
+    let Some((s, l)) = size else {
         return vec![Cell { x: 0.0, y: 0.0, w: aw, h: ah }];
     };
     // A print still counts as fitting when 99.9 % of it fits (size × 0.999).
@@ -421,6 +560,70 @@ mod tests {
         assert_eq!(page_cells(&land, PrintLayout::Cm9x13).len(), 4);
         assert_eq!(page_count(5, 1, 4), 2);
         assert_eq!(page_count(3, 2, 4), 2);
+    }
+
+    #[test]
+    fn other_sizes_are_added_chosen_and_removed() {
+        let mut p = PrintSettings { layout: PrintLayout::Cm13x18, ..Default::default() };
+        p.add_size(PrintSize::cm(20.0, 15.04));
+        assert_eq!((p.size, p.sizes.len()), (Some(PrintSize::cm(15.0, 20.0)), 1));
+        assert_eq!(p.size_mm(), Some((150.0, 200.0)));
+        p.add_size(PrintSize::inches(4.0, 6.0));
+        p.add_size(PrintSize::cm(15.0, 20.0));
+        assert_eq!(p.sizes, [PrintSize::cm(15.0, 20.0), PrintSize::inches(4.0, 6.0)], "each once");
+        // removing one that is not chosen changes nothing else; the chosen one gives the layout back
+        p.remove_size(PrintSize::inches(4.0, 6.0));
+        assert_eq!(p.size, Some(PrintSize::cm(15.0, 20.0)));
+        p.remove_size(PrintSize::cm(15.0, 20.0));
+        assert_eq!((p.size, p.size_mm()), (None, PrintLayout::Cm13x18.size_mm()));
+        // sizes out of range, and not numbers
+        assert_eq!(PrintSize::cm(0.0, 900.0).tidy(), Some(PrintSize::cm(2.0, 100.0)));
+        assert_eq!(PrintSize::cm(f32::NAN, 9.0).tidy(), None);
+        assert_eq!(PrintSize::inches(4.0, 6.0).in_unit(false).tidy(), Some(PrintSize::cm(10.2, 15.2)));
+        assert!(MORE_SIZES.iter().all(|s| s.tidy() == Some(*s)), "offered as they are kept");
+        assert_eq!((PrintSize::inches(3.5, 5.0).label(), PrintSize::cm(15.0, 20.0).label()), ("3.5 x 5 in".into(), "15 x 20 cm".into()));
+    }
+
+    #[test]
+    fn other_sizes_fill_the_page() {
+        let a4 = Paper::a4();
+        let mm = |s: PrintSize| Some(s.mm());
+        // 4 x 6 in on 200 x 287 mm: two, held sideways, at their real size
+        let c = cells_of(&a4, mm(PrintSize::inches(4.0, 6.0)));
+        assert_eq!(c.len(), 2);
+        assert!((c[0].w - 152.4).abs() < 0.01 && (c[0].h - 101.6).abs() < 0.01, "{c:?}");
+        // passport pictures, held sideways: 4 x 8
+        assert_eq!(cells_of(&a4, mm(PrintSize::cm(3.5, 4.5))).len(), 32);
+        // 30 x 40 cm does not fit: one print with that shape, as big as the page allows
+        let big = PrintSize::cm(30.0, 40.0);
+        assert!(too_large(&a4, big.mm()) && !too_large(&a4, PrintSize::cm(20.0, 28.0).mm()));
+        let c = cells_of(&a4, mm(big));
+        assert_eq!(c.len(), 1);
+        assert!((c[0].w - 200.0).abs() < 0.01 && (c[0].w / c[0].h - 0.75).abs() < 0.001, "{c:?}");
+        // every size offered gives prints inside the printable area
+        for s in MORE_SIZES {
+            for c in cells_of(&a4, mm(s)) {
+                assert!(c.x >= -0.01 && c.y >= -0.01 && c.x + c.w <= 200.2 && c.y + c.h <= 287.2, "{s:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sizes_are_kept_and_older_versions_can_read_them() {
+        let mut p = PrintSettings::default();
+        let plain = serde_json::to_value(&p).unwrap();
+        assert!(plain.get("size").is_none() && plain.get("sizes").is_none());
+        p.add_size(PrintSize::inches(5.0, 7.0));
+        let json = serde_json::to_value(&p).unwrap();
+        // the layout stays one that 1.4 knows
+        assert_eq!(json["layout"], "Cm10x15");
+        let back: PrintSettings = serde_json::from_value(json).unwrap();
+        assert_eq!((back.size, back.sizes), (p.size, p.sizes));
+        // damaged by hand
+        let mut p: PrintSettings = serde_json::from_str(r#"{"copies":0,"size":{"w":500,"h":1},"sizes":[{"w":20,"h":15},{"w":15,"h":20}]}"#).unwrap();
+        p.sanitize();
+        assert_eq!((p.copies, p.size), (1, Some(PrintSize::cm(2.0, 100.0))));
+        assert_eq!(p.sizes, [PrintSize::cm(15.0, 20.0), PrintSize::cm(2.0, 100.0)]);
     }
 
     #[test]

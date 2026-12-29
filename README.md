@@ -54,7 +54,7 @@ Every edit is non-destructive: it is stored in the library and applied when a pi
 - **Export** edited copies: any size and JPEG quality, a text or logo signature, creator and copyright, and optionally the camera information, the location and your notes.
 - **Collages**: photo pile, mosaic, centre stage, grid, film strip, clothesline, fan, heart / circle / star, multiple exposure. Use a colour, gradient or picture background, and drag pictures to arrange them.
 - **Contact sheets**: title, file names, several pages, PDF.
-- **Prints**: Windows printing, or CUPS on Linux and macOS.
+- **Prints**: Windows printing, or CUPS on Linux and macOS. Usual print sizes, or your own in cm or inches.
 - **Slideshow**: full screen, with crossfades, slow pan and zoom, music and video clips. The editor also has a full-screen viewer (F11).
 - **Email**: small copies attached to a new message in your mail program (Thunderbird, Evolution, KMail, Outlook, Apple Mail).
 - **Web gallery**: a self-contained folder with an `index.html`, ready to open or upload anywhere. Choose from eight themes and a grid, column or justified layout. The animated lightbox supports swipe and zoom.
