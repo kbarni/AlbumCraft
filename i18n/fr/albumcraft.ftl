@@ -329,6 +329,7 @@ settings-library-change-hint = Garder le fichier de la bibliothèque dans un aut
 settings-library-default = Revenir au dossier par défaut
 settings-library-default-hint = Garder de nouveau le fichier de la bibliothèque dans le dossier d'AlbumCraft
 settings-library-note = Dans un dossier que vous choisissez, le fichier s'appelle albumcraft-library.json. Si ce dossier en contient déjà un, AlbumCraft propose de l'ouvrir.
+settings-library-portable = Gardez-le dans votre dossier de photos et les deux restent ensemble : vous pouvez déplacer ce dossier, le restaurer depuis une sauvegarde ou l'ouvrir sur un autre ordinateur, et AlbumCraft retrouve les photos.
 settings-library-moved = La bibliothèque est maintenant enregistrée dans { $path }
 settings-library-move-failed = La bibliothèque n'a pas pu être déplacée : { $error }
 settings-library-open-failed = Cette bibliothèque n'a pas pu être ouverte : { $error }

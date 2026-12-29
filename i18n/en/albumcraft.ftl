@@ -331,6 +331,7 @@ settings-library-change-hint = Keep the library file in another folder, for exam
 settings-library-default = Back to the default folder
 settings-library-default-hint = Keep the library file in AlbumCraft's own folder again
 settings-library-note = In a folder you choose, the file is called albumcraft-library.json. If that folder already holds one, AlbumCraft offers to open it.
+settings-library-portable = Keep it in your photo folder and the two stay together: you can move that folder, restore it from a backup or open it on another computer, and AlbumCraft finds the pictures again.
 settings-library-moved = The library is now saved in { $path }
 settings-library-move-failed = The library could not be moved: { $error }
 settings-library-open-failed = That library could not be opened: { $error }

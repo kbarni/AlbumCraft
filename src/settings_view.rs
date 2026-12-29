@@ -529,6 +529,7 @@ impl App {
             }
         });
         note(ui, &tr!("settings-library-note"));
+        note(ui, &tr!("settings-library-portable"));
         group(ui, &tr!("settings-thumbs"));
         let thumbs = self.cache_sizes.map(|c| c.0);
         self.cache_row(ui, thumbs, Cache::Thumbs, &tr!("settings-thumbs-after"));
