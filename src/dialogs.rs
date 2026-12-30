@@ -55,6 +55,8 @@ impl App {
         let title = match &dialog {
             Dialog::Info { title, .. } => title.clone(),
             Dialog::NewAlbum { .. } => tr!("dialog-new-album"),
+            Dialog::SmartAlbum { id: None, .. } => tr!("smart-new-title"),
+            Dialog::SmartAlbum { .. } => tr!("smart-rename-title"),
             Dialog::RenameAlbum { .. } => tr!("dialog-rename-album"),
             Dialog::Tag { .. } => tr!("dialog-tags"),
             Dialog::Gallery { .. } => tr!("dialog-gallery"),
@@ -111,6 +113,25 @@ impl App {
                                 self.add_to_album(idx, &targets);
                             }
                             self.source = Source::Album(idx);
+                            close = true;
+                        }
+                        if ui.button(tr!("button-cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::SmartAlbum { id, name, search } => {
+                    if id.is_none() {
+                        ui.label(tr!("smart-new-note"));
+                        ui.label(egui::RichText::new(crate::smart_albums_view::summary(search)).strong());
+                        ui.add_space(4.0);
+                        ui.label(tr!("new-album-name"));
+                    }
+                    ui.text_edit_singleline(name).request_focus();
+                    ui.horizontal(|ui| {
+                        let button = if id.is_none() { tr!("new-album-create") } else { tr!("rename-album-rename") };
+                        if (ui.button(button).clicked() || enter) && !name.trim().is_empty() {
+                            self.name_smart_album(*id, name, search);
                             close = true;
                         }
                         if ui.button(tr!("button-cancel")).clicked() {

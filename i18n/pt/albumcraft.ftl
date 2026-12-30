@@ -624,6 +624,30 @@ album-show-map = Mostrar no mapa
 album-slideshow = Reproduzir como apresentação
 album-deleted = O álbum “{ $name }” foi excluído. As fotos dele estão intactas.
 
+# smart albums: saved searches that stay up to date
+smart-new-title = Novo álbum inteligente
+smart-rename-title = Renomear o álbum inteligente
+smart-new-note = Contém sempre as fotos que correspondem a esta busca:
+smart-save-hint = Salvar esta busca como álbum inteligente, que se mantém atualizado sozinho
+smart-text = “{ $text }”
+smart-no-rejects = Sem as fotos rejeitadas
+smart-edit = Editar a busca…
+smart-edit-hint = Alterar a busca deste álbum inteligente
+smart-editing = Editando a busca de “{ $name }”
+smart-update = Atualizar
+smart-duplicate = Duplicar
+smart-copy-name = { $name } (cópia)
+smart-to-album = Salvar como álbum comum
+smart-to-album-hint = Um novo álbum com as fotos encontradas agora; ele não muda sozinho
+smart-to-album-done = O álbum “{ $name }” foi criado
+smart-delete = Excluir o álbum inteligente
+smart-deleted = O álbum inteligente “{ $name }” foi excluído. As fotos dele estão intactas.
+smart-empty = Nenhuma foto corresponde à busca deste álbum inteligente.
+smart-not-here = Um álbum inteligente busca em toda a biblioteca: clique primeiro em “{ $all }” na barra lateral.
+smart-name-person = Dê primeiro um nome a esta pessoa e depois salve a busca.
+smart-no-like = Uma busca de fotos semelhantes não pode ser salva como álbum inteligente.
+smart-nothing = Escolha primeiro o que procurar: palavras, tags, pessoas, lugares, estrelas ou datas.
+
 empty-scanning = Procurando fotos…
 empty-no-match = Nenhuma foto corresponde à sua busca ou ao seu filtro.
 empty-album = Este álbum está vazio. Selecione fotos e adicione-as pela barra de seleção.

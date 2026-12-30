@@ -571,6 +571,7 @@ impl App {
             }
         };
         self.store = store;
+        self.smart_edit = None;
         // the library could not be read at the start: this one can be saved
         self.persist = self.shot.is_none();
         if let Ok(v) = std::env::var("ALBUMCRAFT_THEME") {

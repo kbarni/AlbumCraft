@@ -813,7 +813,7 @@ impl App {
     }
 
     fn people_undo(&self) -> Undo {
-        Undo::People { names: self.store.person_names.clone(), merged: self.store.person_merged.clone(), refused: self.store.refused_names.clone() }
+        Undo::People { names: self.store.person_names.clone(), merged: self.store.person_merged.clone(), refused: self.store.refused_names.clone(), searches: self.store.smart_searches() }
     }
 
     /// Give group `g` a name (typed, or a proposed one taken). A name that is another

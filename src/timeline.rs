@@ -123,9 +123,8 @@ impl App {
         }
     }
 
-    /// The picture was taken in the months of the date filter.
-    pub fn in_dates(&self, id: usize) -> bool {
-        let Some((a, b)) = self.filter.dates else { return true };
+    /// The picture was taken in these months (both included).
+    pub fn in_dates(&self, id: usize, (a, b): (i32, i32)) -> bool {
         match self.timeline_slot(id).0 {
             Head::Month { year, month } => (a..=b).contains(&month_index(year, u32::from(month))),
             Head::YearOnly(year) => month_index(year, 1) <= b && month_index(year, 12) >= a,
