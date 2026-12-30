@@ -623,14 +623,19 @@ impl App {
                         ui.separator();
                         // making something from them: on the right when there is room
                         let outputs = Self::output_buttons();
-                        let each = if labels { 104.0 } else { BAR_SQUARE.x + 6.0 };
+                        // (an icon with the style's padding can be wider than the square)
+                        let icon_w = ui.painter().layout_no_wrap(icons::MOVIE.to_owned(), egui::FontId::proportional(15.0), t().text).size().x;
+                        let square = BAR_SQUARE.x.max((icon_w + 2.0 * ui.spacing().button_padding.x).ceil() + 1.0);
+                        let each = if labels { 104.0 } else { square + 6.0 };
                         let room = width - (ui.cursor().left() - start) - each * outputs.len() as f32;
+                        // (the space itself is followed by the row's spacing)
+                        let room = room - ui.spacing().item_spacing.x;
                         if room > 0.0 {
                             ui.add_space(room);
                         }
                         for Output { id, icon, label, tip } in outputs {
                             let text = if labels { format!("{icon}  {label}") } else { icon.to_string() };
-                            let size = if labels { egui::vec2(each - 6.0, BAR_SQUARE.y) } else { BAR_SQUARE };
+                            let size = if labels { egui::vec2(each - 6.0, BAR_SQUARE.y) } else { egui::vec2(square, BAR_SQUARE.y) };
                             let tip = if labels { tip } else { format!("{label}: {tip}") };
                             if ui.add_sized(size, egui::Button::new(RichText::new(text).size(15.0))).on_hover_text(tip).clicked() {
                                 self.run_output(id, &tray);
