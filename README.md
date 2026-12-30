@@ -75,12 +75,12 @@ Servers that sign in only through OAuth and several servers at once are not supp
 
 ## Use it from an AI agent (MCP)
 
-`albumcraft --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Its 54 tools let an agent do almost anything the window does:
+`albumcraft --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Its 73 tools let an agent do almost anything the window does:
 
 - search the library, also by tag, place, position or what the pictures show;
 - import pictures from a card or a folder;
 - read a picture's details;
-- flag, rate, caption, tag, date and locate pictures, and manage albums and tags;
+- flag, rate, caption, tag, date and locate pictures, and manage albums, smart albums and tags;
 - apply edits and one-click fixes, and render a preview;
 - export, and make web galleries, movies, collages, contact sheets and emails;
 - rename and move files and folders, or move them to the trash (only with a confirmation);

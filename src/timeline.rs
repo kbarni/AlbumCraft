@@ -45,15 +45,7 @@ pub struct Scrub {
     pub show_popup: bool,
 }
 
-/// A month as one number (12 a year), for ranges.
-pub fn month_index(year: i32, month: u32) -> i32 {
-    year * 12 + month as i32 - 1
-}
-
-/// `month_index` back to (year, month 1…12).
-pub fn month_of_index(i: i32) -> (i32, u32) {
-    (i.div_euclid(12), i.rem_euclid(12) as u32 + 1)
-}
+pub use crate::taken::{month_index, month_of_index};
 
 /// What a range of months is called: "March 2019", "2019", "2017 – 2019", "March 2019 – August 2021".
 pub fn range_title(range: (i32, i32)) -> String {
@@ -120,15 +112,6 @@ impl App {
                 (Head::Month { year, month: month as u8 }, t)
             }
             None => (Head::Undated, 0),
-        }
-    }
-
-    /// The picture was taken in these months (both included).
-    pub fn in_dates(&self, id: usize, (a, b): (i32, i32)) -> bool {
-        match self.timeline_slot(id).0 {
-            Head::Month { year, month } => (a..=b).contains(&month_index(year, u32::from(month))),
-            Head::YearOnly(year) => month_index(year, 1) <= b && month_index(year, 12) >= a,
-            _ => false,
         }
     }
 

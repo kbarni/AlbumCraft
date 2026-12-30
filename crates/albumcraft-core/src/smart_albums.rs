@@ -1,10 +1,12 @@
 //! Smart albums: saved searches. An album of this kind holds no pictures of its own, only what
 //! to look for; the pictures that match are found again whenever the library or its notes
-//! change. The window does the matching (`smart_albums_view.rs`); here are what is saved and
-//! how it follows renamed tags and people.
+//! change. What is saved, how it follows renamed tags and people, and `Finder`, which decides
+//! whether a picture matches: the window (also for its search bar) and the commands use the same
+//! one, each with its own way to look things up (`Facts`).
 
-use crate::library::Store;
+use crate::library::{Flag, Meta, Store};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Pictures by the faces found in them (only pictures looked at for faces count).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -72,6 +74,123 @@ impl SavedSearch {
     pub fn is_empty(&self) -> bool {
         *self == SavedSearch::default()
     }
+}
+
+/// What is known about a picture, by its number.
+pub trait Facts {
+    fn meta(&self, id: usize) -> Option<&Meta>;
+    /// Named in the picture: typed on it or recognised.
+    fn people(&self, id: usize) -> Vec<String>;
+    /// The name set for its place, the nearest city, its region and country.
+    fn is_at(&self, id: usize, place: &str) -> bool;
+    /// Faces found in it; None: not looked at.
+    fn faces(&self, id: usize) -> Option<usize>;
+    /// The months it may have been taken in (`taken::month_index`; a year alone: all twelve).
+    fn months(&self, id: usize) -> Option<(i32, i32)>;
+    /// Its text (`searched_text`) contains all these words (in lower case).
+    fn says(&self, id: usize, words: &[String]) -> bool;
+}
+
+/// A search made ready to look at many pictures.
+#[derive(Clone, Debug, Default)]
+pub struct Finder {
+    /// The typed text in lower case, split.
+    words: Vec<String>,
+    terms: Vec<Looked>,
+    search: SavedSearch,
+}
+
+#[derive(Clone, Debug)]
+enum Looked {
+    /// The tag and the ones under it.
+    Tags(HashSet<String>),
+    Place(String),
+    /// `tags::key` of the name.
+    Person(String),
+}
+
+impl Finder {
+    pub fn new(store: &Store, search: &SavedSearch) -> Finder {
+        let terms = search
+            .terms
+            .iter()
+            .map(|t| match t {
+                Term::Tag(n) => Looked::Tags(crate::tags::family(store, n)),
+                Term::Place(n) => Looked::Place(n.clone()),
+                Term::Person(n) => Looked::Person(crate::tags::key(n)),
+            })
+            .collect();
+        Finder { words: search.text.to_lowercase().split_whitespace().map(str::to_string).collect(), terms, search: search.clone() }
+    }
+
+    /// Typed text is looked for (the pictures' text is needed).
+    pub fn has_words(&self) -> bool {
+        !self.words.is_empty()
+    }
+
+    /// The same without the typed text.
+    pub fn without_words(&self) -> Finder {
+        Finder { words: vec![], ..self.clone() }
+    }
+
+    /// The same without the dates.
+    pub fn without_dates(&self) -> Finder {
+        Finder { search: SavedSearch { dates: None, ..self.search.clone() }, ..self.clone() }
+    }
+
+    /// The picture meets every condition. The quick ones come first, the date last: without a
+    /// window it is read from the file.
+    pub fn matches(&self, id: usize, facts: &impl Facts) -> bool {
+        // looked up once: this runs for every picture of the library
+        let m = facts.meta(id);
+        let (flag, rating) = m.map(|m| (m.flag, m.rating)).unwrap_or_default();
+        let s = &self.search;
+        if (s.picks && flag != Flag::Pick) || rating < s.min_rating || (s.hide_rejects && flag == Flag::Reject) {
+            return false;
+        }
+        if s.people != PeopleFilter::Any && !s.people.matches(facts.faces(id)) {
+            return false;
+        }
+        let met = |t: &Looked| match t {
+            Looked::Tags(family) => m.is_some_and(|m| m.tags.iter().any(|x| family.contains(&crate::tags::key(x)))),
+            Looked::Person(who) => facts.people(id).iter().any(|x| crate::tags::key(x) == *who),
+            Looked::Place(p) => facts.is_at(id, p),
+        };
+        self.terms.iter().all(met)
+            && (self.words.is_empty() || facts.says(id, &self.words))
+            && s.dates.is_none_or(|(a, b)| facts.months(id).is_some_and(|(first, last)| first <= b && last >= a))
+    }
+}
+
+/// What typed text is looked for in, in lower case: file and folder name, caption, tags, people
+/// typed and recognised, places, and `read` (the text read in the picture).
+pub fn searched_text<'a>(name: &str, folder: &str, meta: Option<&'a Meta>, recognised: impl IntoIterator<Item = &'a String>, read: Option<&'a String>, places: impl IntoIterator<Item = &'a String>) -> String {
+    let mut text = format!("{name} {folder}");
+    let notes = meta.into_iter().flat_map(|m| std::iter::once(&m.caption).chain(&m.tags).chain(&m.people));
+    for t in notes.chain(recognised).chain(read).chain(places) {
+        text.push(' ');
+        text.push_str(t);
+    }
+    text.to_lowercase()
+}
+
+/// The months a picture's date stands for: the user's date, else the file's (Unix seconds;
+/// before 1980: a clock never set).
+pub fn months_of(user: Option<&crate::taken::DateTime>, file: impl FnOnce() -> Option<i64>) -> Option<(i32, i32)> {
+    use crate::taken::{month_index, DatePrecision};
+    if let Some(d) = user {
+        let year = i32::from(d.year);
+        return Some(match d.precision {
+            DatePrecision::Year => (month_index(year, 1), month_index(year, 12)),
+            _ => {
+                let m = month_index(year, u32::from(d.month.clamp(1, 12)));
+                (m, m)
+            }
+        });
+    }
+    let (year, month) = crate::library::local_month(file().filter(|&t| t >= crate::taken::EARLIEST_FILE_DATE)?);
+    let m = month_index(year, month);
+    Some((m, m))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

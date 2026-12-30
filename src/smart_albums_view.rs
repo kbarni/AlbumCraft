@@ -1,26 +1,45 @@
 //! Smart albums in the window (saved searches, core's `smart_albums`): finding their pictures,
 //! saving what the search bar looks for as one, their sidebar rows, and changing the search of
-//! one in the bar (`App::smart_edit`). `Matcher` is what decides whether a picture matches,
-//! for the bar and for the smart albums alike.
+//! one in the bar (`App::smart_edit`). Core's `Finder` decides whether a picture matches, for
+//! the bar and for the smart albums alike, from what the window knows already (`Known`).
 
 use crate::app::*;
 use crate::i18n::tr;
 use crate::icons;
-use crate::smart_albums::{SavedSearch, SmartAlbum, Term};
+use crate::library::Meta;
+use crate::smart_albums::{Facts, Finder, SavedSearch, SmartAlbum, Term};
 use crate::theme::t;
 use eframe::egui::{self, RichText, Stroke};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
-/// A search made ready to look at many pictures.
-#[derive(Clone)]
-pub struct Matcher {
-    /// The typed text in lower case, split.
-    pub words: Vec<String>,
-    pub terms: Vec<SearchTerm>,
-    /// For each term, the tags it finds (a tag term: it and the tags under it; others: none).
-    pub families: Vec<HashSet<String>>,
-    pub filter: Filter,
+/// What the window knows about its pictures: no file is read.
+pub struct Known<'a> {
+    app: &'a App,
+    /// `App::search_hay`, when there are words to look for.
+    hay: Rc<Vec<String>>,
+}
+
+impl Facts for Known<'_> {
+    fn meta(&self, id: usize) -> Option<&Meta> {
+        self.app.meta(id)
+    }
+    fn people(&self, id: usize) -> Vec<String> {
+        self.app.people_of(id)
+    }
+    fn is_at(&self, id: usize, place: &str) -> bool {
+        let words = self.app.photos.get(id).and_then(|p| self.app.geo.place_terms.get(&p.key));
+        words.is_some_and(|(_, _, w)| w.iter().any(|x| x.eq_ignore_ascii_case(place)))
+    }
+    fn faces(&self, id: usize) -> Option<usize> {
+        self.app.face_groups.index.as_ref()?.people_count(&self.app.photos.get(id)?.key)
+    }
+    fn months(&self, id: usize) -> Option<(i32, i32)> {
+        crate::smart_albums::months_of(self.app.user_taken(id).as_ref(), || self.app.taken.get(&id).copied())
+    }
+    fn says(&self, id: usize, words: &[String]) -> bool {
+        self.hay.get(id).is_some_and(|h| words.iter().all(|w| h.contains(w.as_str())))
+    }
 }
 
 /// The pictures of a smart album.
@@ -63,6 +82,16 @@ fn terms_of(s: &SavedSearch) -> Vec<SearchTerm> {
         .collect()
 }
 
+/// A chosen word as it is saved; None for "More like this".
+fn term_of(t: &SearchTerm) -> Option<Term> {
+    match t {
+        SearchTerm::Tag(n) => Some(Term::Tag(n.clone())),
+        SearchTerm::Place(n) => Some(Term::Place(n.clone())),
+        SearchTerm::Person(n) => Some(Term::Person(n.clone())),
+        SearchTerm::Like(_) => None,
+    }
+}
+
 /// What a search looks for, in one line: "“beach” · Grandma · 4 stars or more · 2015 – 2020".
 pub fn summary(s: &SavedSearch) -> String {
     let mut parts: Vec<String> = vec![];
@@ -95,14 +124,17 @@ pub fn summary(s: &SavedSearch) -> String {
 }
 
 impl App {
-    fn matcher(&self, text: &str, terms: Vec<SearchTerm>, filter: Filter) -> Matcher {
-        let families = terms.iter().map(|t| if let SearchTerm::Tag(tag) = t { crate::tags::family(&self.store, tag) } else { HashSet::new() }).collect();
-        Matcher { words: text.to_lowercase().split_whitespace().map(str::to_string).collect(), terms, families, filter }
+    /// What the search box and the filters look for (not "More like this": its ranking chooses
+    /// those, looks_like.rs).
+    pub fn bar_finder(&self) -> Finder {
+        let f = &self.filter;
+        let terms = self.search_terms.iter().filter_map(term_of).collect();
+        Finder::new(&self.store, &SavedSearch { text: self.search.clone(), terms, picks: f.picks, min_rating: f.min_rating, hide_rejects: f.hide_rejects, people: f.people, dates: f.dates })
     }
 
-    /// What the search box and the filters look for.
-    pub fn bar_matcher(&self) -> Matcher {
-        self.matcher(&self.search, self.search_terms.clone(), self.filter.clone())
+    /// What `finder` asks about the pictures.
+    pub fn facts(&self, finder: &Finder) -> Known<'_> {
+        Known { app: self, hay: if finder.has_words() { self.search_hay() } else { Rc::new(vec![]) } }
     }
 
     /// What a smart album's pictures depend on, now.
@@ -124,9 +156,9 @@ impl App {
         {
             return set.clone();
         }
-        let m = self.matcher(&s.text, terms_of(s), filter_of(s));
-        let hay = if m.words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
-        let has: Vec<bool> = (0..self.photos.len()).map(|p| self.matches(p, &m, &hay)).collect();
+        let finder = Finder::new(&self.store, s);
+        let known = self.facts(&finder);
+        let has: Vec<bool> = (0..self.photos.len()).map(|p| finder.matches(p, &known)).collect();
         let set = Rc::new(SmartSet { count: has.iter().filter(|h| **h).count(), has });
         self.smart_sets.borrow_mut().insert(id, ((revs, s.clone()), set.clone()));
         set
@@ -161,12 +193,7 @@ impl App {
     pub fn savable_search(&self) -> Result<SavedSearch, String> {
         let mut terms = vec![];
         for term in &self.search_terms {
-            terms.push(match term {
-                SearchTerm::Tag(n) => Term::Tag(n.clone()),
-                SearchTerm::Place(n) => Term::Place(n.clone()),
-                SearchTerm::Person(n) => Term::Person(n.clone()),
-                SearchTerm::Like(_) => return Err(tr!("smart-no-like")),
-            });
+            terms.push(term_of(term).ok_or_else(|| tr!("smart-no-like"))?);
         }
         let f = &self.filter;
         let mut picks = f.picks;
@@ -269,6 +296,14 @@ impl App {
 
     /// While a smart album's search is changed: a line under the top bar with Update and Cancel.
     pub fn smart_edit_strip(&mut self, ui: &mut egui::Ui) {
+        // an agent deleted the one shown
+        if let Source::Smart(id) = self.source
+            && self.store.smart_album(id).is_none()
+        {
+            self.source = Source::Library;
+            self.tray_set = None;
+            self.list_pick = None;
+        }
         let Some(id) = self.smart_edit else { return };
         let Some(name) = self.store.smart_album(id).map(|a| a.name.clone()) else {
             self.smart_edit = None;
@@ -429,11 +464,9 @@ mod tests {
     }
 
     fn count(app: &App, search: SavedSearch) -> usize {
-        let mut probe = app.store.smart_albums.clone();
-        assert!(probe.pop().is_none(), "one probe at a time");
-        let m = app.matcher(&search.text, terms_of(&search), filter_of(&search));
-        let hay = app.search_hay();
-        (0..app.photos.len()).filter(|&id| app.matches(id, &m, &hay)).count()
+        let finder = Finder::new(&app.store, &search);
+        let known = app.facts(&finder);
+        (0..app.photos.len()).filter(|&id| finder.matches(id, &known)).count()
     }
 
     #[test]
@@ -547,6 +580,22 @@ mod tests {
         assert_eq!(a.store.smart_albums[0].name, "two");
         a.smart_to_album(two);
         assert_eq!(a.store.albums.last().map(|x| (x.name.as_str(), x.keys.len())), Some(("two", 7)));
+    }
+
+    /// An agent's commands act through the window, several before the next frame.
+    #[test]
+    fn commands_see_what_the_window_shows() {
+        let mut a = app(210);
+        let run = |a: &mut App, name: &str, args: serde_json::Value| crate::commands::run(a, name, &args).and_then(|o| o.finish()).map(|r| r.value).unwrap();
+        let search = SavedSearch { text: "img000".into(), terms: vec![Term::Tag("Sea".into())], ..Default::default() };
+        let id = a.store.add_smart_album("x", search);
+        assert_eq!(run(&mut a, "list_smart_albums", serde_json::json!({}))[0]["pictures"], 50);
+        assert_eq!(a.smart_set(id).count, 50);
+        let odd = a.photos.iter().find(|p| p.key.ends_with("img00001.jpg")).unwrap().key.clone();
+        run(&mut a, "tag_photos", serde_json::json!({ "keys": [odd], "add_tags": ["Sea"] }));
+        assert_eq!(run(&mut a, "search_photos", serde_json::json!({ "smart_album": "x" }))["total"], 51);
+        let made = run(&mut a, "create_smart_album", serde_json::json!({ "name": "y", "people": ["Anna"], "min_rating": 4 }));
+        assert_eq!(made["pictures"], 14);
     }
 
     /// The counts are right in the end, however little is done in each frame.

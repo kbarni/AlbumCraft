@@ -144,7 +144,6 @@ pub struct Filter {
 
 pub use crate::smart_albums::PeopleFilter;
 use crate::smart_albums::Searches;
-use crate::smart_albums_view::Matcher;
 
 impl Filter {
     pub fn is_active(&self) -> bool {
@@ -1383,53 +1382,6 @@ impl App {
         !self.search.trim().is_empty() || !self.search_terms.is_empty()
     }
 
-    /// Whether a picture passes a filter and search. `hay`: the text each picture is searched
-    /// in (`search_hay`; not looked at when there are no words).
-    pub fn matches(&self, id: usize, m: &Matcher, hay: &[String]) -> bool {
-        self.matches_with(id, m, hay, true)
-    }
-
-    /// `matches`, with the date filter or without it (`dates`: false, for the Dates popup's bars).
-    fn matches_with(&self, id: usize, search: &Matcher, hay: &[String], dates: bool) -> bool {
-        // looked up once: this runs for every picture of the library
-        let m = self.meta(id);
-        let (flag, rating) = m.map(|m| (m.flag, m.rating)).unwrap_or_default();
-        let f = &search.filter;
-        if (f.picks && flag != Flag::Pick) || rating < f.min_rating || (f.hide_rejects && flag == Flag::Reject) {
-            return false;
-        }
-        if dates && let Some(range) = f.dates && !self.in_dates(id, range) {
-            return false;
-        }
-        if f.people != PeopleFilter::Any {
-            let n = self.photos.get(id).and_then(|p| self.face_groups.index.as_ref()?.people_count(&p.key));
-            if !f.people.matches(n) {
-                return false;
-            }
-        }
-        if !search.terms.is_empty() {
-            let Some(p) = self.photos.get(id) else { return false };
-            let places = self.geo.place_terms.get(&p.key).map(|(_, _, w)| w.as_slice()).unwrap_or(&[]);
-            for (i, term) in search.terms.iter().enumerate() {
-                let ok = match term {
-                    // the tag or one under it (`tag_families`)
-                    SearchTerm::Tag(t) => m.is_some_and(|m| match search.families.get(i) {
-                        Some(f) => m.tags.iter().any(|x| f.contains(&crate::tags::key(x))),
-                        None => m.tags.iter().any(|x| x.eq_ignore_ascii_case(t)),
-                    }),
-                    SearchTerm::Person(t) => self.people_of(id).iter().any(|x| crate::tags::key(x) == crate::tags::key(t)),
-                    SearchTerm::Place(t) => places.iter().any(|x| x.eq_ignore_ascii_case(t)),
-                    // the ranking chooses those (looks_like.rs)
-                    SearchTerm::Like(_) => true,
-                };
-                if !ok {
-                    return false;
-                }
-            }
-        }
-        search.words.is_empty() || hay.get(id).is_some_and(|h| search.words.iter().all(|w| h.contains(w.as_str())))
-    }
-
     /// What typed text is looked for in, per picture, in lower case: file and folder name,
     /// caption, tags, people and places. Made once and kept until the notes or places change,
     /// so that typing in the search box costs one text search per picture.
@@ -1446,29 +1398,16 @@ impl App {
             .iter()
             .map(|p| {
                 let folder = self.folders.get(p.folder).map(|f| f.name.as_str()).unwrap_or("");
-                let mut text = format!("{} {}", p.name, folder);
-                if let Some(m) = self.store.meta.get(&p.key) {
-                    for t in std::iter::once(&m.caption).chain(m.tags.iter()).chain(m.people.iter()) {
-                        text.push(' ');
-                        text.push_str(t);
-                    }
-                }
-                for n in self.face_groups.names.get(&p.key).into_iter().flatten() {
-                    text.push(' ');
-                    text.push_str(n);
-                }
-                // the text Immich read in the picture
-                if let Some(t) = self.server_people.texts.get(&p.key) {
-                    text.push(' ');
-                    text.push_str(t);
-                }
-                if let Some((_, _, words)) = self.geo.place_terms.get(&p.key) {
-                    for w in words {
-                        text.push(' ');
-                        text.push_str(w);
-                    }
-                }
-                text.to_lowercase()
+                // also the text Immich read in the picture
+                let places = self.geo.place_terms.get(&p.key).map(|(_, _, words)| words);
+                crate::smart_albums::searched_text(
+                    &p.name,
+                    folder,
+                    self.store.meta.get(&p.key),
+                    self.face_groups.names.get(&p.key).into_iter().flatten(),
+                    self.server_people.texts.get(&p.key),
+                    places.into_iter().flatten(),
+                )
             })
             .collect();
         let hay = Rc::new(hay);
@@ -1503,9 +1442,9 @@ impl App {
     }
 
     fn build_groups(&self) -> Vec<Group> {
-        let bar = self.bar_matcher();
-        let hay = if bar.words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
-        let shown = |id: &usize| self.matches(*id, &bar, &hay);
+        let bar = self.bar_finder();
+        let known = self.facts(&bar);
+        let shown = |id: &usize| bar.matches(*id, &known);
         // pictures like a chosen one: only those, best first
         if matches!(self.smart_query(), Some(crate::smart_search::Query::Like(_))) {
             let ids = self.looks_like_ids(|id| self.in_source(id) && shown(&id)).unwrap_or_default();
@@ -1529,10 +1468,10 @@ impl App {
             _ => vec![(Head::Plain, (0..self.photos.len()).filter(|&id| self.in_source(id)).filter(shown).collect())],
         };
         // typed text: below what matches it word for word, what looks like it
-        if !bar.words.is_empty() {
+        if bar.has_words() {
             let exact: HashSet<usize> = groups.iter().flat_map(|(_, v)| v.iter().copied()).collect();
-            let no_words = Matcher { words: vec![], ..bar.clone() };
-            let looks = self.looks_like_ids(|id| !exact.contains(&id) && self.in_source(id) && self.matches(id, &no_words, &hay));
+            let no_words = bar.without_words();
+            let looks = self.looks_like_ids(|id| !exact.contains(&id) && self.in_source(id) && no_words.matches(id, &known));
             if let Some(ids) = looks.filter(|v| !v.is_empty()) {
                 groups.push((Head::LooksLike, ids));
             }
@@ -1552,11 +1491,11 @@ impl App {
         {
             return counts.clone();
         }
-        let bar = self.bar_matcher();
-        let hay = if bar.words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
+        let bar = self.bar_finder().without_dates();
+        let known = self.facts(&bar);
         let mut by_month: std::collections::BTreeMap<i32, usize> = Default::default();
         for id in 0..self.photos.len() {
-            if !self.in_source(id) || !self.matches_with(id, &bar, &hay, false) {
+            if !self.in_source(id) || !bar.matches(id, &known) {
                 continue;
             }
             if let (Head::Month { year, month }, _) = self.timeline_slot(id) {
@@ -3213,6 +3152,15 @@ impl crate::commands::Host for App {
     fn changed(&mut self, id: usize) {
         self.dirty = true;
         self.refresh_thumb(id);
+    }
+    fn smart_pictures(&mut self, id: u32) -> Vec<usize> {
+        // a command just before may have changed notes: the lists follow at the next frame,
+        // the answer can't wait for it
+        if self.dirty {
+            self.list_rev += 1;
+        }
+        self.refresh_place_terms();
+        self.smart_set(id).ids()
     }
     fn rescan(&mut self) {
         App::rescan(self);

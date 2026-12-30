@@ -33,7 +33,7 @@ crates/albumcraft-immich/src/ the HTTP client for an Immich server: address chec
 crates/albumcraft-core/src/   everything without a window (native: desktop app, later the server)
   immich.rs        an Immich server as the library: the engine (sync, notes as changes, caches); remote.rs: server keys read by the picture readers
   analysis.rs      the background analysis of the library (Analysis, on the Pool's background queue); the packs
-  smart_albums.rs  smart albums: the saved searches, following renamed tags and people
+  smart_albums.rs  smart albums: the saved searches, following renamed tags and people; `Finder`: what matches a search (window and commands)
   smart_search.rs  smart search: the pack in use, ranking by text or by a picture
   tag_proposals.rs tags proposed from the search vectors; vocabulary.rs: the built-in words
   library.rs       Store (library.json), Meta/Album/Folder/Photo, .picasa.ini import, folder scan, background Pool
@@ -64,7 +64,7 @@ src/                          the egui app (binary `albumcraft`)
   video_view.rs    the editor for a video (player, filmstrip, in / out points, thumbnail frame); player.rs: textures, clock, sound
   map_view.rs      Places map and "Set location" mode; basemap.rs: built-in world map
   search_box.rs    the library's search box and its suggestions
-  smart_albums_view.rs  smart albums: `Matcher` (what matches a search, also for the search bar), their pictures, sidebar rows, changing a search
+  smart_albums_view.rs  smart albums: their pictures, sidebar rows, changing a search in the bar
   looks_like.rs    smart search in the window: the "Looks like" section and "More like this"
   proposals.rs     tag proposals in the window (info panel, Tags dialog)
   info_panel.rs    editor's info panel (properties, EXIF, location map, tags)
