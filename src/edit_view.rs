@@ -177,8 +177,63 @@ fn tool_width(ui: &egui::Ui) -> f32 {
     ((ui.available_width() - 6.0) / 2.0).floor().max(100.0)
 }
 
+/// A tool's button: its icon over its label, both centred. It is never wider than `w` (a wider
+/// one would push its neighbour out of the panel): a long label is set a little smaller, then
+/// cut short, with the whole of it as a tip.
 fn tool_button(ui: &mut egui::Ui, w: f32, icon: &str, label: &str) -> egui::Response {
-    ui.add_sized([w, 46.0], egui::Button::new(RichText::new(format!("{icon}\n{label}")).size(12.5)))
+    let r = ui.add_sized([w, 46.0], egui::Button::new(""));
+    let color = ui.style().interact(&r).text_color();
+    let room = r.rect.width() - 8.0;
+    let line = |size: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), egui::FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        ui.painter().layout_job(job)
+    };
+    let mut text = line(12.5);
+    for size in [11.5, 10.5] {
+        if text.elided {
+            text = line(size);
+        }
+    }
+    let cut = text.elided;
+    let icon = ui.painter().layout_no_wrap(icon.to_owned(), egui::FontId::proportional(15.0), color);
+    let c = r.rect.center();
+    ui.painter().galley(Pos2::new(c.x - icon.mesh_bounds.center().x, c.y - 10.0 - icon.mesh_bounds.center().y), icon, color);
+    ui.painter().galley(Pos2::new(c.x - text.size().x / 2.0, c.y + 10.0 - text.size().y / 2.0), text, color);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if cut { r.on_hover_text(label) } else { r }
+}
+
+/// What the bar under the picture has room for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct BottomBar {
+    /// The rotate buttons (the Tools panel has them too) and the zoom slider.
+    full: bool,
+    /// The words on the Album, Print and Export buttons, not only their icons.
+    labels: bool,
+    /// The caption's width.
+    caption: f32,
+}
+
+/// The rotate buttons and the zoom slider with its percentage, in points.
+const BAR_ROTATE_W: f32 = 84.0;
+const BAR_ZOOM_W: f32 = 200.0;
+/// The caption is not made narrower than this while something else can go.
+const BAR_CAPTION_MIN: f32 = 100.0;
+
+impl BottomBar {
+    /// `room`: what is left after the stars. `labelled` and `icons`: the width of the buttons on
+    /// the right, with and without their words (which depend on the language).
+    fn fit(room: f32, labelled: f32, icons: f32) -> Self {
+        let extra = BAR_ROTATE_W + BAR_ZOOM_W;
+        let (full, labels) = if room - labelled - extra >= BAR_CAPTION_MIN {
+            (true, true)
+        } else {
+            (false, room - labelled >= BAR_CAPTION_MIN)
+        };
+        let right = if labels { labelled } else { icons } + if full { extra } else { 0.0 };
+        Self { full, labels, caption: (room - right).max(40.0) }
+    }
 }
 
 /// A small button with only an icon, drawn a quarter turn round when `turned` (the icon font has
@@ -306,7 +361,9 @@ impl App {
     fn steps_grip(&mut self, ui: &mut egui::Ui) -> f32 {
         let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0))).max(ui.spacing().interact_size.y) + ui.spacing().item_spacing.y;
         let (min_h, max_h) = (row * 2.0, (ui.ctx().content_rect().height() * 0.5).max(row * 3.0));
-        let h = if self.store.steps_h > 0.0 { self.store.steps_h } else { row * 4.0 }.clamp(min_h, max_h);
+        // a small laptop's screen: the tools above need the room more
+        let short = ui.ctx().content_rect().height() < 800.0;
+        let h = if self.store.steps_h > 0.0 { self.store.steps_h } else { row * if short { 2.0 } else { 4.0 } }.clamp(min_h, max_h);
         let (grip, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), Sense::drag());
         let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(tr!("edit-list-resize"));
         let c = if resp.hovered() || resp.dragged() { t().text } else { t().text_weak };
@@ -755,7 +812,6 @@ impl App {
     }
 
     fn edit_tab(&mut self, ui: &mut egui::Ui) {
-        let id = self.edit.id;
         if self.edit.tool == Tool::None {
             ui.horizontal(|ui| {
                 let basic = ui.selectable_value(&mut self.edit.advanced, false, tr!("edit-basic"));
@@ -772,6 +828,13 @@ impl App {
                 return;
             }
         }
+        // on a short window the tools are taller than the room above the step list (issue #40)
+        egui::ScrollArea::vertical().id_salt("edit_basic").auto_shrink([false, false]).show(ui, |ui| self.basic_panel(ui));
+    }
+
+    /// The Basic tools, or the settings of the tool in use.
+    fn basic_panel(&mut self, ui: &mut egui::Ui) {
+        let id = self.edit.id;
         match self.edit.tool {
             Tool::PickNeutral => {
                 ui.label(RichText::new(tr!("edit-wb-title")).strong().size(15.0));
@@ -1408,9 +1471,6 @@ impl App {
                 ui.horizontal(|ui| {
                     use crate::library::Flag;
                     use crate::library_view::{pick_button, rating_input, reject_button};
-                    // a narrow window (or a language with longer words) leaves out the rotate buttons
-                    // (the Tools panel has them) and the zoom slider
-                    let narrow = ui.available_width() < 820.0;
                     // a video: no turning, zooming, printing or exporting (yet)
                     let video = crate::video::is_video(&self.photos[id].key);
                     if pick_button(ui, self.flag(id) == Flag::Pick, egui::vec2(34.0, 28.0)).on_hover_text(tr!("tile-pick-hint")).clicked() {
@@ -1423,6 +1483,31 @@ impl App {
                         self.set_rating(&[id], n);
                     }
                     ui.add_space(6.0);
+                    // a narrow window, or a language with longer words, leaves out the rotate
+                    // buttons and the zoom slider, then the words on the buttons on the right
+                    let export = (icons::EXPORT, tr!("output-export"));
+                    let print = (icons::PRINT, tr!("output-print"));
+                    let album = (icons::ALBUM, tr!("edit-album"));
+                    let bar = {
+                        let space = ui.spacing().item_spacing.x;
+                        let button = |text: String, size: f32| {
+                            let text = ui.painter().layout_no_wrap(text, egui::FontId::proportional(size), Color32::WHITE);
+                            text.size().x + 2.0 * ui.spacing().button_padding.x + space
+                        };
+                        let body = egui::TextStyle::Button.resolve(ui.style()).size;
+                        // the two separators, and what the album menu's arrow takes
+                        let mut fixed = 2.0 * (6.0 + space) + button(icons::EXPAND_MORE.to_owned(), body);
+                        if !video {
+                            fixed += button("1:1".to_owned(), 12.5) + button(tr!("edit-fit"), 12.5);
+                        }
+                        let shown = [(!video, &export), (!video && crate::print::available(), &print), (true, &album)];
+                        let sum = |words: bool| -> f32 {
+                            shown.iter().filter(|(on, _)| *on).map(|(_, (i, l))| button(if words { format!("{i} {l}") } else { (*i).to_owned() }, body)).sum()
+                        };
+                        BottomBar::fit(ui.available_width(), fixed + sum(true), fixed + sum(false))
+                    };
+                    let narrow = !bar.full;
+                    let face = |(icon, label): &(&str, String)| if bar.labels { format!("{icon} {label}") } else { (*icon).to_owned() };
                     if !narrow && !video && ui.add_sized([34.0, 28.0], egui::Button::new(RichText::new(icons::ROTATE_LEFT).size(17.0))).on_hover_text(tr!("menu-rotate-left")).clicked() {
                         self.rotate(&[id], -1);
                     }
@@ -1431,18 +1516,18 @@ impl App {
                     }
                     ui.separator();
                     let mut caption = self.meta(id).map(|m| m.caption.clone()).unwrap_or_default();
-                    let r = ui.add(egui::TextEdit::singleline(&mut caption).hint_text(tr!("edit-caption-hint")).desired_width((ui.available_width() - if narrow { 410.0 } else { 560.0 }).max(60.0)));
+                    let r = ui.add(egui::TextEdit::singleline(&mut caption).hint_text(tr!("edit-caption-hint")).desired_width(bar.caption - 2.0 * ui.spacing().button_padding.x));
                     if r.changed() {
                         self.meta_mut(id).caption = caption;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !video && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::EXPORT, tr!("output-export")), 13.5))).clicked() {
+                        if !video && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), face(&export), 13.5))).on_hover_text(tr!("output-export-tip")).clicked() {
                             self.open_export(vec![id]);
                         }
-                        if !video && crate::print::available() && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::PRINT, tr!("output-print")), 13.5))).on_hover_text(tr!("edit-print-hint")).clicked() {
+                        if !video && crate::print::available() && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), face(&print), 13.5))).on_hover_text(tr!("edit-print-hint")).clicked() {
                             self.open_print();
                         }
-                        self.album_menu(ui, format!("{} {} {}", icons::ALBUM, tr!("edit-album"), icons::EXPAND_MORE), &[id]);
+                        self.album_menu(ui, format!("{} {}", face(&album), icons::EXPAND_MORE), &[id]);
                         if video {
                             return;
                         }
@@ -2216,6 +2301,38 @@ impl App {
         // position: a ring in the middle
         p.circle_stroke(b.centre, 5.0, Stroke::new(3.0, Color32::from_black_alpha(130)));
         p.circle_stroke(b.centre, 5.0, Stroke::new(1.5, Color32::WHITE));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Issue #40: a tool's button keeps to its column whatever the length of its label.
+    #[test]
+    fn a_long_label_does_not_widen_the_tool_button() {
+        let ctx = egui::Context::default();
+        let mut widths = vec![];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for label in ["Crop", "Nach rechts drehen", "Donaudampfschifffahrtsgesellschaft"] {
+                widths.push(tool_button(ui, 110.0, "x", label).rect.width());
+            }
+        });
+        // nothing draws them here, and egui panics when they are dropped unseen
+        out.textures_delta.clear();
+        assert!(!widths.is_empty() && widths.iter().all(|w| (w - 110.0).abs() < 0.5), "{widths:?}");
+    }
+
+    #[test]
+    fn the_bottom_bar_drops_things_before_they_overlap() {
+        let (labelled, icons) = (440.0, 260.0);
+        for room in (300..1200).step_by(10).map(|r| r as f32) {
+            let b = BottomBar::fit(room, labelled, icons);
+            let used = b.caption + if b.labels { labelled } else { icons } + if b.full { BAR_ROTATE_W + BAR_ZOOM_W } else { 0.0 };
+            assert!(used <= room + 0.5, "{room}: {b:?}");
+        }
+        assert!(BottomBar::fit(900.0, labelled, icons).full);
+        assert!(!BottomBar::fit(400.0, labelled, icons).labels);
     }
 }
 
