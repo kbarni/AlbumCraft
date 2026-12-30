@@ -11,6 +11,7 @@ use crate::develop;
 use crate::geo::{self, LatLon, Place};
 use crate::imaging::{self, EditOp};
 use crate::library::{self, Album, Flag, Folder, Photo, Store, MAX_RATING};
+use crate::smart_albums::{Finder, PeopleFilter, SavedSearch, Term};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -63,6 +64,8 @@ pub trait Host {
     fn analysis(&self) -> Option<crate::analysis::Progress> {
         None
     }
+    /// The pictures of a smart album, by its number (the window knows them already).
+    fn smart_pictures(&mut self, id: u32) -> Vec<usize>;
     /// Remove every face found, the groups, the reference faces and the face crops from this
     /// computer (the window also clears what it shows).
     fn delete_face_data(&mut self) -> Result<(), String> {
@@ -89,6 +92,160 @@ pub trait Host {
     fn show_server(&mut self, _shown: bool) -> Result<bool, String> {
         Err("showing the Immich server needs the window open".into())
     }
+}
+
+/// What `smart_albums::Finder` asks about the pictures of a library read from its files.
+struct FileFacts<'a> {
+    host: &'a dyn Host,
+    /// The files' GPS positions, when places are looked for.
+    gps: HashMap<String, Option<LatLon>>,
+    faces: Option<std::sync::Arc<crate::faces::FaceIndex>>,
+}
+
+impl FileFacts<'_> {
+    fn key(&self, id: usize) -> &str {
+        self.host.photos().get(id).map_or("", |p| p.key.as_str())
+    }
+
+    fn recognised(&self, id: usize) -> Vec<String> {
+        self.faces.as_ref().map(|i| crate::faces::names_in(i, self.host.store(), self.key(id))).unwrap_or_default()
+    }
+
+    fn places(&self, id: usize) -> Vec<String> {
+        let Some(at) = location_of(self.host.store(), &self.gps, self.key(id)) else { return vec![] };
+        geo::place_terms(crate::smart_albums::Facts::meta(self, id).and_then(|m| m.place.as_ref()), at)
+    }
+}
+
+impl crate::smart_albums::Facts for FileFacts<'_> {
+    fn meta(&self, id: usize) -> Option<&library::Meta> {
+        self.host.store().meta.get(self.key(id))
+    }
+    fn people(&self, id: usize) -> Vec<String> {
+        crate::faces::people_of(self.meta(id), Some(&self.recognised(id)))
+    }
+    fn is_at(&self, id: usize, place: &str) -> bool {
+        self.places(id).iter().any(|x| x.eq_ignore_ascii_case(place))
+    }
+    fn faces(&self, id: usize) -> Option<usize> {
+        self.faces.as_ref()?.people_count(self.key(id))
+    }
+    fn months(&self, id: usize) -> Option<(i32, i32)> {
+        crate::smart_albums::months_of(self.meta(id).and_then(|m| m.taken.as_ref()), || self.host.file_taken(id))
+    }
+    fn says(&self, id: usize, words: &[String]) -> bool {
+        let Some(p) = self.host.photos().get(id) else { return false };
+        let folder = self.host.folders().get(p.folder).map_or("", |f| f.name.as_str());
+        let text = crate::smart_albums::searched_text(&p.name, folder, self.meta(id), &self.recognised(id), None, &self.places(id));
+        words.iter().all(|w| text.contains(w.as_str()))
+    }
+}
+
+/// The pictures of a smart album, looked for in the library's files and notes.
+fn find_smart(host: &mut dyn Host, id: u32) -> Vec<usize> {
+    let Some(search) = host.store().smart_album(id).map(|a| a.search.clone()) else { return vec![] };
+    // looking at every file for its position can take a while: only when asked for
+    let places = !search.text.trim().is_empty() || search.terms.iter().any(|t| matches!(t, Term::Place(_)));
+    let gps = if places { host.file_gps().clone() } else { HashMap::new() };
+    let finder = Finder::new(host.store(), &search);
+    let facts = FileFacts { host, gps, faces: host.faces() };
+    (0..host.photos().len()).filter(|&p| finder.matches(p, &facts)).collect()
+}
+
+/// The smart album of this name (their names need not differ in the window).
+fn smart_id(store: &Store, name: &str) -> Result<u32, String> {
+    let mut named = store.smart_albums.iter().filter(|a| a.name == name);
+    match (named.next(), named.next()) {
+        (Some(a), None) => Ok(a.id),
+        (Some(_), Some(_)) => Err(format!("several smart albums are named {name:?}: the user can rename one in the window")),
+        (None, _) => Err(format!("no smart album named {name:?}")),
+    }
+}
+
+/// A smart album's search from a command's parameters (`search_json` the other way).
+fn search_from(args: &Value) -> Result<SavedSearch, String> {
+    let list = |name: &str, make: fn(String) -> Term| -> Result<Vec<Term>, String> {
+        Ok(string_list(args, name)?.into_iter().map(str::trim).filter(|t| !t.is_empty()).map(|t| make(t.to_string())).collect())
+    };
+    let month = |name: &str, last: bool| -> Result<Option<i32>, String> {
+        let Some(text) = opt_str(args, name) else { return Ok(None) };
+        let d = crate::taken::parse(text)?;
+        let m = match d.precision {
+            crate::taken::DatePrecision::Year => if last { 12 } else { 1 },
+            crate::taken::DatePrecision::Month => u32::from(d.month),
+            crate::taken::DatePrecision::Full => return Err(format!("`{name}`: smart albums go by whole months: write 2019 or 2019-07")),
+        };
+        Ok(Some(crate::taken::month_index(i32::from(d.year), m)))
+    };
+    let dates = match (month("taken_from", false)?, month("taken_to", true)?) {
+        (None, None) => None,
+        (Some(a), Some(b)) if a <= b => Some((a, b)),
+        (Some(_), Some(_)) => return Err("`taken_from` is after `taken_to`".into()),
+        _ => return Err("`taken_from` and `taken_to` go together".into()),
+    };
+    let min_rating = opt_u64(args, "min_rating")?.unwrap_or(0);
+    if min_rating > u64::from(MAX_RATING) {
+        return Err(format!("`min_rating` must be 0 to {MAX_RATING}"));
+    }
+    let people = match args.get("faces") {
+        None | Some(Value::Null) => PeopleFilter::Any,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| "`faces` must be with_people, portrait, group or no_people")?,
+    };
+    let mut terms = list("tags", Term::Tag)?;
+    terms.extend(list("places", Term::Place)?);
+    terms.extend(list("people", Term::Person)?);
+    let search = SavedSearch {
+        text: opt_str(args, "query").unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "),
+        terms,
+        picks: opt_bool(args, "picks")?.unwrap_or(false),
+        min_rating: min_rating as u8,
+        hide_rejects: opt_bool(args, "hide_rejects")?.unwrap_or(false),
+        people,
+        dates,
+    };
+    if search.is_empty() {
+        return Err("say what the smart album looks for: query, tags, people, places, picks, min_rating, hide_rejects, faces, or taken_from and taken_to".into());
+    }
+    Ok(search)
+}
+
+/// What a smart album looks for, in the parameters `create_smart_album` takes.
+fn search_json(s: &SavedSearch) -> Value {
+    let mut v = json!({});
+    let named = |pick: fn(&Term) -> Option<&String>| s.terms.iter().filter_map(pick).collect::<Vec<_>>();
+    for (name, list) in [
+        ("tags", named(|t| if let Term::Tag(n) = t { Some(n) } else { None })),
+        ("people", named(|t| if let Term::Person(n) = t { Some(n) } else { None })),
+        ("places", named(|t| if let Term::Place(n) = t { Some(n) } else { None })),
+    ] {
+        if !list.is_empty() {
+            v[name] = json!(list);
+        }
+    }
+    if !s.text.is_empty() {
+        v["query"] = json!(s.text);
+    }
+    if s.picks {
+        v["picks"] = json!(true);
+    }
+    if s.min_rating > 0 {
+        v["min_rating"] = json!(s.min_rating);
+    }
+    if s.hide_rejects {
+        v["hide_rejects"] = json!(true);
+    }
+    if s.people != PeopleFilter::Any {
+        v["faces"] = json!(s.people);
+    }
+    if let Some((a, b)) = s.dates {
+        let text = |i: i32| {
+            let (y, m) = crate::taken::month_of_index(i);
+            format!("{y:04}-{m:02}")
+        };
+        v["taken_from"] = json!(text(a));
+        v["taken_to"] = json!(text(b));
+    }
+    v
 }
 
 /// The position to use for a picture: the place set by the user, else the file's GPS.
@@ -127,9 +284,6 @@ pub fn remove_place(host: &mut dyn Host, ids: &[usize], back_to_file: bool) {
 pub fn taken_of(store: &Store, key: &str, file: Option<i64>) -> Option<craft_metadata::DateTime> {
     store.meta.get(key).and_then(|m| m.taken).or_else(|| file.and_then(crate::taken::from_seconds))
 }
-
-/// File dates before this (1 January 1980) come from a camera whose clock was never set.
-const EARLIEST_FILE_DATE: i64 = 315_532_800;
 
 /// The first and last day a date stands for, as (year, month, day): a year or a month alone
 /// covers all its days.
@@ -329,7 +483,7 @@ pub fn specs() -> Vec<Spec> {
     vec![
         Spec {
             name: "library_info",
-            description: "Overview of the library: its folders on disk, number of pictures, albums and people.",
+            description: "Overview of the library: its folders on disk, number of pictures, albums, smart albums and people.",
             schema: || json!({ "type": "object", "properties": {} }),
         },
         Spec {
@@ -345,6 +499,7 @@ pub fn specs() -> Vec<Spec> {
                     "query": { "type": "string" },
                     "folder": { "type": "string", "description": "Folder path (as in list_folders)" },
                     "album": { "type": "string", "description": "Album name" },
+                    "smart_album": { "type": "string", "description": "Only pictures of this smart album (list_smart_albums)" },
                     "person": { "type": "string" },
                     "tag": { "type": "string", "description": "Only pictures with this tag or a tag under it in the tag hierarchy (any letter case)" },
                     "place": { "type": "string", "description": "Only pictures whose place, nearest city, region or country contains this, e.g. \"Scotland\"" },
@@ -418,6 +573,36 @@ pub fn specs() -> Vec<Spec> {
             name: "delete_album",
             description: "Delete an album (its pictures stay in the library).",
             schema: || json!({ "type": "object", "properties": { "album": { "type": "string" } }, "required": ["album"] }),
+        },
+        Spec {
+            name: "list_smart_albums",
+            description: "The smart albums: saved searches that stay up to date by themselves. For each its name, how many pictures match now, and what it looks for (`search`, in the parameters of create_smart_album). search_photos with `smart_album` lists the pictures.",
+            schema: || json!({ "type": "object", "properties": {} }),
+        },
+        Spec {
+            name: "create_smart_album",
+            description: "Save a search as a smart album, shown among the albums: every picture that meets all the conditions is in it, now and later. At least one condition is needed. Pictures can't be added or taken out by hand (create_album makes an ordinary album). It is kept on this computer, never sent to an Immich server.",
+            schema: || {
+                let names = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+                json!({ "type": "object", "properties": {
+                    "name": { "type": "string" },
+                    "query": { "type": "string", "description": "Words that must all appear in the file or folder name, caption, tags, people or place" },
+                    "tags": names("All of these tags (each: it or a tag under it)"),
+                    "people": names("All of these people, by name"),
+                    "places": names("All of these places: a name set by the user, or a city, region or country, written in full"),
+                    "picks": { "type": "boolean", "description": "Only picks" },
+                    "min_rating": { "type": "integer", "minimum": 0, "maximum": 5 },
+                    "hide_rejects": { "type": "boolean", "description": "Leave rejected pictures out" },
+                    "faces": { "type": "string", "enum": ["with_people", "portrait", "group", "no_people"], "description": "By the faces found: one or more, exactly one, three or more, none" },
+                    "taken_from": { "type": "string", "description": "First month: 2019 or 2019-07 (with taken_to)" },
+                    "taken_to": { "type": "string", "description": "Last month, included: 2020 or 2020-03 (with taken_from)" }
+                }, "required": ["name"] })
+            },
+        },
+        Spec {
+            name: "delete_smart_album",
+            description: "Delete a smart album (its pictures stay in the library).",
+            schema: || json!({ "type": "object", "properties": { "smart_album": { "type": "string" } }, "required": ["smart_album"] }),
         },
         Spec {
             name: "add_folder",
@@ -1301,6 +1486,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                 "pictures": host.photos().len(),
                 "folders": host.folders().len(),
                 "albums": s.albums.iter().map(|a| json!({ "name": a.name, "pictures": a.keys.len() })).collect::<Vec<_>>(),
+                "smart_albums": s.smart_albums.iter().map(|a| &a.name).collect::<Vec<_>>(),
                 "people": people,
                 "picks": s.meta.values().filter(|m| m.flag == Flag::Pick).count(),
             }))
@@ -1345,8 +1531,15 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             };
             let words: Vec<&str> = query.split_whitespace().collect();
             let folder = opt_str(args, "folder");
-            let album: Option<std::collections::HashSet<&String>> = match opt_str(args, "album") {
-                Some(a) => Some(host.store().albums.get(album_index(host.store(), a)?).map(|a| a.keys.iter().collect()).unwrap_or_default()),
+            let album: Option<std::collections::HashSet<String>> = match opt_str(args, "album") {
+                Some(a) => Some(host.store().albums.get(album_index(host.store(), a)?).map(|a| a.keys.iter().cloned().collect()).unwrap_or_default()),
+                None => None,
+            };
+            let smart: Option<std::collections::HashSet<usize>> = match opt_str(args, "smart_album") {
+                Some(a) => {
+                    let id = smart_id(host.store(), a)?;
+                    Some(host.smart_pictures(id).into_iter().collect())
+                }
                 None => None,
             };
             let person = opt_str(args, "person");
@@ -1358,6 +1551,9 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let faces_in = if person.is_some() { host.faces() } else { None };
             let matching: Vec<usize> = (0..host.photos().len())
                 .filter(|&id| {
+                    if smart.as_ref().is_some_and(|s| !s.contains(&id)) {
+                        return false;
+                    }
                     let p = &host.photos()[id];
                     let m = store.meta.get(&p.key);
                     let fpath = host.folders().get(p.folder).map(|f| f.path.as_str()).unwrap_or("");
@@ -1374,7 +1570,7 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
                         return false;
                     }
                     if taken_from.is_some() || taken_to.is_some() {
-                        let d = m.and_then(|m| m.taken).or_else(|| host.file_taken(id).filter(|&t| t >= EARLIEST_FILE_DATE).and_then(crate::taken::from_seconds));
+                        let d = m.and_then(|m| m.taken).or_else(|| host.file_taken(id).filter(|&t| t >= crate::taken::EARLIEST_FILE_DATE).and_then(crate::taken::from_seconds));
                         let Some((first, last)) = d.as_ref().map(date_span) else { return false };
                         if taken_from.is_some_and(|f| last < f) || taken_to.is_some_and(|t| first > t) {
                             return false;
@@ -1846,6 +2042,28 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
         "delete_album" => {
             let i = album_index(host.store(), str_arg(args, "album")?)?;
             host.store_mut().albums.remove(i);
+            now(json!({ "deleted": true }))
+        }
+        "list_smart_albums" => {
+            let list = host.store().smart_albums.clone();
+            let out: Vec<Value> = list.iter().map(|a| json!({ "name": a.name, "pictures": host.smart_pictures(a.id).len(), "search": search_json(&a.search) })).collect();
+            now(Value::Array(out))
+        }
+        "create_smart_album" => {
+            let name = str_arg(args, "name")?.trim();
+            if name.is_empty() {
+                return Err("the smart album needs a name".into());
+            }
+            if host.store().smart_albums.iter().any(|a| a.name == name) {
+                return Err(format!("there is already a smart album named {name:?}"));
+            }
+            let search = search_from(args)?;
+            let id = host.store_mut().add_smart_album(name, search.clone());
+            now(json!({ "pictures": host.smart_pictures(id).len(), "search": search_json(&search) }))
+        }
+        "delete_smart_album" => {
+            let id = smart_id(host.store(), str_arg(args, "smart_album")?)?;
+            host.store_mut().smart_albums.retain(|a| a.id != id);
             now(json!({ "deleted": true }))
         }
         "add_folder" => {
@@ -2671,6 +2889,9 @@ impl Host for Headless {
     fn find(&self, key: &str) -> Option<usize> {
         self.index.get(key).copied()
     }
+    fn smart_pictures(&mut self, id: u32) -> Vec<usize> {
+        find_smart(self, id)
+    }
     fn rescan(&mut self) {
         let (found, _) = library::scan_roots_except(&self.store.roots, &self.store.excluded, library::SCAN_LIMIT);
         self.set_library(found);
@@ -2690,7 +2911,7 @@ impl Host for Headless {
 pub fn read_only(name: &str) -> bool {
     matches!(
         name,
-        "library_info" | "list_folders" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals"
+        "library_info" | "list_folders" | "list_smart_albums" | "search_photos" | "get_photo" | "render_preview" | "export" | "make_gallery" | "make_movie" | "show_photo" | "show_on_map" | "find_place" | "semantic_search" | "similar_pictures" | "propose_tags" | "ai_status" | "list_tags" | "list_people" | "same_person_proposals"
     )
 }
 
@@ -2873,6 +3094,67 @@ mod tests {
         // turned off in Settings
         h.store.no_auto_stacks = true;
         assert_eq!(stack(&mut h, &keys[0]), Value::Null);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn smart_albums_made_listed_searched_and_deleted() {
+        let (dir, mut h, keys) = fixture("smart");
+        call(&mut h, "tag_photos", json!({ "keys": [keys[0], keys[1]], "add_tags": ["Sea"] })).unwrap();
+        call(&mut h, "set_rating", json!({ "keys": [keys[0]], "rating": 4 })).unwrap();
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[0]], "date": "2019" })).unwrap();
+        call(&mut h, "set_date_taken", json!({ "keys": [keys[1]], "date": "2019-07-14" })).unwrap();
+        let set = |h: &mut Headless, k: &str, lat: f64, lon: f64| {
+            h.store.meta.entry(k.to_string()).or_default().place = Some(Place::Set { lat, lon, name: "Grandma's house".into() });
+        };
+        set(&mut h, &keys[1], 44.84, -0.58);
+        h.store.meta.entry(keys[2].clone()).or_default().people = vec!["Anna".into()];
+        let made = |h: &mut Headless, name: &str, mut args: Value| {
+            args["name"] = json!(name);
+            call(h, "create_smart_album", args).map(|r| r["pictures"].as_u64().unwrap())
+        };
+        assert_eq!(made(&mut h, "sea", json!({ "tags": ["sea"] })), Ok(2));
+        assert_eq!(made(&mut h, "best", json!({ "tags": ["Sea"], "min_rating": 4 })), Ok(1));
+        assert_eq!(made(&mut h, "words", json!({ "query": " anna  sunset " })), Ok(1));
+        assert_eq!(made(&mut h, "country", json!({ "places": ["france"] })), Ok(1));
+        assert_eq!(made(&mut h, "set place", json!({ "query": "grandma's" })), Ok(1));
+        assert_eq!(made(&mut h, "anna", json!({ "people": ["anna"] })), Ok(1));
+        // a year alone counts when the months touch it
+        assert_eq!(made(&mut h, "july", json!({ "taken_from": "2019-07", "taken_to": "2019-07" })), Ok(2));
+        assert_eq!(made(&mut h, "spring", json!({ "taken_from": "2019-03", "taken_to": "2019-05" })), Ok(1));
+        // not looked at for faces
+        assert_eq!(made(&mut h, "nobody", json!({ "faces": "no_people" })), Ok(0));
+        // refused, and nothing is made
+        let n = h.store.smart_albums.len();
+        for bad in [
+            json!({}),
+            json!({ "min_rating": 9 }),
+            json!({ "faces": "happy" }),
+            json!({ "taken_from": "2019" }),
+            json!({ "taken_from": "2020", "taken_to": "2019" }),
+            json!({ "taken_from": "2019-07-14", "taken_to": "2019-08" }),
+            json!({ "tags": "Sea" }),
+        ] {
+            assert!(made(&mut h, "bad", bad.clone()).is_err(), "{bad}");
+        }
+        assert!(made(&mut h, "sea", json!({ "picks": true })).is_err(), "the name is taken");
+        assert_eq!(h.store.smart_albums.len(), n);
+        // what is listed makes the same album again
+        let list = call(&mut h, "list_smart_albums", json!({})).unwrap();
+        for (i, a) in list.as_array().unwrap().clone().iter().enumerate() {
+            assert_eq!(made(&mut h, &format!("again {i}"), a["search"].clone()), Ok(a["pictures"].as_u64().unwrap()));
+            assert_eq!(h.store.smart_albums[n + i].search, h.store.smart_albums[i].search);
+        }
+        // searched inside, and kept up to date
+        let total = |h: &mut Headless, args: Value| call(h, "search_photos", args).unwrap()["total"].clone();
+        assert_eq!(total(&mut h, json!({ "smart_album": "sea" })), 2);
+        assert_eq!(total(&mut h, json!({ "smart_album": "sea", "query": "beach" })), 1);
+        call(&mut h, "tag_photos", json!({ "keys": [keys[2]], "add_tags": ["Sea"] })).unwrap();
+        assert_eq!(total(&mut h, json!({ "smart_album": "sea" })), 3);
+        assert!(call(&mut h, "search_photos", json!({ "smart_album": "none" })).is_err());
+        call(&mut h, "delete_smart_album", json!({ "smart_album": "sea" })).unwrap();
+        assert!(call(&mut h, "delete_smart_album", json!({ "smart_album": "sea" })).is_err());
+        assert!(read_only("list_smart_albums") && !read_only("create_smart_album"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -274,6 +274,9 @@ pub struct Store {
     #[serde(serialize_with = "without_samples")]
     pub meta: HashMap<String, Meta>,
     pub albums: Vec<Album>,
+    /// Saved searches shown as albums (`smart_albums.rs`); they stay on this computer.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    pub smart_albums: Vec<crate::smart_albums::SmartAlbum>,
     /// A folder's description (by folder path), shown under its name in the picture grid.
     pub folder_notes: HashMap<String, String>,
     /// A folder's caption (by folder path): one short line under its name in the sidebar and
@@ -635,6 +638,7 @@ impl Default for Store {
             excluded: vec![],
             meta: HashMap::new(),
             albums: vec![],
+            smart_albums: vec![],
             folder_notes: HashMap::new(),
             folder_captions: HashMap::new(),
             thumb_size: 120.0,

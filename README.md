@@ -24,6 +24,7 @@ AlbumCraft is ready for everyday use. Development continues and new features arr
 - **One search box** for everything: words in names and captions, tags, people, albums, folders and places, with suggestions as you type. Places are found by city, region or country, even for pictures that only have a GPS position.
 - **Smart search** (optional AI pack, runs on your computer): find pictures by what they show ("beach at sunset"), or ask for *More like this* from any picture. AlbumCraft can also propose tags, learning from your own tags and a built-in vocabulary.
 - **Albums**: drag pictures onto one. Select with the mouse, with a box or with the arrow keys.
+- **Smart albums**: search or filter, then click the stars in the search box to save the search as an album. It stays up to date by itself: "Grandma, 4 stars or more, 2015 – 2020".
 - **File handling:** right-click a folder or a picture to rename it, move it (also to another disk), move it to the trash, open it in another program or give a folder a caption. Undo moves things back. To choose what the library shows, click *Folders* in the top bar: your folders appear as a tree, and you untick the sub-folders to leave out.
 - **XMP:** stars, captions, tags, people and dates written by Lightroom, digiKam and other programs are read from XMP sidecars and embedded XMP. AlbumCraft writes its notes back to XMP when you ask it to. Notes from classic `.picasa.ini` files are brought in too (read only).
 - **Places**: a map of where your pictures were taken, using the GPS from phones and cameras. Set the location of any picture by searching for a city or an address, by dropping a pin on the map, or from a GPX track recorded on a walk. Show a folder or an album on the map.
@@ -74,12 +75,12 @@ Servers that sign in only through OAuth and several servers at once are not supp
 
 ## Use it from an AI agent (MCP)
 
-`albumcraft --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Its 54 tools let an agent do almost anything the window does:
+`albumcraft --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Its 73 tools let an agent do almost anything the window does:
 
 - search the library, also by tag, place, position or what the pictures show;
 - import pictures from a card or a folder;
 - read a picture's details;
-- flag, rate, caption, tag, date and locate pictures, and manage albums and tags;
+- flag, rate, caption, tag, date and locate pictures, and manage albums, smart albums and tags;
 - apply edits and one-click fixes, and render a preview;
 - export, and make web galleries, movies, collages, contact sheets and emails;
 - rename and move files and folders, or move them to the trash (only with a confirmation);

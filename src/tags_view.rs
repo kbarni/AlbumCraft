@@ -210,7 +210,7 @@ impl App {
     fn tag_undo(&self, tag: &str, also: Option<&str>) -> Undo {
         let ks: Vec<String> = std::iter::once(tag).chain(also).map(tags::key).collect();
         let meta = self.store.meta.iter().filter(|(_, m)| m.tags.iter().chain(&m.not_tags).any(|t| ks.contains(&tags::key(t)))).map(|(k, m)| (k.clone(), m.tags.clone(), m.not_tags.clone())).collect();
-        Undo::Tags { meta, parents: self.store.tag_parents.clone() }
+        Undo::Tags { meta, parents: self.store.tag_parents.clone(), searches: self.store.smart_searches() }
     }
 
     pub(crate) fn tag_manager_dialog(&mut self, ctx: &egui::Context, mut st: ManageTags) {
@@ -359,7 +359,7 @@ impl App {
                         }
                     });
                     if parent.as_deref().map(tags::key) != parent_now.as_deref().map(tags::key) {
-                        let undo = Undo::Tags { meta: vec![], parents: self.store.tag_parents.clone() };
+                        let undo = Undo::Tags { meta: vec![], parents: self.store.tag_parents.clone(), searches: self.store.smart_searches() };
                         match tags::set_parent(&mut self.store, &node.name, parent.as_deref()) {
                             Ok(()) => {
                                 self.dirty = true;

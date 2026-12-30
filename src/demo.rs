@@ -462,6 +462,28 @@ impl App {
                 eprintln!("dates check: {} {heads:?}", if ok { "ok" } else { "WRONG" });
             }
         }
+        if matches!(shot_view.as_str(), "smart" | "smart-new" | "smart-edit") {
+            // a smart album shown; one being named; the search of one being changed
+            let tags = ["Sea", "Beach", "Sunset"];
+            for id in 0..self.photos.len() {
+                let k = self.photos[id].key.clone();
+                self.store.meta.entry(k).or_default().tags = vec![tags[id % tags.len()].into()];
+            }
+            use crate::smart_albums::{SavedSearch, Term};
+            let id = self.store.add_smart_album("Days at the sea", SavedSearch { terms: vec![Term::Tag("Sea".into())], hide_rejects: true, ..Default::default() });
+            self.store.add_smart_album("Best portraits", SavedSearch { min_rating: 4, ..Default::default() });
+            self.selection.clear();
+            self.list_rev += 1;
+            match shot_view.as_str() {
+                "smart" => self.show_smart(id),
+                "smart-edit" => self.edit_smart(id),
+                _ => {
+                    self.search_terms = vec![SearchTerm::Tag("Sunset".into())];
+                    self.filter.picks = true;
+                    self.ask_smart_album();
+                }
+            }
+        }
         if shot_view == "cached" {
             // the catalogue cache is shown until the first scan's result, never after it
             let folders = library::sample_folders();

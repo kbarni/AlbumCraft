@@ -334,6 +334,7 @@ impl App {
         self.selection_bar(ui);
         self.sidebar(ui);
         self.top_bar(ui);
+        self.smart_edit_strip(ui);
         self.grid(ui);
         paint_dragged(ui.ctx());
     }
@@ -343,6 +344,7 @@ impl App {
             Source::Library => tr!("nav-all"),
             Source::Timeline => tr!("nav-timeline"),
             Source::Album(i) => self.store.albums.get(*i).map(|a| a.name.clone()).unwrap_or_default(),
+            Source::Smart(s) => self.store.smart_album(*s).map(|a| a.name.clone()).unwrap_or_default(),
             Source::Person(n) => n.clone(),
             Source::Group(_) | Source::ServerPerson(_) => tr!("people-unnamed"),
             Source::People => tr!("nav-people"),
@@ -364,9 +366,16 @@ impl App {
                 // language must not push it under the buttons)
                 let wide = ui.available_width();
                 let title_w = (wide * 0.2).clamp(110.0, 240.0);
+                // what the pencil beside the title, the search's chips and its smart album button
+                // take: the buttons lose their words sooner, instead of pushing the search box
+                // over the title
+                let chips = self.search_terms.len().min(2) as f32 * 80.0;
+                let pencil = if matches!(self.source, Source::Smart(_)) || self.shown_person().is_some() { 44.0 } else { 0.0 };
+                let wide = wide - chips - pencil - if self.can_offer_smart() { 20.0 } else { 0.0 };
                 ui.horizontal_centered(|ui| {
                     let shown = self.visible_count();
                     let person = self.shown_person();
+                    let smart = if let Source::Smart(s) = self.source { self.store.smart_album(s).map(|a| (s, crate::smart_albums_view::summary(&a.search))) } else { None };
                     let texts = person.as_ref().and_then(|(_, n)| n.as_deref()).map(|n| self.person_texts(n)).unwrap_or_default();
                     ui.allocate_ui_with_layout(egui::vec2(title_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -380,6 +389,9 @@ impl App {
                                 self.edit_shown_person();
                             }
                         }
+                        if let Some((_, what)) = &smart {
+                            title.on_hover_text(what);
+                        }
                         let sub = if self.scanning {
                             tr!("scanning")
                         } else if self.source == Source::People {
@@ -388,6 +400,8 @@ impl App {
                         } else if let Source::Faces(g) = self.source {
                             let n = self.faces_of(g).len();
                             tr!("count-faces", n = n)
+                        } else if let Some((_, what)) = &smart {
+                            format!("{} · {what}", tr!("count-pictures", n = shown))
                         } else if texts.0.is_empty() {
                             tr!("count-pictures", n = shown)
                         } else {
@@ -398,10 +412,13 @@ impl App {
                     if person.is_some() && icon_btn(ui, icons::EDIT, &tr!("person-edit-hint")).clicked() {
                         self.edit_shown_person();
                     }
+                    if let Some((s, _)) = smart && icon_btn(ui, icons::EDIT, &tr!("smart-edit-hint")).clicked() {
+                        self.edit_smart(s);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         // copying from a card goes into this computer's folders
-                        if pill(ui, &format!("{}  {}", icons::DRIVE, tr!("bar-import")), true).on_hover_text(tr!("bar-import-hint")).clicked() {
+                        if pill(ui, &if wide >= 640.0 { format!("{}  {}", icons::DRIVE, tr!("bar-import")) } else { icons::DRIVE.to_string() }, true).on_hover_text(tr!("bar-import-hint")).clicked() {
                             self.open_import();
                         }
                         // icon only when the window is narrow (a longer language needs the room)
@@ -434,6 +451,9 @@ impl App {
                         // rating / rejects filter (a small menu), then the Picks toggle
                         let f = self.filter.clone();
                         let label = match (f.min_rating, f.hide_rejects) {
+                            // narrow: the menu says the rest
+                            (0, _) if wide < 600.0 || (wide < 900.0 && f.hide_rejects) => icons::STAR.to_string(),
+                            (n, true) if wide < 900.0 => format!("{}  {}", icons::STAR, tr!("filter-min", n = n)),
                             (0, false) => format!("{}  {}", icons::STAR, tr!("filter-any")),
                             (0, true) => format!("{}  {}", icons::STAR, tr!("filter-any-no-rejects")),
                             (n, false) => format!("{}  {}", icons::STAR, tr!("filter-min", n = n)),
@@ -534,6 +554,7 @@ impl App {
                     });
                     if albums_open {
                         self.album_rows(ui, false, &counts);
+                        self.smart_rows(ui);
                     }
 
                     if self.section_header(ui, "people", &tr!("nav-people"), |_, _| {}) {
@@ -1431,6 +1452,7 @@ impl App {
             } else {
                 match self.source {
                     Source::Album(_) => (icons::ALBUM, tr!("empty-album")),
+                    Source::Smart(_) => (icons::AUTO_FIX, tr!("smart-empty")),
                     Source::Person(_) | Source::Group(_) | Source::ServerPerson(_) | Source::People | Source::Faces(_) => (icons::PERSON, tr!("empty-person")),
                     Source::Picks => (icons::FLAG, tr!("empty-picks")),
                     Source::Server => (icons::WEB, tr!("immich-empty")),

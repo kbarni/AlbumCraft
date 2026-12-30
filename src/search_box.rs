@@ -33,6 +33,7 @@ enum Suggestion {
     Text,
     Term(SearchTerm, usize),
     Album(usize, usize),
+    Smart(u32, usize),
     Folder(usize, usize),
 }
 
@@ -113,6 +114,11 @@ impl App {
         for i in best(self.store.albums.iter().map(|a| (a.name.as_str(), a.keys.len())), &q) {
             out.push(Suggestion::Album(i, self.store.albums.get(i).map(|a| a.keys.len()).unwrap_or(0)));
         }
+        for i in best(self.store.smart_albums.iter().map(|a| (a.name.as_str(), self.smart_set(a.id).count)), &q) {
+            if let Some(a) = self.store.smart_albums.get(i) {
+                out.push(Suggestion::Smart(a.id, self.smart_set(a.id).count));
+            }
+        }
         for i in best(self.folders.iter().map(|f| (f.name.as_str(), f.photos.len())), &q) {
             out.push(Suggestion::Folder(i, self.folders.get(i).map(|f| f.photos.len()).unwrap_or(0)));
         }
@@ -136,6 +142,10 @@ impl App {
                 self.source = Source::Album(i);
                 self.list_pick = Some(TraySet::Album(i));
             }
+            Suggestion::Smart(id, _) => {
+                self.search.clear();
+                self.show_smart(id);
+            }
             Suggestion::Folder(fi, _) => {
                 self.search.clear();
                 self.source = Source::Library;
@@ -151,6 +161,10 @@ impl App {
         let focused = ui.ctx().memory(|m| m.has_focus(field_id));
         let mut remove: Option<usize> = None;
         let mut clear = false;
+        let mut save = false;
+        // the smart album button takes its room from the field
+        let offer = self.can_offer_smart();
+        let save_w = if offer { 20.0 } else { 0.0 };
         let pill = egui::Frame::new()
             .fill(t().surface)
             .stroke(Stroke::new(1.0, if focused { t().accent } else { t().border }))
@@ -164,7 +178,7 @@ impl App {
                     // short when the bar is narrow (the box never grows over the buttons beside it)
                     let field_min = if self.search_terms.is_empty() { 60.0 } else { 24.0 };
                     let n = self.search_terms.len().max(1) as f32;
-                    let chip_max = ((ui.available_width() - field_min - 26.0) / n - 4.0).max(64.0);
+                    let chip_max = ((ui.available_width() - field_min - 26.0 - save_w) / n - 4.0).max(64.0);
                     for (i, term) in self.search_terms.iter().enumerate() {
                         let (icon, name) = match term {
                             SearchTerm::Tag(n) => (icons::TAG, n),
@@ -190,7 +204,7 @@ impl App {
                             .id(field_id)
                             .hint_text(hint)
                             .frame(egui::Frame::NONE)
-                            .desired_width((ui.available_width() - 22.0).max(field_min)),
+                            .desired_width((ui.available_width() - 22.0 - save_w).max(field_min)),
                     );
                     if r.changed() {
                         self.selection.clear();
@@ -205,6 +219,11 @@ impl App {
                     {
                         clear = true;
                     }
+                    if offer {
+                        let ok = self.savable_search().is_ok();
+                        let icon = RichText::new(icons::AUTO_FIX).size(14.0).color(if ok { t().accent } else { t().text_weak });
+                        save = ui.add(egui::Label::new(icon).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("smart-save-hint")).clicked();
+                    }
                     r
                 })
                 .inner
@@ -213,6 +232,9 @@ impl App {
         if let Some(i) = remove {
             self.search_terms.remove(i);
             self.selection.clear();
+        }
+        if save {
+            self.ask_smart_album();
         }
         if clear {
             self.search.clear();
@@ -270,6 +292,7 @@ impl App {
                         Suggestion::Term(SearchTerm::Place(n), c) => (tr!("nav-places"), icons::LOCATION, n.clone(), Some(*c)),
                         Suggestion::Term(SearchTerm::Person(n), c) => (tr!("nav-people"), icons::PERSON, n.clone(), Some(*c)),
                         Suggestion::Term(SearchTerm::Like(n), c) => (tr!("search-similar-title"), icons::SEARCH, n.clone(), Some(*c)),
+                        Suggestion::Smart(s, c) => (tr!("nav-albums"), icons::AUTO_FIX, self.store.smart_album(*s).map(|a| a.name.clone()).unwrap_or_default(), Some(*c)),
                         Suggestion::Album(a, c) => (tr!("nav-albums"), icons::ALBUM, self.store.albums.get(*a).map(|a| a.name.clone()).unwrap_or_default(), Some(*c)),
                         Suggestion::Folder(f, c) => (tr!("nav-folders"), icons::FOLDER, self.folders.get(*f).map(|f| f.name.clone()).unwrap_or_default(), Some(*c)),
                     };

@@ -47,6 +47,7 @@ pub mod raw;
 pub mod remote;
 pub mod immich;
 pub mod slides;
+pub mod smart_albums;
 pub mod smart_search;
 pub mod stacks;
 pub mod tag_proposals;

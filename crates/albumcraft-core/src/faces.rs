@@ -282,7 +282,9 @@ pub fn set_name(store: &mut crate::library::Store, g: GroupId, name: &str, merge
         merge_groups(store, g, other);
         return Ok(other);
     }
-    store.person_names.insert(g, name.to_string());
+    if let Some(old) = store.person_names.insert(g, name.to_string()) {
+        store.person_renamed_in_smart_albums(&old, name);
+    }
     Ok(g)
 }
 
@@ -293,10 +295,13 @@ pub fn merge_groups(store: &mut crate::library::Store, from: GroupId, into: Grou
     if from == into {
         return;
     }
-    if let Some(n) = store.person_names.remove(&from)
-        && !store.person_names.contains_key(&into)
-    {
-        store.person_names.insert(into, n);
+    if let Some(n) = store.person_names.remove(&from) {
+        match store.person_names.get(&into).cloned() {
+            Some(kept) => store.person_renamed_in_smart_albums(&n, &kept),
+            None => {
+                store.person_names.insert(into, n);
+            }
+        }
     }
     store.person_merged.insert(from, into);
     // a refused name of `from` is refused for the person now
@@ -463,6 +468,7 @@ pub fn rename_person(store: &mut crate::library::Store, old: Option<&str>, group
                 m.people.retain(|n| seen.insert(crate::tags::key(n)));
             }
         }
+        store.person_renamed_in_smart_albums(old, new);
         if ko != kn
             && let Some(t) = store.person_texts.remove(&ko)
         {

@@ -628,6 +628,30 @@ album-show-map = Show on map
 album-slideshow = Play as slideshow
 album-deleted = Deleted the album "{ $name }". Its pictures are untouched.
 
+# smart albums: saved searches that stay up to date
+smart-new-title = New smart album
+smart-rename-title = Rename smart album
+smart-new-note = It always holds the pictures that match this search:
+smart-save-hint = Save this search as a smart album, which stays up to date by itself
+smart-text = “{ $text }”
+smart-no-rejects = No rejects
+smart-edit = Edit search…
+smart-edit-hint = Change this smart album's search
+smart-editing = Editing the search of “{ $name }”
+smart-update = Update
+smart-duplicate = Duplicate
+smart-copy-name = { $name } (copy)
+smart-to-album = Save as an ordinary album
+smart-to-album-hint = A new album with the pictures found now; it does not change by itself
+smart-to-album-done = Made the album “{ $name }”
+smart-delete = Delete smart album
+smart-deleted = Deleted the smart album “{ $name }”. Its pictures are untouched.
+smart-empty = No picture matches this smart album's search.
+smart-not-here = A smart album searches the whole library: click “{ $all }” in the sidebar first.
+smart-name-person = Give this person a name first, then save the search.
+smart-no-like = A search for similar pictures can't be saved as a smart album.
+smart-nothing = Choose what to look for first: words, tags, people, places, stars or dates.
+
 empty-scanning = Looking for pictures…
 empty-no-match = Nothing matches your search or filter.
 empty-album = This album is empty. Select pictures and add them from the selection bar.

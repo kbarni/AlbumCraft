@@ -10,6 +10,19 @@
 
 pub use craft_metadata::{DatePrecision, DateTime};
 
+/// File dates before this (1 January 1980) come from a camera whose clock was never set.
+pub const EARLIEST_FILE_DATE: i64 = 315_532_800;
+
+/// Months counted from year 0: what ranges of dates are kept in.
+pub fn month_index(year: i32, month: u32) -> i32 {
+    year * 12 + month as i32 - 1
+}
+
+/// `month_index` back to (year, month 1…12).
+pub fn month_of_index(i: i32) -> (i32, u32) {
+    (i.div_euclid(12), i.rem_euclid(12) as u32 + 1)
+}
+
 /// The earliest year accepted (before photography) and the latest.
 pub const FIRST_YEAR: u16 = 1826;
 pub const LAST_YEAR: u16 = 9999;

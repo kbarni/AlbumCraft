@@ -109,6 +109,8 @@ pub enum Source {
     /// The whole library by month (`timeline.rs`).
     Timeline,
     Album(usize),
+    /// A saved search, by its number (`smart_albums_view.rs`).
+    Smart(u32),
     /// A person by name: typed on the pictures, or a named group of faces.
     Person(String),
     /// A group of faces nobody has named yet.
@@ -140,33 +142,8 @@ pub struct Filter {
     pub dates: Option<(i32, i32)>,
 }
 
-/// Pictures by the faces found in them (only pictures looked at for faces count).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum PeopleFilter {
-    #[default]
-    Any,
-    /// One face or more.
-    WithPeople,
-    /// One face.
-    Portrait,
-    /// Three faces or more.
-    Group,
-    /// No face.
-    NoPeople,
-}
-
-impl PeopleFilter {
-    pub fn matches(self, faces: Option<usize>) -> bool {
-        match (self, faces) {
-            (PeopleFilter::Any, _) => true,
-            (_, None) => false,
-            (PeopleFilter::WithPeople, Some(n)) => n >= 1,
-            (PeopleFilter::Portrait, Some(n)) => n == 1,
-            (PeopleFilter::Group, Some(n)) => n >= 3,
-            (PeopleFilter::NoPeople, Some(n)) => n == 0,
-        }
-    }
-}
+pub use crate::smart_albums::PeopleFilter;
+use crate::smart_albums::Searches;
 
 impl Filter {
     pub fn is_active(&self) -> bool {
@@ -214,6 +191,8 @@ pub type LookPreviews = (usize, Vec<EditOp>, Vec<(crate::looks::Look, TextureHan
 pub enum Undo {
     /// A deleted album, at its place in the list.
     Album { at: usize, album: Album },
+    /// A deleted smart album, at its place in the list.
+    SmartAlbum { at: usize, album: crate::smart_albums::SmartAlbum },
     /// A folder removed from the library.
     Root { at: usize, path: String },
     /// Edits cleared from pictures (by key).
@@ -226,7 +205,7 @@ pub enum Undo {
     Moved(Vec<(String, String)>),
     /// A change of the tag manager: the tags and "not this tag"s of the pictures it changed
     /// (by key) and the tag hierarchy as they were.
-    Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String> },
+    Tags { meta: Vec<(String, Vec<String>, Vec<String>)>, parents: std::collections::BTreeMap<String, String>, searches: Searches },
     /// Dates taken changed (`date_view`): each picture's date set as it was (by key).
     Dates(Vec<(String, Option<crate::taken::DateTime>)>),
     /// Locations set from a GPS track (`geotag_view`): each picture's place as it was (by key).
@@ -234,7 +213,7 @@ pub enum Undo {
     /// What was decided about faces of these pictures, as it was (by key; `faces_view`).
     Faces(Vec<(String, Vec<crate::faces::FaceNote>)>),
     /// Names of face groups and merges as they were (`faces_view`).
-    People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)> },
+    People { names: std::collections::BTreeMap<u32, String>, merged: std::collections::BTreeMap<u32, u32>, refused: Vec<(u32, String)>, searches: Searches },
     /// A person removed (`faces_view`): group names, captions and hidden groups as they were,
     /// and the names typed on the pictures it changed (by key).
     PersonRemoved {
@@ -270,6 +249,7 @@ fn save_failed_prefix() -> String {
 pub enum TraySet {
     Folder(usize),
     Album(usize),
+    Smart(u32),
     Person(String),
     /// A group of faces nobody has named yet.
     Group(u32),
@@ -357,6 +337,8 @@ pub enum Dialog {
     /// `server`: an album of the Immich server (holding only its pictures).
     NewAlbum { name: String, server: bool },
     RenameAlbum { idx: usize, name: String },
+    /// Name a new smart album (`id` None) of this search, or rename one.
+    SmartAlbum { id: Option<u32>, name: String, search: crate::smart_albums::SavedSearch },
     Tag { tags: String, people: String },
     /// Make a web gallery of the tray.
     Gallery { title: String },
@@ -674,6 +656,10 @@ pub struct App {
     /// Tags, places and people with counts, for the suggestions (cached until they change).
     pub search_index: Option<((u64, u64, usize), Arc<crate::search_box::SearchIndex>)>,
     pub filter: Filter,
+    /// The smart album whose search is being changed in the bar.
+    pub smart_edit: Option<u32>,
+    /// The pictures of the smart albums, by album number.
+    pub smart_sets: std::cell::RefCell<crate::smart_albums_view::SmartSets>,
     pub selection: BTreeSet<usize>,
     pub anchor: Option<usize>,
     /// The selection of several pictures a plain click just replaced (the click was on one of
@@ -910,6 +896,8 @@ impl App {
             source: Source::Library,
             search: String::new(),
             search_terms: vec![],
+            smart_edit: None,
+            smart_sets: Default::default(),
             search_hl: 0,
             search_popup: false,
             search_index: None,
@@ -1394,56 +1382,10 @@ impl App {
         !self.search.trim().is_empty() || !self.search_terms.is_empty()
     }
 
-    /// Whether a picture passes the filter and the search. `words` is the typed text in lower
-    /// case, split; `hay` the text each picture is searched in (`search_hay`).
-    fn matches(&self, id: usize, words: &[String], hay: &[String], families: &[HashSet<String>]) -> bool {
-        self.matches_with(id, words, hay, families, true)
-    }
-
-    /// `matches`, with the date filter or without it (`dates`: false, for the Dates popup's bars).
-    fn matches_with(&self, id: usize, words: &[String], hay: &[String], families: &[HashSet<String>], dates: bool) -> bool {
-        let (flag, rating) = (self.flag(id), self.rating(id));
-        let f = &self.filter;
-        if (f.picks && flag != Flag::Pick) || rating < f.min_rating || (f.hide_rejects && flag == Flag::Reject) {
-            return false;
-        }
-        if dates && f.dates.is_some() && !self.in_dates(id) {
-            return false;
-        }
-        if f.people != PeopleFilter::Any {
-            let n = self.photos.get(id).and_then(|p| self.face_groups.index.as_ref()?.people_count(&p.key));
-            if !f.people.matches(n) {
-                return false;
-            }
-        }
-        if !self.search_terms.is_empty() {
-            let m = self.meta(id);
-            let Some(p) = self.photos.get(id) else { return false };
-            let places = self.geo.place_terms.get(&p.key).map(|(_, _, w)| w.as_slice()).unwrap_or(&[]);
-            for (i, term) in self.search_terms.iter().enumerate() {
-                let ok = match term {
-                    // the tag or one under it (`tag_families`)
-                    SearchTerm::Tag(t) => m.is_some_and(|m| match families.get(i) {
-                        Some(f) => m.tags.iter().any(|x| f.contains(&crate::tags::key(x))),
-                        None => m.tags.iter().any(|x| x.eq_ignore_ascii_case(t)),
-                    }),
-                    SearchTerm::Person(t) => self.people_of(id).iter().any(|x| crate::tags::key(x) == crate::tags::key(t)),
-                    SearchTerm::Place(t) => places.iter().any(|x| x.eq_ignore_ascii_case(t)),
-                    // the ranking chooses those (looks_like.rs)
-                    SearchTerm::Like(_) => true,
-                };
-                if !ok {
-                    return false;
-                }
-            }
-        }
-        words.is_empty() || hay.get(id).is_some_and(|h| words.iter().all(|w| h.contains(w.as_str())))
-    }
-
     /// What typed text is looked for in, per picture, in lower case: file and folder name,
     /// caption, tags, people and places. Made once and kept until the notes or places change,
     /// so that typing in the search box costs one text search per picture.
-    fn search_hay(&self) -> Rc<Vec<String>> {
+    pub fn search_hay(&self) -> Rc<Vec<String>> {
         let key = (self.list_rev, self.geo.place_rev);
         let mut cache = self.hay_cache.borrow_mut();
         if let Some((k, hay)) = cache.as_ref()
@@ -1456,29 +1398,16 @@ impl App {
             .iter()
             .map(|p| {
                 let folder = self.folders.get(p.folder).map(|f| f.name.as_str()).unwrap_or("");
-                let mut text = format!("{} {}", p.name, folder);
-                if let Some(m) = self.store.meta.get(&p.key) {
-                    for t in std::iter::once(&m.caption).chain(m.tags.iter()).chain(m.people.iter()) {
-                        text.push(' ');
-                        text.push_str(t);
-                    }
-                }
-                for n in self.face_groups.names.get(&p.key).into_iter().flatten() {
-                    text.push(' ');
-                    text.push_str(n);
-                }
-                // the text Immich read in the picture
-                if let Some(t) = self.server_people.texts.get(&p.key) {
-                    text.push(' ');
-                    text.push_str(t);
-                }
-                if let Some((_, _, words)) = self.geo.place_terms.get(&p.key) {
-                    for w in words {
-                        text.push(' ');
-                        text.push_str(w);
-                    }
-                }
-                text.to_lowercase()
+                // also the text Immich read in the picture
+                let places = self.geo.place_terms.get(&p.key).map(|(_, _, words)| words);
+                crate::smart_albums::searched_text(
+                    &p.name,
+                    folder,
+                    self.store.meta.get(&p.key),
+                    self.face_groups.names.get(&p.key).into_iter().flatten(),
+                    self.server_people.texts.get(&p.key),
+                    places.into_iter().flatten(),
+                )
             })
             .collect();
         let hay = Rc::new(hay);
@@ -1492,7 +1421,7 @@ impl App {
         let mut cache = self.list_cache.borrow_mut();
         let sort = self.store.sort;
         // the folders' order follows the dates taken too
-        let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline | Source::Server) { self.taken_rev } else { 0 };
+        let taken_rev = if sort == library::Sort::Taken || matches!(self.source, Source::Library | Source::Timeline | Source::Server | Source::Smart(_)) { self.taken_rev } else { 0 };
         let key = (self.list_rev, self.geo.place_rev, self.source.clone(), self.search.clone(), self.search_terms.clone(), self.filter.clone(), sort, taken_rev, (self.smart.rev, self.smart.shown), self.store.timeline_oldest_first, self.stacks_rev);
         if let Some((k, groups)) = cache.as_ref()
             && *k == key {
@@ -1513,10 +1442,9 @@ impl App {
     }
 
     fn build_groups(&self) -> Vec<Group> {
-        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_string).collect();
-        let hay = if words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
-        let families = self.tag_families();
-        let shown = |id: &usize| self.matches(*id, &words, &hay, &families);
+        let bar = self.bar_finder();
+        let known = self.facts(&bar);
+        let shown = |id: &usize| bar.matches(*id, &known);
         // pictures like a chosen one: only those, best first
         if matches!(self.smart_query(), Some(crate::smart_search::Query::Like(_))) {
             let ids = self.looks_like_ids(|id| self.in_source(id) && shown(&id)).unwrap_or_default();
@@ -1540,10 +1468,10 @@ impl App {
             _ => vec![(Head::Plain, (0..self.photos.len()).filter(|&id| self.in_source(id)).filter(shown).collect())],
         };
         // typed text: below what matches it word for word, what looks like it
-        if !words.is_empty() {
+        if bar.has_words() {
             let exact: HashSet<usize> = groups.iter().flat_map(|(_, v)| v.iter().copied()).collect();
-            let no_words: Vec<String> = vec![];
-            let looks = self.looks_like_ids(|id| !exact.contains(&id) && self.in_source(id) && self.matches(id, &no_words, &hay, &families));
+            let no_words = bar.without_words();
+            let looks = self.looks_like_ids(|id| !exact.contains(&id) && self.in_source(id) && no_words.matches(id, &known));
             if let Some(ids) = looks.filter(|v| !v.is_empty()) {
                 groups.push((Head::LooksLike, ids));
             }
@@ -1563,12 +1491,11 @@ impl App {
         {
             return counts.clone();
         }
-        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_string).collect();
-        let hay = if words.is_empty() { Rc::new(vec![]) } else { self.search_hay() };
-        let families = self.tag_families();
+        let bar = self.bar_finder().without_dates();
+        let known = self.facts(&bar);
         let mut by_month: std::collections::BTreeMap<i32, usize> = Default::default();
         for id in 0..self.photos.len() {
-            if !self.in_source(id) || !self.matches_with(id, &words, &hay, &families, false) {
+            if !self.in_source(id) || !bar.matches(id, &known) {
                 continue;
             }
             if let (Head::Month { year, month }, _) = self.timeline_slot(id) {
@@ -1580,17 +1507,13 @@ impl App {
         counts
     }
 
-    /// For each search term, the tags it finds (a tag term: it and the tags under it; others: none).
-    fn tag_families(&self) -> Vec<HashSet<String>> {
-        self.search_terms.iter().map(|t| if let SearchTerm::Tag(tag) = t { crate::tags::family(&self.store, tag) } else { HashSet::new() }).collect()
-    }
-
     /// The picture belongs to what the list shows (the library, the album, the person, Picks).
     fn in_source(&self, id: usize) -> bool {
         match &self.source {
             Source::Library | Source::Timeline => id < self.photos.len(),
             // few pictures are asked about (the ranked ones), an album is short
             Source::Album(i) => self.photos.get(id).is_some_and(|p| self.store.albums.get(*i).is_some_and(|a| a.keys.contains(&p.key))),
+            Source::Smart(s) => self.smart_set(*s).contains(id),
             Source::Person(name) => self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name)),
             Source::Group(g) => self.in_group(id, *g),
             Source::ServerPerson(p) => self.in_server_person(id, p),
@@ -1694,6 +1617,7 @@ impl App {
                 .get(*i)
                 .map(|a| a.keys.iter().filter_map(|k| self.key_index.get(k).copied()).collect())
                 .unwrap_or_default(),
+            TraySet::Smart(s) => self.smart_set(*s).ids(),
             TraySet::Person(name) => (0..self.photos.len()).filter(|&id| self.people_of(id).iter().any(|p| crate::tags::key(p) == crate::tags::key(name))).collect(),
             TraySet::Group(g) => (0..self.photos.len()).filter(|&id| self.in_group(id, *g)).collect(),
             TraySet::ServerPerson(p) => (0..self.photos.len()).filter(|&id| self.in_server_person(id, p)).collect(),
@@ -2343,6 +2267,10 @@ impl App {
                 self.store.albums.insert(at, album);
                 self.dirty = true;
             }
+            Undo::SmartAlbum { at, album } => {
+                self.store.restore_smart_album(at, album);
+                self.dirty = true;
+            }
             Undo::Root { at, path } => {
                 if !self.store.roots.contains(&path) {
                     let at = at.min(self.store.roots.len());
@@ -2381,7 +2309,8 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Undo::People { names, merged, refused } => {
+            Undo::People { names, merged, refused, searches } => {
+                self.store.restore_smart_searches(searches);
                 // the lists follow in `faces_tick`
                 self.store.person_names = names;
                 self.store.person_merged = merged;
@@ -2398,7 +2327,8 @@ impl App {
                 self.dirty = true;
                 self.people_changed();
             }
-            Undo::Tags { meta, parents } => {
+            Undo::Tags { meta, parents, searches } => {
+                self.store.restore_smart_searches(searches);
                 for (key, tags, not_tags) in meta {
                     let m = self.store.meta.entry(key).or_default();
                     m.tags = tags;
@@ -2638,6 +2568,7 @@ impl App {
     pub fn tray_title(&self) -> String {
         match &self.source {
             Source::Album(i) => self.store.albums.get(*i).map(|a| a.name.clone()),
+            Source::Smart(s) => self.store.smart_album(*s).map(|a| a.name.clone()),
             Source::Person(n) => Some(n.clone()),
             _ => self.tray().first().and_then(|&id| self.photos.get(id)).and_then(|p| self.folders.get(p.folder)).map(|f| f.name.clone()),
         }
@@ -3221,6 +3152,15 @@ impl crate::commands::Host for App {
     fn changed(&mut self, id: usize) {
         self.dirty = true;
         self.refresh_thumb(id);
+    }
+    fn smart_pictures(&mut self, id: u32) -> Vec<usize> {
+        // a command just before may have changed notes: the lists follow at the next frame,
+        // the answer can't wait for it
+        if self.dirty {
+            self.list_rev += 1;
+        }
+        self.refresh_place_terms();
+        self.smart_set(id).ids()
     }
     fn rescan(&mut self) {
         App::rescan(self);
