@@ -25,7 +25,7 @@ use crate::immich::{Account, Engine, Status};
 use crate::library::{self, Done, Job, LibraryPart, Loaded, Report, ServerPart, Store};
 use crate::remote::is_remote;
 use crate::slides::SlideSettings;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -160,6 +160,14 @@ impl Library for ImmichLibrary {
         let store = self.local.open_library_in(folder)?;
         self.close_server();
         Ok(store)
+    }
+
+    fn library_in(&self, folder: Option<&Path>) -> bool {
+        self.local.library_in(folder)
+    }
+
+    fn suggested_folder(&self) -> Option<String> {
+        self.local.suggested_folder()
     }
 
     fn saving(&self) -> bool {

@@ -15,6 +15,11 @@ impl App {
             self.settings_dialog(ctx, section);
             return;
         }
+        if let Some(Dialog::FirstStart(_)) = &self.dialog {
+            let Some(Dialog::FirstStart(st)) = self.dialog.take() else { return };
+            self.first_start_dialog(ctx, st);
+            return;
+        }
         // signing in to a server
         if let Some(Dialog::Immich(_)) = &self.dialog {
             let Some(Dialog::Immich(f)) = self.dialog.take() else { return };
@@ -55,6 +60,8 @@ impl App {
         let title = match &dialog {
             Dialog::Info { title, .. } => title.clone(),
             Dialog::NewAlbum { .. } => tr!("dialog-new-album"),
+            Dialog::SmartAlbum { id: None, .. } => tr!("smart-new-title"),
+            Dialog::SmartAlbum { .. } => tr!("smart-rename-title"),
             Dialog::RenameAlbum { .. } => tr!("dialog-rename-album"),
             Dialog::Tag { .. } => tr!("dialog-tags"),
             Dialog::Gallery { .. } => tr!("dialog-gallery"),
@@ -79,6 +86,7 @@ impl App {
             Dialog::DateTaken(_) => tr!("date-title"),
             Dialog::Geotag(_) => tr!("geotag-title"),
             Dialog::Folders(_) => tr!("folders-title"),
+            Dialog::FirstStart(_) => tr!("first-start-title"),
         };
         let targets = self.targets();
         #[allow(deprecated)]
@@ -111,6 +119,25 @@ impl App {
                                 self.add_to_album(idx, &targets);
                             }
                             self.source = Source::Album(idx);
+                            close = true;
+                        }
+                        if ui.button(tr!("button-cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::SmartAlbum { id, name, search } => {
+                    if id.is_none() {
+                        ui.label(tr!("smart-new-note"));
+                        ui.label(egui::RichText::new(crate::smart_albums_view::summary(search)).strong());
+                        ui.add_space(4.0);
+                        ui.label(tr!("new-album-name"));
+                    }
+                    ui.text_edit_singleline(name).request_focus();
+                    ui.horizontal(|ui| {
+                        let button = if id.is_none() { tr!("new-album-create") } else { tr!("rename-album-rename") };
+                        if (ui.button(button).clicked() || enter) && !name.trim().is_empty() {
+                            self.name_smart_album(*id, name, search);
                             close = true;
                         }
                         if ui.button(tr!("button-cancel")).clicked() {
@@ -528,7 +555,7 @@ impl App {
                     });
                 }
                 // drawn by `settings_dialog` and `tag_manager_dialog`, before this one
-                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) | Dialog::BatchRename(_) => close = true,
+                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) | Dialog::FirstStart(_) | Dialog::BatchRename(_) => close = true,
             }
         });
         // Esc, or a click beside the dialog: the same as Cancel

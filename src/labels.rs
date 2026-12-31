@@ -11,7 +11,7 @@ use crate::i18n::tr;
 use crate::imaging::{Axis, Effect, EditOp};
 use crate::looks::Look;
 use crate::import::Report as ImportReport;
-use crate::print::{Paper, PrintLayout};
+use crate::print::{Paper, PrintLayout, PrintSize};
 
 pub fn look(l: &Look) -> String {
     match l {
@@ -242,6 +242,11 @@ pub fn print_layout(l: &PrintLayout) -> String {
         PrintLayout::FullPage => tr!("print-layout-full"),
         other => other.label().to_owned(),
     }
+}
+
+/// `PrintSize::label` with the language's decimal separator.
+pub fn print_size(s: &PrintSize) -> String {
+    crate::locale::decimal(&s.label())
 }
 
 /// `Paper::describe` in the language of the window.

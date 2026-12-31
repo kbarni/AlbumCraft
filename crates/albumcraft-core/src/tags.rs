@@ -192,6 +192,7 @@ pub fn rename(store: &mut Store, from: &str, to: &str) -> Result<Vec<String>, St
         // a group with no pictures keeps existing under its new name
         store.tag_parents.insert(target.clone(), String::new());
     }
+    store.tag_renamed_in_smart_albums(from, &target);
     changed.sort();
     Ok(changed)
 }

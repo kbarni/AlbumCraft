@@ -280,6 +280,10 @@ pub struct Store {
     /// The format version it was saved in (`FORMAT_VERSION`; libraries saved before it was
     /// recorded read as this one).
     pub version: u32,
+    /// The folder the library file was in when it was last saved: when it is found in another
+    /// one, the paths follow it (`portable.rs`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub saved_in: String,
     pub roots: Vec<String>,
     /// Folders inside the roots that are left out (with everything under them).
     pub excluded: Vec<String>,
@@ -287,6 +291,9 @@ pub struct Store {
     #[serde(serialize_with = "without_samples")]
     pub meta: HashMap<String, Meta>,
     pub albums: Vec<Album>,
+    /// Saved searches shown as albums (`smart_albums.rs`); they stay on this computer.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_default")]
+    pub smart_albums: Vec<crate::smart_albums::SmartAlbum>,
     /// A folder's description (by folder path), shown under its name in the picture grid.
     pub folder_notes: HashMap<String, String>,
     /// A folder's caption (by folder path): one short line under its name in the sidebar and
@@ -298,7 +305,8 @@ pub struct Store {
     /// No longer used (a question of the two-version view, removed); kept so that older
     /// libraries load.
     pub dont_ask_end_2up: bool,
-    /// Last used print layout, fit, border, text, copies and printer.
+    /// Last used print layout or size, the sizes added, fit, border, text, copies and printer.
+    #[serde(deserialize_with = "or_default")]
     pub print: crate::print::PrintSettings,
     /// Appearance: "system", "light" or "dark".
     pub theme: String,
@@ -330,6 +338,11 @@ pub struct Store {
     /// Exported copies keep the original's colour space and profile (Display P3, Adobe RGB…)
     /// instead of sRGB (`export::Options.original_colours`). Emailed copies are always sRGB.
     pub export_original_colours: bool,
+    /// Copies in a format (`export::FORMATS`) keep the whole picture, with `export_padding`
+    /// around it, instead of being cropped to the shape.
+    pub export_fit: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub export_padding: crate::framing::Padding,
     /// Written into exported and emailed copies (EXIF Artist and Copyright) when not empty.
     pub export_creator: String,
     pub export_copyright: String,
@@ -644,6 +657,7 @@ impl Store {
             notes: self.export_notes,
             original_colours: self.export_original_colours,
             format: None,
+            padding: None,
         }
     }
 }
@@ -652,10 +666,12 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             version: FORMAT_VERSION,
+            saved_in: String::new(),
             roots: vec![],
             excluded: vec![],
             meta: HashMap::new(),
             albums: vec![],
+            smart_albums: vec![],
             folder_notes: HashMap::new(),
             folder_captions: HashMap::new(),
             thumb_size: 120.0,
@@ -674,6 +690,8 @@ impl Default for Store {
             export_exif: true,
             export_notes: true,
             export_original_colours: false,
+            export_fit: false,
+            export_padding: Default::default(),
             export_creator: String::new(),
             export_copyright: String::new(),
             export_signature: Default::default(),
@@ -1026,6 +1044,14 @@ fn write_location(path: &Path, folder: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// The library file in `folder` (None: the app's data folder).
+pub fn library_file_in(folder: Option<&Path>) -> Option<PathBuf> {
+    match folder {
+        Some(f) => Some(f.join(LIBRARY_FILE)),
+        None => default_store_path(),
+    }
+}
+
 /// What moving the library to another folder did.
 #[derive(Debug, PartialEq)]
 pub enum Relocated {
@@ -1180,6 +1206,7 @@ impl Store {
                         store.rename_log_unreadable.push(r);
                     }
                 }
+                store.follow_library(path);
                 store.sanitize();
                 Loaded::Store(Box::new(store))
             }
@@ -1199,7 +1226,7 @@ impl Store {
     /// Bring values that a hand-edited or damaged file could hold back into range.
     pub fn sanitize(&mut self) {
         self.thumb_size = if self.thumb_size.is_finite() { self.thumb_size.clamp(64.0, 256.0) } else { 120.0 };
-        self.print.copies = self.print.copies.clamp(1, 99);
+        self.print.sanitize();
         for m in self.meta.values_mut() {
             m.upgrade();
         }
@@ -1219,8 +1246,14 @@ impl Store {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = self.snapshot()?;
+        let bytes = self.snapshot_for(path)?;
         write_library(path, &bytes)
+    }
+
+    /// `snapshot`, to be written to `path`: the library notes which folder it is in.
+    pub fn snapshot_for(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+        self.note_library_folder(path);
+        self.snapshot()
     }
 
     /// The library as compact JSON, dropping notes that became empty. Quick next to writing it:
@@ -1330,6 +1363,12 @@ impl Store {
             let rest = Path::new(k).strip_prefix(from).ok()?;
             Some(if rest.as_os_str().is_empty() { to.to_string() } else { Path::new(to).join(rest).to_string_lossy().into_owned() })
         };
+        self.rename_paths(&new_path);
+        crate::video::sync_posters(&self.meta);
+    }
+
+    /// Everything noted under a path takes the one `new_path` gives for it (None: it stays).
+    pub(crate) fn rename_paths(&mut self, new_path: &dyn Fn(&str) -> Option<String>) {
         fn rekey<V>(m: &mut HashMap<String, V>, f: &dyn Fn(&str) -> Option<String>) {
             let hit: Vec<String> = m.keys().filter(|k| f(k).is_some()).cloned().collect();
             for k in hit {
@@ -1345,21 +1384,20 @@ impl Store {
                 }
             }
         }
-        rekey(&mut self.meta, &new_path);
-        rekey(&mut self.folder_notes, &new_path);
-        rekey(&mut self.folder_captions, &new_path);
-        rekey(&mut self.xmp_seen, &new_path);
-        rekey(&mut self.xmp_recovered, &new_path);
+        rekey(&mut self.meta, new_path);
+        rekey(&mut self.folder_notes, new_path);
+        rekey(&mut self.folder_captions, new_path);
+        rekey(&mut self.xmp_seen, new_path);
+        rekey(&mut self.xmp_recovered, new_path);
         for a in &mut self.albums {
-            relist(&mut a.keys, &new_path);
+            relist(&mut a.keys, new_path);
         }
-        relist(&mut self.roots, &new_path);
-        relist(&mut self.excluded, &new_path);
-        relist(&mut self.faces_excluded, &new_path);
-        relist(&mut self.imported_ini, &new_path);
-        relist(&mut self.unstacked, &new_path);
-        relist(&mut self.stack_covers, &new_path);
-        crate::video::sync_posters(&self.meta);
+        relist(&mut self.roots, new_path);
+        relist(&mut self.excluded, new_path);
+        relist(&mut self.faces_excluded, new_path);
+        relist(&mut self.imported_ini, new_path);
+        relist(&mut self.unstacked, new_path);
+        relist(&mut self.stack_covers, new_path);
     }
 
     /// Files were renamed on disk, (old path, new path) each, all at once: the notes of each
@@ -2143,7 +2181,7 @@ mod store_tests {
         s.save_to(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!text.contains("star") && text.contains("\"flag\":\"pick\""));
+        assert!(!text.contains("\"star\"") && text.contains("\"flag\":\"pick\""));
     }
 
     #[test]
