@@ -121,6 +121,12 @@ impl Store {
                 *folder = n;
             }
         }
+        // renames that can still be undone, when both names moved
+        for d in self.rename_log.iter_mut().flat_map(|r| &mut r.moves) {
+            if let (Some(from), Some(to)) = (new_path(&d.from), new_path(&d.to)) {
+                (d.from, d.to) = (from, to);
+            }
+        }
         self.saved_in = text(&new);
         true
     }
@@ -165,6 +171,27 @@ mod tests {
     fn load(path: &Path) -> Store {
         let Loaded::Store(s) = Store::load_from(path) else { panic!("not loaded") };
         *s
+    }
+
+    #[test]
+    fn a_batch_rename_can_be_undone_after_the_folder_moved() {
+        use crate::rename_tx::{undo_check, Done, Ident, Record};
+        let d = temp("rename-log");
+        let (old, new) = (d.join("Photos"), d.join("Moved"));
+        let b = picture(&old.join("b.jpg"));
+        let mut s = Store { roots: vec![text(&old)], ..Default::default() };
+        s.meta.insert(b.clone(), noted("b"));
+        let ident = Ident::of(Path::new(&b)).unwrap();
+        let elsewhere = Done { from: text(&d.join("Other/x.jpg")), to: text(&d.join("Other/y.jpg")), ident: ident.clone(), sidecar: false };
+        s.rename_log.push(Record { id: "t".into(), moves: vec![Done { from: text(&old.join("a.jpg")), to: b, ident, sidecar: false }], ..Default::default() });
+        s.rename_log.push(Record { id: "u".into(), moves: vec![elsewhere.clone()], ..Default::default() });
+        s.save_to(&old.join(LIBRARY_FILE)).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let back = load(&new.join(LIBRARY_FILE));
+        let Ok(moves) = undo_check(&back.rename_log, "t", false, &|k| back.meta.contains_key(k)) else { panic!("can't be undone") };
+        assert_eq!((moves[0].from.clone(), moves[0].to.clone()), (text(&new.join("b.jpg")), text(&new.join("a.jpg"))));
+        assert_eq!(back.rename_log[1].moves, vec![elsewhere], "a folder that stayed");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

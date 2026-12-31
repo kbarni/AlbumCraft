@@ -56,6 +56,10 @@ trash = "5.3"
 # synthetic HEIC files for heif.rs's tests
 craft-heif = { workspace = true, features = ["test-support"] }
 
+# a rename that never replaces a file (renameat2 RENAME_NOREPLACE, renamex_np RENAME_EXCL), without unsafe code of ours
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
 # Simple MAPI for Email (mail.rs): the same windows crate version as the app's printing
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Mapi"] }

@@ -45,6 +45,10 @@ mod portable;
 pub mod print;
 pub mod raw;
 pub mod remote;
+pub mod rename;
+pub mod rename_tx;
+#[cfg(test)]
+mod rename_audit_tests;
 pub mod immich;
 pub mod slides;
 pub mod smart_albums;
