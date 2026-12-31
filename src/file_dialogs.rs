@@ -143,11 +143,15 @@ impl App {
                 self.dirty = true;
             }
             // not while the library must not be saved (Settings shows the button disabled then)
-            FileJob::LibraryLocation if self.persist => self.relocate_library(Some(path)),
+            FileJob::LibraryLocation if self.persist => {
+                if !self.first_start_location(&path) {
+                    self.relocate_library(Some(path));
+                }
+            }
             FileJob::LibraryLocation => {}
             FileJob::HotFolder => self.set_hot_folder(&text),
             FileJob::LibraryFolder => {
-                if !self.add_folder_to_dialog(&text) {
+                if !self.add_folder_to_dialog(&text) && !self.add_folder_to_first_start(&text) {
                     self.add_library_folder_at(&text);
                 }
             }

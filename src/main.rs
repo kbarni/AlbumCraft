@@ -18,6 +18,7 @@ mod face_boxes;
 mod faces_view;
 mod file_actions;
 mod file_dialogs;
+mod first_start;
 mod folder_dates;
 mod folder_tree;
 mod folders_view;
@@ -47,6 +48,7 @@ mod settings_view;
 mod shell;
 mod slides;
 mod slideshow_view;
+mod smart_albums_view;
 mod stacks_view;
 mod tags_view;
 mod theme;
@@ -60,7 +62,7 @@ mod xmp_view;
 // modules are used here under the same names (`crate::library`, `crate::imaging`, …).
 // `online`, `print` and `slides` above add the window's parts (map tiles as textures, printers,
 // music) to the core modules of the same name.
-pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, framing, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, lut, luts, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
+pub use albumcraft_core::{ai, analysis, auto, catalogue, cms, collage, commands, control, decor, develop, exifinfo, export, face_groups, faces, files, fonts, framing, gallery, geometry, geo, geotag, imaging, immich, import, library, locale, looks, lut, luts, mail, mcp, movie, msg, raw, remote, rename, rename_tx, smart_albums, smart_search, stacks, tag_proposals, tags, taken, steps, thumbcache, video, xmp, xmp_sync};
 
 use std::path::PathBuf;
 
@@ -203,6 +205,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     display::use_x11_if_wayland_is_gone(&mut options, trace);
+    graphics::skip_indirect_validation(&mut options);
     graphics::prefer_dx12_on_windows(&mut options, trace);
     let mut stage = "window setup";
     let result = eframe::run_native(

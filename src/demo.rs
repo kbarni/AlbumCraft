@@ -116,7 +116,16 @@ impl App {
         if shot_view == "print" && self.photos.len() > 5 {
             self.selection = [0usize, 1, 2, 3, 5].into_iter().collect();
             self.store.print.layout = crate::print::PrintLayout::Cm9x13;
+            // ALBUMCRAFT_SHOT_SIZES: with sizes added, and one being typed in
+            let sizes = std::env::var_os("ALBUMCRAFT_SHOT_SIZES").is_some();
+            if sizes {
+                self.store.print.add_size(crate::print::PrintSize::cm(3.5, 4.5));
+                self.store.print.add_size(crate::print::PrintSize::inches(4.0, 6.0));
+            }
             self.open_print();
+            if let Some(ps) = self.print.as_mut().filter(|_| sizes) {
+                ps.new_size = Some(crate::print::PrintSize::cm(12.5, 17.5));
+            }
         }
         if matches!(shot_view.as_str(), "collage" | "sheet") && self.photos.len() > 12 {
             self.selection = (0..12usize).collect();
@@ -222,6 +231,11 @@ impl App {
                 e.dest = "/home/ana/Pictures/Exports".into();
                 // ALBUMCRAFT_SHOT_FORMAT=<id>: a platform's format chosen (`export::FORMATS`)
                 e.format = std::env::var("ALBUMCRAFT_SHOT_FORMAT").ok().and_then(|f| crate::export::Format::by_id(&f));
+                // ALBUMCRAFT_SHOT_FIT=<percent>: the whole picture in it, with that margin
+                if let Some(m) = std::env::var("ALBUMCRAFT_SHOT_FIT").ok().and_then(|m| m.parse::<f32>().ok()) {
+                    self.store.export_fit = true;
+                    self.store.export_padding.margin = m / 100.0;
+                }
             }
         }
         if shot_view == "gallery" {
@@ -449,6 +463,28 @@ impl App {
                 eprintln!("dates check: {} {heads:?}", if ok { "ok" } else { "WRONG" });
             }
         }
+        if matches!(shot_view.as_str(), "smart" | "smart-new" | "smart-edit") {
+            // a smart album shown; one being named; the search of one being changed
+            let tags = ["Sea", "Beach", "Sunset"];
+            for id in 0..self.photos.len() {
+                let k = self.photos[id].key.clone();
+                self.store.meta.entry(k).or_default().tags = vec![tags[id % tags.len()].into()];
+            }
+            use crate::smart_albums::{SavedSearch, Term};
+            let id = self.store.add_smart_album("Days at the sea", SavedSearch { terms: vec![Term::Tag("Sea".into())], hide_rejects: true, ..Default::default() });
+            self.store.add_smart_album("Best portraits", SavedSearch { min_rating: 4, ..Default::default() });
+            self.selection.clear();
+            self.list_rev += 1;
+            match shot_view.as_str() {
+                "smart" => self.show_smart(id),
+                "smart-edit" => self.edit_smart(id),
+                _ => {
+                    self.search_terms = vec![SearchTerm::Tag("Sunset".into())];
+                    self.filter.picks = true;
+                    self.ask_smart_album();
+                }
+            }
+        }
         if shot_view == "cached" {
             // the catalogue cache is shown until the first scan's result, never after it
             let folders = library::sample_folders();
@@ -591,6 +627,13 @@ impl App {
                 f.email = "demo@immich.app".into();
                 f.password = "demo".into();
             }
+        }
+        if shot_view == "firststart" {
+            self.dialog = Some(Dialog::FirstStart(crate::first_start::FirstStart {
+                roots: ["/home/me/Pictures", "/media/me/Photos/Family"].map(String::from).to_vec(),
+                folder: Some("/home/me/Pictures".into()),
+                there: std::env::var_os("ALBUMCRAFT_SHOT_THERE").is_some(),
+            }));
         }
         if shot_view == "maps" {
             self.dialog = Some(Dialog::OnlineMaps);

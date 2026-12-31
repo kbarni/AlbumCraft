@@ -47,6 +47,10 @@ pub trait Library {
     fn relocate(&mut self, store: &mut Store, folder: Option<PathBuf>) -> Result<library::Relocated, String>;
     /// Use the library already saved in `folder` (None: the app's data folder) from now on.
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String>;
+    /// There is a library file in `folder` (None: the app's data folder).
+    fn library_in(&self, folder: Option<&Path>) -> bool;
+    /// The folder to propose at the first start: the system's Pictures folder, if it is there.
+    fn suggested_folder(&self) -> Option<String>;
     /// A save is still being written.
     fn saving(&self) -> bool;
     /// The result of the last save once it is finished (`wait`: wait for it).
@@ -404,7 +408,10 @@ impl Library for LocalLibrary {
     fn save(&mut self, store: &mut Store, now: bool) {
         let job = library::store_path()
             .ok_or_else(|| tr!("backend-no-data-dir"))
-            .and_then(|path| Ok((path, store.snapshot()?)));
+            .and_then(|path| {
+                let bytes = store.snapshot_for(&path)?;
+                Ok((path, bytes))
+            });
         match job {
             Ok((path, bytes)) if now => self.saved = Some(library::write_library(&path, &bytes)),
             Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || library::write_library(&path, &bytes))),
@@ -414,12 +421,26 @@ impl Library for LocalLibrary {
 
     fn relocate(&mut self, store: &mut Store, folder: Option<PathBuf>) -> Result<library::Relocated, String> {
         self.finish_saving();
-        library::relocate_library(&store.snapshot()?, folder.as_deref())
+        let path = library::library_file_in(folder.as_deref()).ok_or_else(|| tr!("backend-no-data-dir"))?;
+        library::relocate_library(&store.snapshot_for(&path)?, folder.as_deref())
     }
 
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String> {
         self.finish_saving();
         library::open_library_in(folder.as_deref())
+    }
+
+    fn library_in(&self, folder: Option<&Path>) -> bool {
+        match folder {
+            Some(f) => f.join(library::LIBRARY_FILE).exists(),
+            None => library::default_store_path().is_some_and(|p| p.exists()),
+        }
+    }
+
+    fn suggested_folder(&self) -> Option<String> {
+        // some systems name the home folder when there is no Pictures folder: far too much to scan
+        let dir = dirs::picture_dir().filter(|d| d.is_dir() && Some(d) != dirs::home_dir().as_ref())?;
+        Some(dir.to_string_lossy().into_owned())
     }
 
     fn saving(&self) -> bool {

@@ -5,7 +5,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::app::*;
 use crate::library::Done;
-use crate::print::{self, BorderStyle, CaptionMode, Paper, PrintLayout, PrinterChoice};
+use crate::print::{self, BorderStyle, CaptionMode, Paper, PrintLayout, PrintSize, PrinterChoice};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -25,6 +25,8 @@ pub struct PrintState {
     pub paper_sizes: Vec<String>,
     pub page: usize,
     pub show_options: bool,
+    /// "Add a size…" is open, with the size being typed in.
+    pub new_size: Option<PrintSize>,
     /// pages sent so far / total, while a print job runs
     pub job: Option<(Arc<AtomicUsize>, usize)>,
     /// The chosen printer's driver profiles (`print::driver_profiles`), once read: for which
@@ -72,6 +74,7 @@ impl App {
             paper_sizes,
             page: 0,
             show_options: false,
+            new_size: None,
             job: None,
             colours: None,
             colours_rx: None,
@@ -198,40 +201,7 @@ impl App {
                     ui.label(RichText::new(tr!("print-page-layout")).size(16.0).color(t().text_weak));
                     ui.add_space(6.0);
                     let paper = self.print.as_ref().map(|p| p.paper).unwrap_or_else(Paper::a4);
-                    let mut chosen = None;
-                    egui::Grid::new("print_layouts").num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
-                        for (i, layout) in PrintLayout::ALL.iter().enumerate() {
-                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(80.0, 78.0), Sense::click());
-                            let p = ui.painter();
-                            let selected = self.store.print.layout == *layout;
-                            let icon = Rect::from_min_size(rect.min + egui::vec2(10.0, 2.0), egui::vec2(60.0, 54.0));
-                            p.rect_filled(icon, 4, if selected { t().select_bg } else if resp.hovered() { t().surface_hover } else { t().surface });
-                            p.rect_stroke(icon, 4, Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t().accent } else { t().border_strong }), StrokeKind::Inside);
-                            // a tiny sheet with the real grid of prints for the current paper
-                            let s = 44.0 / paper.sheet_w.max(paper.sheet_h);
-                            let sheet = Rect::from_center_size(icon.center(), egui::vec2(paper.sheet_w * s, paper.sheet_h * s));
-                            p.rect_filled(sheet, 0, Color32::WHITE);
-                            p.rect_stroke(sheet, 0, Stroke::new(1.0, t().text_weak), StrokeKind::Inside);
-                            for c in print::page_cells(&paper, *layout) {
-                                let r = Rect::from_min_size(sheet.min + egui::vec2((paper.area_x + c.x) * s, (paper.area_y + c.y) * s), egui::vec2(c.w * s, c.h * s));
-                                p.rect_filled(r.shrink(0.5), 0, t().accent);
-                            }
-                            p.text(rect.center_bottom() - egui::vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, crate::labels::print_layout(layout), egui::FontId::proportional(12.5), t().text);
-                            if resp.clicked() {
-                                chosen = Some(*layout);
-                            }
-                            if i % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                    if let Some(l) = chosen {
-                        self.store.print.layout = l;
-                        self.dirty = true;
-                        if let Some(ps) = self.print.as_mut() {
-                            ps.page = 0;
-                        }
-                    }
+                    self.print_sizes_ui(ui, &paper);
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.add(egui::Button::new(tr!("print-shrink")).selected(!self.store.print.crop)).on_hover_text(tr!("print-shrink-hint")).clicked() {
@@ -345,6 +315,120 @@ impl App {
             });
     }
 
+    /// The page layouts and the sizes the user added, each as a tiny sheet; under them, adding
+    /// a size.
+    fn print_sizes_ui(&mut self, ui: &mut egui::Ui, paper: &Paper) {
+        let settings = &self.store.print;
+        // a page layout, or an added size
+        let tiles: Vec<(PrintLayout, Option<PrintSize>)> =
+            PrintLayout::ALL.iter().map(|l| (*l, None)).chain(settings.sizes.iter().map(|s| (settings.layout, Some(*s)))).collect();
+        let current = (settings.layout, settings.size);
+        let (mut chosen, mut removed) = (None, None);
+        egui::Grid::new("print_layouts").num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+            for (i, &(layout, size)) in tiles.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(80.0, 78.0), Sense::click());
+                let p = ui.painter();
+                let selected = (layout, size) == current;
+                let icon = Rect::from_min_size(rect.min + egui::vec2(10.0, 2.0), egui::vec2(60.0, 54.0));
+                p.rect_filled(icon, 4, if selected { t().select_bg } else if resp.hovered() { t().surface_hover } else { t().surface });
+                p.rect_stroke(icon, 4, Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t().accent } else { t().border_strong }), StrokeKind::Inside);
+                // a tiny sheet with the real grid of prints for the current paper
+                let s = 44.0 / paper.sheet_w.max(paper.sheet_h);
+                let sheet = Rect::from_center_size(icon.center(), egui::vec2(paper.sheet_w * s, paper.sheet_h * s));
+                p.rect_filled(sheet, 0, Color32::WHITE);
+                p.rect_stroke(sheet, 0, Stroke::new(1.0, t().text_weak), StrokeKind::Inside);
+                for c in print::cells_of(paper, size.map_or_else(|| layout.size_mm(), |s| Some(s.mm()))) {
+                    let r = Rect::from_min_size(sheet.min + egui::vec2((paper.area_x + c.x) * s, (paper.area_y + c.y) * s), egui::vec2(c.w * s, c.h * s));
+                    p.rect_filled(r.shrink(0.5), 0, t().accent);
+                }
+                let name = size.map_or_else(|| crate::labels::print_layout(&layout), |s| crate::labels::print_size(&s));
+                p.text(rect.center_bottom() - egui::vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.5), t().text);
+                if let Some(size) = size {
+                    // its corner takes an added size away again
+                    let corner = Rect::from_center_size(icon.right_top() + egui::vec2(-2.0, 4.0), egui::vec2(18.0, 18.0));
+                    let x = ui.interact(corner, resp.id.with("remove"), Sense::click()).on_hover_text(tr!("print-size-remove"));
+                    if resp.hovered() || x.hovered() || selected {
+                        let p = ui.painter();
+                        p.circle_filled(corner.center(), 8.0, if x.hovered() { t().accent } else { t().text_weak });
+                        p.text(corner.center(), egui::Align2::CENTER_CENTER, icons::CLOSE, egui::FontId::proportional(10.0), Color32::WHITE);
+                    }
+                    if x.clicked() {
+                        removed = Some(size);
+                    }
+                }
+                if resp.clicked() {
+                    chosen = Some((layout, size));
+                }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+        let before = self.store.print.size_mm();
+        let settings = &mut self.store.print;
+        if let Some(size) = removed {
+            settings.remove_size(size);
+            self.dirty = true;
+        } else if let Some((layout, size)) = chosen {
+            (settings.layout, settings.size) = (layout, size);
+            self.dirty = true;
+        }
+        if let Some(size) = settings.size
+            && print::too_large(paper, size.mm())
+        {
+            ui.label(RichText::new(tr!("print-size-too-large")).size(12.0).color(t().text));
+        }
+        self.print_add_size_ui(ui);
+        if self.store.print.size_mm() != before
+            && let Some(ps) = self.print.as_mut()
+        {
+            ps.page = 0;
+        }
+    }
+
+    /// "Add a size…": a list of usual sizes, or a width and height in cm or inches.
+    fn print_add_size_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(ps) = self.print.as_mut() else { return };
+        ui.add_space(4.0);
+        if ui.add(egui::Button::new(format!("{} {}", icons::ADD, tr!("print-size-add"))).selected(ps.new_size.is_some())).clicked() {
+            ps.new_size = if ps.new_size.is_some() { None } else { Some(PrintSize::cm(15.0, 20.0)) };
+        }
+        let Some(new) = ps.new_size.as_mut() else { return };
+        let mut add = None;
+        egui::Frame::new().fill(t().surface).inner_margin(egui::Margin::same(8)).corner_radius(4).show(ui, |ui| {
+            egui::ComboBox::from_id_salt("print_more_sizes").width(220.0).selected_text(tr!("print-size-usual")).show_ui(ui, |ui| {
+                for s in print::MORE_SIZES.iter().filter(|s| !self.store.print.sizes.contains(s)) {
+                    if ui.selectable_label(false, crate::labels::print_size(s)).clicked() {
+                        add = Some(*s);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(tr!("print-size-own"));
+            ui.horizontal(|ui| {
+                let (min, max) = PrintSize::limits(new.inches);
+                let side = |v| egui::DragValue::new(v).range(min..=max).speed(0.1).max_decimals(1);
+                ui.add(side(&mut new.w));
+                ui.label("x");
+                ui.add(side(&mut new.h));
+                for (inches, unit) in [(false, "cm"), (true, "in")] {
+                    if ui.selectable_label(new.inches == inches, unit).clicked() && new.inches != inches {
+                        *new = new.in_unit(inches);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            if ui.button(tr!("print-size-add-own")).clicked() {
+                add = Some(*new);
+            }
+        });
+        if let Some(size) = add {
+            self.store.print.add_size(size);
+            self.dirty = true;
+            ps.new_size = None;
+        }
+    }
+
     fn print_bottom_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("print_bottom")
             .frame(egui::Frame::new().fill(t().toolbar_bg).inner_margin(egui::Margin::symmetric(12, 8)))
@@ -402,7 +486,7 @@ impl App {
     pub fn print_grades(&mut self) -> Vec<(usize, String, f32, u8)> {
         let Some(ps) = self.print.as_ref() else { return vec![] };
         let (paper, ids) = (ps.paper, ps.ids.clone());
-        let cells = print::page_cells(&paper, self.store.print.layout);
+        let cells = print::cells_of(&paper, self.store.print.size_mm());
         let Some(cell) = cells.first().copied() else { return vec![] };
         let settings = self.store.print.clone();
         let mut out = vec![];
@@ -453,7 +537,7 @@ impl App {
         let Some(ps) = self.print.as_ref() else { return };
         let (paper, choice) = (ps.paper, ps.choice.clone());
         let settings = self.store.print.clone();
-        let cells = print::page_cells(&paper, settings.layout);
+        let cells = print::cells_of(&paper, settings.size_mm());
         let per_page = cells.len().max(1);
         let total = items.len().div_ceil(per_page);
         let jobs: Vec<(String, Vec<crate::imaging::EditOp>, String)> = items
@@ -511,7 +595,7 @@ impl App {
             let Some(ps) = self.print.as_ref() else { return };
             let paper = ps.paper;
             let settings = self.store.print.clone();
-            let cells = print::page_cells(&paper, settings.layout);
+            let cells = print::cells_of(&paper, settings.size_mm());
             let items = self.print_items();
             let per_page = cells.len().max(1);
             let pages = print::page_count(self.print.as_ref().map(|p| p.ids.len()).unwrap_or(0), settings.copies, per_page).max(1);
