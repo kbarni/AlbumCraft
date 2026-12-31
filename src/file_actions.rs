@@ -9,6 +9,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::library_view::{open_with_system, reveal_in_file_manager};
 use eframe::egui::{self, RichText};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// "Renamed a to b." / "Moved 3 pictures to Trip."
@@ -94,6 +95,10 @@ impl App {
         if keys.len() == 1 && ui.add(egui::Button::new(crate::color_icons::atoms(ui.ctx(), format!("{} {}", icons::EDIT, tr!("ctx-rename")), 13.5))).clicked() {
             let stem = Path::new(&key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             self.dialog = Some(Dialog::Rename { path: key.clone(), folder: false, name: stem, error: String::new() });
+            ui.close();
+        }
+        if ui.button(tr!("ctx-batch-rename")).on_hover_text(tr!("ctx-batch-rename-hint")).clicked() {
+            self.open_batch_rename(keys.clone());
             ui.close();
         }
         if ui.button(tr!("ctx-move")).clicked() {
@@ -217,6 +222,11 @@ impl App {
             self.dialog = Some(Dialog::Rename { path: f.path.clone(), folder: true, name: f.name.clone(), error: String::new() });
             ui.close();
         }
+        if !ids.is_empty() && ui.button(tr!("folder-batch-rename")).on_hover_text(tr!("ctx-batch-rename-hint")).clicked() {
+            let keys = ids.iter().filter_map(|&id| self.photos.get(id)).map(|p| p.key.clone()).collect();
+            self.open_batch_rename(keys);
+            ui.close();
+        }
         if ui.button(tr!("folder-move")).clicked() {
             self.dialog = Some(Dialog::MoveTo { what: Moving::Folder(f.path.clone()), filter: String::new(), error: String::new() });
             ui.close();
@@ -302,15 +312,27 @@ impl App {
     /// new paths before the rescan, so it keeps their thumbnails, the selection and the open
     /// picture.
     pub fn paths_moved(&mut self, pairs: &[(String, String)]) {
+        // files by their exact old path; only folder moves need a look at every path under them
+        // (a batch rename of thousands of files in a large library stays one look-up per picture)
+        let exact: HashMap<&str, &str> = pairs.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
+        let known: std::collections::HashSet<&Path> = self.folders.iter().flat_map(|f| Path::new(&f.path).ancestors()).collect();
+        let folders: Vec<&(String, String)> = pairs.iter().filter(|(from, _)| known.contains(Path::new(from))).collect();
         let new_path = |k: &str| -> Option<String> {
-            pairs.iter().find_map(|(from, to)| {
+            if let Some(to) = exact.get(k) {
+                return Some(to.to_string());
+            }
+            folders.iter().find_map(|(from, to)| {
                 let rest = Path::new(k).strip_prefix(from).ok()?;
                 Some(if rest.as_os_str().is_empty() { to.clone() } else { Path::new(to).join(rest).to_string_lossy().into_owned() })
             })
         };
-        for id in 0..self.photos.len() {
-            let Some(n) = new_path(&self.photos[id].key) else { continue };
-            self.key_index.remove(&self.photos[id].key);
+        // all old keys out before any new one goes in: in a swap (a → b, b → a) a new key is
+        // another picture's old one
+        let renamed: Vec<(usize, String)> = (0..self.photos.len()).filter_map(|id| Some((id, new_path(&self.photos[id].key)?))).collect();
+        for (id, _) in &renamed {
+            self.key_index.remove(&self.photos[*id].key);
+        }
+        for (id, n) in renamed {
             self.key_index.insert(n.clone(), id);
             self.photos[id].name = name_of(&n);
             self.photos[id].key = n;
@@ -325,6 +347,15 @@ impl App {
             if let Some(n) = new_path(key) {
                 *key = n;
             }
+        }
+        // an open stack stays open under its cover's new name (a swap: every old name out first)
+        let open: Vec<(String, String)> = self.open_stacks.iter().filter_map(|k| Some((k.clone(), new_path(k)?))).collect();
+        for (from, _) in &open {
+            self.open_stacks.remove(from);
+        }
+        if !open.is_empty() {
+            self.open_stacks.extend(open.into_iter().map(|(_, to)| to));
+            self.stacks_rev += 1;
         }
         self.list_rev += 1;
     }
