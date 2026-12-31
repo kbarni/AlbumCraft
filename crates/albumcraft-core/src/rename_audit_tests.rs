@@ -282,6 +282,9 @@ fn host_without_library_cannot_move_files() {
         fn folders(&self) -> &[Folder] {
             &[]
         }
+        fn smart_pictures(&mut self, _: u32) -> Vec<usize> {
+            vec![]
+        }
         fn find(&self, _: &str) -> Option<usize> {
             None
         }
