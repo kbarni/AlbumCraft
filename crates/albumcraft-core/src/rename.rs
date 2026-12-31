@@ -1738,6 +1738,7 @@ mod tests {
         fn photos(&self) -> &[crate::library::Photo] { &self.host.photos }
         fn folders(&self) -> &[crate::library::Folder] { &self.host.folders }
         fn find(&self, key: &str) -> Option<usize> { self.host.find(key) }
+        fn smart_pictures(&mut self, id: u32) -> Vec<usize> { self.host.smart_pictures(id) }
         fn rescan(&mut self) { self.host.rescan(); }
         fn file_gps(&mut self) -> &HashMap<String, Option<crate::geo::LatLon>> { self.host.file_gps() }
         fn library_file(&self) -> Option<PathBuf> { Some(self.host.path.clone()) }
