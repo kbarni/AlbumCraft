@@ -404,7 +404,7 @@ impl App {
 
     /// Keep `place_terms` up to date: only pictures whose position is new or moved are looked up
     /// (the city lookup takes a few microseconds each).
-    fn refresh_place_terms(&mut self) {
+    pub(crate) fn refresh_place_terms(&mut self) {
         let key = (self.list_rev, self.geo.gps_rev, self.photos.len());
         if self.geo.place_key == Some(key) {
             return;

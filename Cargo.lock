@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "albumcraft-core",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-ai"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "craft-atomic",
  "dirs",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "albumcraft-ai",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-edit"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "albumcraft-immich"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7443,8 +7443,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b7fb58561a792bc237628ba0792e332de418fefe145f13b5ed8201e6d52f58"
 dependencies = [
  "android_system_properties",
  "arrayvec",

@@ -20,7 +20,7 @@ crates/albumcraft-edit/src/   the edit pipeline only: no files, no threads of it
   imaging.rs       EditOp, Effect, apply_all, sample pictures, copyable_edits
   develop.rs       Adjust sliders and the analysis behind the one-click fixes
   looks.rs         preset looks (built-in, and LUTs by id: `Look::Lut`)
-  framing.rs       a platform's format: the box of its shape, placed over faces / the subject, crop and scale
+  framing.rs       a platform's format: the box of its shape, placed over faces / the subject, crop and scale; or the whole picture on a background colour
   lut.rs           colour lookup tables: .cube and Hald CLUT reading, tetrahedral interpolation
   steps.rs         changing an edit list: one adjustment, look, straighten, perspective, crop per picture
   decor.rs         Effects tab: vignette, borders, shadow, text
@@ -33,6 +33,7 @@ crates/albumcraft-immich/src/ the HTTP client for an Immich server: address chec
 crates/albumcraft-core/src/   everything without a window (native: desktop app, later the server)
   immich.rs        an Immich server as the library: the engine (sync, notes as changes, caches); remote.rs: server keys read by the picture readers
   analysis.rs      the background analysis of the library (Analysis, on the Pool's background queue); the packs
+  smart_albums.rs  smart albums: the saved searches, following renamed tags and people; `Finder`: what matches a search (window and commands)
   smart_search.rs  smart search: the pack in use, ranking by text or by a picture
   tag_proposals.rs tags proposed from the search vectors; vocabulary.rs: the built-in words
   library.rs       Store (library.json), Meta/Album/Folder/Photo, .picasa.ini import, folder scan, background Pool
@@ -46,12 +47,14 @@ crates/albumcraft-core/src/   everything without a window (native: desktop app, 
   video.rs         videos through the FFmpeg libraries (feature `video`): size, length, date, GPS, frames, the Playback thread
   mail.rs          Email: small copies attached to a new message in the mail program (Windows: Simple MAPI, `unsafe`)
   online.rs        online map services (tiles on disk, place search), only when allowed
+  portable.rs      a library file found in another folder than it was saved in: its paths follow, when the pictures are there
   print.rs         print layouts and page rendering, the PDF writer; slides.rs: slideshow settings and motion
   collage.rs       collage styles and contact sheets: layouts, rendering, PDF / picture files
 src/                          the egui app (binary `albumcraft`)
   main.rs          entry point, --screenshot, --mcp; uses the core modules under their old names (crate::library, …)
   app.rs           App state + eframe update loop, screenshot capture
   dialogs.rs       the dialogs and the toast; demo.rs: the demo state behind --screenshot
+  first_start.rs   the first start's dialog: library folders and where to keep the notes, before anything is read
   backend.rs       the Library interface: how App reads pictures and saves notes (LocalLibrary)
   immich_library.rs the window's library: this computer's folders and an Immich server's pictures side by side (ImmichLibrary); immich_view.rs: sign-in dialog, show / hide the server, status
   shell.rs         library UI (top bar, sidebar, justified grid, selection bar, status bar)
@@ -61,6 +64,7 @@ src/                          the egui app (binary `albumcraft`)
   video_view.rs    the editor for a video (player, filmstrip, in / out points, thumbnail frame); player.rs: textures, clock, sound
   map_view.rs      Places map and "Set location" mode; basemap.rs: built-in world map
   search_box.rs    the library's search box and its suggestions
+  smart_albums_view.rs  smart albums: their pictures, sidebar rows, changing a search in the bar
   looks_like.rs    smart search in the window: the "Looks like" section and "More like this"
   proposals.rs     tag proposals in the window (info panel, Tags dialog)
   info_panel.rs    editor's info panel (properties, EXIF, location map, tags)

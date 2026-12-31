@@ -4,9 +4,10 @@ members = [".", "crates/albumcraft-edit", "crates/albumcraft-core", "crates/albu
 # plain `cargo build` / `cargo test` (as CI runs them) cover every crate
 default-members = [".", "crates/albumcraft-edit", "crates/albumcraft-core", "crates/albumcraft-ai", "crates/albumcraft-immich"]
 resolver = "3"
+exclude = ["vendor"]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kbarni/AlbumCraft"
@@ -139,6 +140,11 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io", "
 [target.'cfg(windows)'.dependencies]
 # the main display's colour profile (src/monitor.rs)
 windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+
+# wgpu-hal 30.0.1 with one change, for Intel Macs whose Metal compiler is older than their macOS
+# (issue #35; vendor/README.md). Remove once egui uses a wgpu release with gfx-rs/wgpu#10725.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]
 opt-level = 1

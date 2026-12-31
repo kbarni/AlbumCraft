@@ -201,6 +201,7 @@ mod tests {
             "albumcraft-0.6.0-linux-x86_64.flatpak",
             "albumcraft-0.6.0-linux-x86_64.tar.gz",
             "albumcraft-0.6.0-macos-arm64.dmg",
+            "albumcraft-0.6.0-macos-x86_64.dmg",
             "albumcraft-0.6.0-windows-x64.msi",
             "albumcraft-0.6.0-windows-x64-portable.zip",
             "SHA256SUMS.txt",
@@ -212,6 +213,7 @@ mod tests {
         let linux = Platform { os: Os::Linux, arch: Arch::X64 };
         let windows = Platform { os: Os::Windows, arch: Arch::X64 };
         let mac = Platform { os: Os::MacOs, arch: Arch::Arm64 };
+        let intel_mac = Platform { os: Os::MacOs, arch: Arch::X64 };
         for (platform, kind, file) in [
             (linux, K::AppImage, "albumcraft-0.6.0-linux-x86_64.AppImage"),
             (linux, K::Deb, "albumcraft-0.6.0-linux-x86_64.deb"),
@@ -220,6 +222,7 @@ mod tests {
             (windows, K::Msi, "albumcraft-0.6.0-windows-x64.msi"),
             (windows, K::PortableZip, "albumcraft-0.6.0-windows-x64-portable.zip"),
             (mac, K::Dmg, "albumcraft-0.6.0-macos-arm64.dmg"),
+            (intel_mac, K::Dmg, "albumcraft-0.6.0-macos-x86_64.dmg"),
         ] {
             let picked = craft_update::pick_asset(&release, &[APP.id], platform, &[kind]).map(|(a, _)| a.name.as_str());
             assert_eq!(picked, Some(file), "{kind:?}");
