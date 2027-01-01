@@ -42,6 +42,11 @@ impl App {
             self.folders_dialog(ctx, st);
             return;
         }
+        if let Some(Dialog::BatchRename(_)) = &self.dialog {
+            let Some(Dialog::BatchRename(st)) = self.dialog.take() else { return };
+            self.batch_rename_dialog(ctx, st);
+            return;
+        }
         if let Some(Dialog::DateTaken(_)) = &self.dialog {
             let Some(Dialog::DateTaken(st)) = self.dialog.take() else { return };
             self.date_dialog(ctx, st);
@@ -66,6 +71,7 @@ impl App {
             Dialog::Rename { folder: true, .. } => tr!("dialog-rename-folder"),
             Dialog::Rename { .. } => tr!("dialog-rename-picture"),
             Dialog::MoveTo { .. } => tr!("dialog-move"),
+            Dialog::BatchRename(_) => tr!("batch-rename-title"),
             Dialog::Movie { .. } => tr!("dialog-movie"),
             Dialog::About => tr!("dialog-about"),
             Dialog::OnlineMaps => tr!("dialog-online-maps"),
@@ -549,7 +555,7 @@ impl App {
                     });
                 }
                 // drawn by `settings_dialog` and `tag_manager_dialog`, before this one
-                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) | Dialog::FirstStart(_) => close = true,
+                Dialog::Settings { .. } | Dialog::ManageTags(_) | Dialog::Immich(_) | Dialog::DateTaken(_) | Dialog::Geotag(_) | Dialog::Folders(_) | Dialog::FirstStart(_) | Dialog::BatchRename(_) => close = true,
             }
         });
         // Esc, or a click beside the dialog: the same as Cancel

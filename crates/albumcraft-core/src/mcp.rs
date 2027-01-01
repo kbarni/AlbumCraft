@@ -50,7 +50,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write, cfg: &Config) -> std::
                 "protocolVersion": PROTOCOL,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "albumcraft", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "AlbumCraft photo library: search pictures, pick/reject and rate them, caption, tag and put them in albums, set where they were taken (find_place gives coordinates for a place name; search_photos filters by location), apply non-destructive edits (adjustments, looks, frames, text), preview the result as an image, and export pictures, web galleries or slideshow movies. Pictures are named by their key (file path) from search_photos. Original files are never changed.",
+                "instructions": "AlbumCraft photo library: search pictures, pick/reject and rate them, caption, tag and put them in albums, set where they were taken (find_place gives coordinates for a place name; search_photos filters by location), apply non-destructive edits (adjustments, looks, frames, text), preview the result as an image, and export pictures, web galleries or slideshow movies. Pictures are named by their key (file path) from search_photos. A picture's content is never rewritten (edits are kept apart); files are renamed, moved, trashed or given XMP notes only by the commands that say so, and a batch rename only after preview_rename, with the plan it gave, and can be undone with undo_rename.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": commands::specs().iter().map(|s| json!({
@@ -91,8 +91,12 @@ fn call(name: &str, args: &Value, cfg: &Config, headless: &mut Option<Headless>)
     let h = match headless.take() {
         Some(mut h) => match crate::library::Store::load_from(&cfg.library) {
             crate::library::Loaded::Store(s) => {
+                let mut s = *s;
+                // imports another process committed (or left half way) count from now on
+                let _ = crate::import_tx::recover(&cfg.library);
+                crate::import_tx::reconcile(&mut s, &cfg.library);
                 let rescan = s.roots != h.store.roots || s.excluded != h.store.excluded;
-                h.store = *s;
+                h.store = s;
                 if rescan {
                     commands::Host::rescan(&mut h);
                 }
@@ -105,10 +109,35 @@ fn call(name: &str, args: &Value, cfg: &Config, headless: &mut Option<Headless>)
     };
     let h = headless.insert(h);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commands::run(h, name, args))).unwrap_or_else(|_| Err("unexpected error".into()))?;
+    // the work is finished first (an import commits into the library's ledger), then what it
+    // committed is applied and the library saved once
+    let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome.finish())).unwrap_or_else(|_| Err("unexpected error".into()));
     if !commands::read_only(name) {
-        h.save()?;
+        after_change(h, &cfg.library, name, args)?;
     }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome.finish())).unwrap_or_else(|_| Err("unexpected error".into()))
+    reply
+}
+
+/// After a changing call: the library saved with what committed imports changed. A named import
+/// changes nothing in this process's copy, loaded before it ran (minutes ago for a large card):
+/// the file is not saved from that copy but given the import's commits as it is now, so what
+/// other windows and programs saved meanwhile stays, and the copy is read again from it.
+fn after_change(h: &mut Headless, library: &std::path::Path, name: &str, args: &Value) -> Result<(), String> {
+    let before = h.store.roots.clone();
+    let named_import = name == "import_pictures" && args.get("naming").is_some_and(|n| !n.is_null());
+    if named_import {
+        crate::import_tx::settle(library)?;
+        match crate::library::Store::load_from(library) {
+            crate::library::Loaded::Store(s) => h.store = *s,
+            crate::library::Loaded::Fresh => {}
+            crate::library::Loaded::Unreadable { error, .. } => return Err(format!("the library file can't be read ({error})")),
+        }
+    }
+    crate::import_tx::reconcile(&mut h.store, library);
+    if h.store.roots != before {
+        commands::Host::rescan(h);
+    }
+    if named_import { Ok(()) } else { h.save() }
 }
 
 fn tool_result(r: Result<Reply, String>) -> Value {
@@ -139,6 +168,39 @@ mod tests {
         let mut out = Vec::new();
         serve(std::io::Cursor::new(input), &mut out, cfg).unwrap();
         String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// A named import answered late: this process loaded the library before the import ran,
+    /// another process saved edits meanwhile (a note, another camera). After the call the file
+    /// has those edits and the import's commits, and so does this process's copy.
+    #[test]
+    fn a_named_import_keeps_what_others_saved_meanwhile() {
+        use crate::import_tx::tests as t;
+        let Ok(exe) = std::env::current_exe() else { return };
+        let d = t::temp("mcp-late");
+        let (card, library) = t::card(&d);
+        let dest = d.join("out");
+        // the call loads the library, then imports (its commits in the ledger)
+        let mut h = Headless::open(library.clone()).unwrap();
+        let req = t::request(&card, &dest);
+        let p = t::preview(&req, &t::lib_of(&h.store, &library, &dest));
+        let r = t::import_with(&library, &req, &t::approve(&p), &|a, b| crate::rename::rename_no_replace(a, b)).unwrap();
+        assert_eq!(r.committed.len(), 3);
+        // another process saved before the call's own save
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", "import_tx::tests::library_edit_child", "--ignored", "--test-threads=1"])
+            .env("ALBUMCRAFT_EDIT_LIBRARY", &library)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        after_change(&mut h, &library, "import_pictures", &json!({ "naming": { "mode": "camera" } })).unwrap();
+        for s in [h.store.clone(), t::open(&library), t::open(&library)] {
+            assert_eq!(t::caption_of(&s), Some("unrelated"));
+            assert!(s.camera_profiles.iter().any(|p| p.id == 9));
+            assert_eq!(s.camera_profiles.iter().find(|p| p.id == 7).and_then(|p| p.counter).map(|c| (c.cycle, c.frame)), Some((2, 1)));
+            assert!(t::has_root(&s.roots, &dest), "{:?}", s.roots);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
