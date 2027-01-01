@@ -1111,11 +1111,6 @@ struct Watch {
     /// The names in the destination the library keeps notes for, folded.
     claims: HashSet<String>,
     dirs: HashSet<String>,
-    /// How long listing the destination, and asking for single names in it, took last, and when
-    /// it was last listed (`arrived`).
-    listing: Option<std::time::Duration>,
-    asking: Option<std::time::Duration>,
-    listed: Option<std::time::Instant>,
 }
 
 /// A profile as numbering sees it (its history is only a record).
@@ -1150,7 +1145,7 @@ impl Watch {
             dirs.insert(d.to_string_lossy().into_owned());
         }
         // no file read yet: the first look reads it and compares it with the baseline
-        Watch { file: None, disk: cameras.baseline, planned: cameras.planned, claims: HashSet::new(), dirs, listing: None, asking: None, listed: None }
+        Watch { file: None, disk: cameras.baseline, planned: cameras.planned, claims: HashSet::new(), dirs }
     }
 
     /// The library file looked at again when it changed (the caller holds the writer lock): why
@@ -1197,36 +1192,23 @@ impl Watch {
     /// A file in the destination, not one of this capture's copies, that would share a name, a
     /// stack or an XMP sidecar with it (`import_plan::Taken`, the planner's rules).
     ///
-    /// The folder is listed when that is quick next to the copying (at most a tenth of the time
-    /// since it was last listed); else, a very large or slow folder, the names themselves are
-    /// asked for: every ending the library knows, as written, in lower and in upper case.
-    fn arrived(&mut self, dest: &Path, g: &IntentGroup, copied: &[Copied]) -> std::io::Result<Option<String>> {
+    /// The folder is listed for every capture, however large: a name can be spelled in more ways
+    /// (`.PnG`, `.Xmp`) than could be asked for one by one, and a folder's own date is too
+    /// coarse to tell that nothing came.
+    fn arrived(&self, dest: &Path, g: &IntentGroup, copied: &[Copied]) -> std::io::Result<Option<String>> {
         let taken = crate::import_plan::Taken::of(g.files.iter().map(|f| (crate::files::name_of(&f.to), f.sidecar)));
         let own: HashSet<String> = g.files.iter().map(|f| crate::files::name_of(&f.to)).collect();
         // one of the copies, its name spelled another way by the disk
         // (without file numbers, by its content, size and date)
         let ours = |name: &str| own.contains(name) || Ident::of(&dest.join(name)).is_some_and(|i| copied.iter().any(|c| i.same_file(&c.ident) || (i.ino == 0 && i.unchanged(&c.ident))));
-        let start = std::time::Instant::now();
-        let list = match (self.listing, self.listed) {
-            (Some(took), Some(when)) => took * 10 <= when.elapsed() || self.asking.is_some_and(|a| took <= a),
-            _ => true,
-        };
-        if !list {
-            let found = taken.likely().into_iter().find(|n| std::fs::symlink_metadata(dest.join(n)).is_ok() && !ours(n));
-            self.asking = Some(start.elapsed());
-            return Ok(found);
-        }
-        let mut found = None;
         for e in std::fs::read_dir(dest)? {
-            let name = e?.file_name().to_string_lossy().into_owned();
+            let name = e?.file_name();
+            let name = name.to_string_lossy();
             if taken.by(&name) && !ours(&name) {
-                found = Some(name);
-                break;
+                return Ok(Some(name.into_owned()));
             }
         }
-        self.listing = Some(start.elapsed());
-        self.listed = Some(std::time::Instant::now());
-        Ok(found)
+        Ok(None)
     }
 
     /// A capture committed: its counter moves on as `reconcile` moves it.
@@ -1504,10 +1486,21 @@ fn read_evidence(path: &Path, g: &IntentGroup) -> Result<Option<Vec<StagedFile>>
         Err(e) => return Err(crate::msg!("import-recover-evidence", "The record {path} of an import can't be read ({error}): its copies are kept.", path = path.display().to_string(), error = e.to_string()).into()),
     };
     let staged: Vec<StagedFile> = serde_json::from_slice(&bytes).map_err(|e| crate::msg!("import-recover-evidence", "The record {path} of an import can't be read ({error}): its copies are kept.", path = path.display().to_string(), error = e.to_string()).to_string())?;
+    let unusable = |why: &str| -> Result<Option<Vec<StagedFile>>, String> { Err(crate::msg!("import-recover-evidence", "The record {path} of an import can't be read ({error}): its copies are kept.", path = path.display().to_string(), error = why.to_string()).into()) };
     // each entry one of the capture's files, as the intent planned it
     let planned: HashMap<&str, &str> = g.files.iter().map(|f| (f.staging.as_str(), f.to.as_str())).collect();
     if staged.iter().any(|s| planned.get(s.staging.as_str()) != Some(&s.to.as_str())) {
-        return Err(crate::msg!("import-recover-evidence", "The record {path} of an import can't be read ({error}): its copies are kept.", path = path.display().to_string(), error = "files the import did not plan".to_string()).into());
+        return unusable("files the import did not plan");
+    }
+    // every file once: it is always written whole, so anything less proves nothing about the rest
+    let entries: HashSet<&str> = staged.iter().map(|s| s.staging.as_str()).collect();
+    if staged.len() != g.files.len() || entries.len() != planned.len() {
+        return unusable("not every file of the capture, once each");
+    }
+    // written when the files were made, then again when all of them were copied
+    let copied = staged.iter().filter(|s| s.ident.is_some()).count();
+    if (copied != 0 && copied != staged.len()) || staged.iter().any(|s| if s.ident.is_some() { s.sha1.is_empty() } else { s.made.is_none() }) {
+        return unusable("incomplete");
     }
     Ok(Some(staged))
 }
@@ -1518,6 +1511,11 @@ fn recover_one(live: &Path, intent: &Intent, library: &Path) -> Result<Vec<Strin
     let receipt_path = receipts_dir(library).join(format!("{}.json", intent.id));
     let commits = live_commits(live).map_err(|e| vec![e])?;
     let committed: HashSet<usize> = commits.iter().map(|c| c.group).collect();
+    // one after another, each capture once: with one missing, a capture that was imported would
+    // be taken for one that was not
+    if let Some(n) = commits.iter().enumerate().position(|(n, c)| c.seq != n) {
+        return Err(vec![crate::msg!("import-commit-unreadable", "The record {path} can't be read: look at it before removing it.", path = live.join(format!("c{n}.json")).display().to_string()).into()]);
+    }
     let mut taken = vec![];
     let mut kept: Vec<String> = vec![];
     let dest = Path::new(&intent.destination);
@@ -1561,6 +1559,12 @@ fn recover_one(live: &Path, intent: &Intent, library: &Path) -> Result<Vec<Strin
                 // holds: a copy of the card's file may be anyone's
                 None => {
                     let at = Path::new(&s.staging);
+                    // already under its final name, which no such record allows: not taken for
+                    // nothing copied
+                    if !done && s.made.is_some_and(|m| m.is_at(Path::new(&s.to))) {
+                        kept.push(unproven(&s.to));
+                        continue;
+                    }
                     if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
                         continue;
                     }
@@ -1984,6 +1988,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// Astra, third check: a capture's record that can be read but leaves a file out, has one
+    /// twice or has lost what proves the copies, and a commit's record gone: nothing is removed,
+    /// the import stays pending however often the library is opened, and with the record put
+    /// back recovery ends as it always did.
+    #[test]
+    fn an_incomplete_record_takes_nothing_back() {
+        // the third capture (a picture and its sidecar), both files named, not committed
+        let (dir, _card, library, live) = stopped_at("incomplete-record", 20);
+        let out = dir.join("out");
+        let names = listing(&out);
+        assert_eq!(names, ["DZZ3019998.jpg", "DZZ3019999.jpg", "DZZ3020001.jpg", "DZZ3020001.jpg.xmp"]);
+        let group = intent_of(&live).groups.iter().find(|g| g.files.len() == 2).unwrap().group;
+        let evidence = live.join(format!("s{group}.json"));
+        let commit = live.join("c0.json");
+        let whole: Vec<serde_json::Value> = read_json(&evidence).unwrap();
+        assert_eq!(whole.len(), 2);
+        let without = |field: &str, n: usize| {
+            let mut v = whole.clone();
+            v.iter_mut().take(n).for_each(|s| {
+                s.as_object_mut().unwrap().remove(field);
+            });
+            v
+        };
+        let damaged = [
+            (&evidence, Some(vec![])),
+            (&evidence, Some(vec![whole[0].clone()])),
+            (&evidence, Some(vec![whole[1].clone()])),
+            (&evidence, Some(vec![whole[0].clone(), whole[0].clone()])),
+            (&evidence, Some(vec![whole[0].clone(), whole[1].clone(), whole[1].clone()])),
+            (&evidence, Some(without("ident", 1))),
+            (&evidence, Some(without("ident", 2))),
+            (&evidence, Some(without("sha1", 1))),
+            (&commit, None),
+        ];
+        for (n, (record, with)) in damaged.iter().enumerate() {
+            let good = std::fs::read(record).unwrap();
+            match with {
+                Some(v) => std::fs::write(record, serde_json::to_vec(v).unwrap()).unwrap(),
+                None => std::fs::remove_file(record).unwrap(),
+            }
+            for _ in 0..2 {
+                let r = recover(&library);
+                assert!(!r.kept.is_empty() && r.taken_back.is_empty(), "{n}: {r:?}");
+                let _ = open(&library);
+                assert_eq!(listing(&out), names, "{n}");
+                assert!(pending(&library) && receipts(&library, 10).is_empty(), "{n}");
+            }
+            std::fs::write(record, good).unwrap();
+        }
+        let r = recover(&library);
+        assert!(r.kept.is_empty() && r.taken_back.len() == 2, "{r:?}");
+        assert_eq!(listing(&out), names[..2]);
+        assert!(!pending(&library) && recover(&library).taken_back.is_empty());
+        assert_eq!(receipts(&library, 10)[0].committed.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Run the approved import of `card` with `publish`, planned from `lib`.
     fn run_with(req: &Request, lib: &Library, applied: &Applied, p: &Plan, publish: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Receipt {
         let stop = AtomicBool::new(false);
@@ -2096,28 +2157,26 @@ pub(crate) mod tests {
         }
     }
 
-    /// The same found by asking for the names, in a folder too slow to list for each capture.
+    /// Astra, third check: the same in a folder of thousands of files and in any spelling (a
+    /// large folder was asked for likely names only, which `.PnG` and `.Xmp` are not).
     #[test]
-    fn a_slow_folder_is_asked_for_the_names() {
-        let d = temp("slow-folder");
+    fn a_large_folder_is_looked_through_whole() {
+        let d = temp("large-folder");
         let g = IntentGroup { files: vec![IntentFile { to: d.join("DZZ3019999.jpg").to_string_lossy().into(), ..Default::default() }], ..Default::default() };
+        for i in 0..3000 {
+            std::fs::write(d.join(format!("existing-{i:05}.txt")), b"").unwrap();
+        }
         std::fs::write(d.join("DZZ3019999.jpg"), b"the copy").unwrap();
-        std::fs::write(d.join("DZZ3019998.xmp"), b"another capture's").unwrap();
+        for other in ["DZZ3019998.xmp", "DZZ30199990.jpg", "DZZ3019999-2.jpg", "D", "\u{e9}t\u{e9}.jpg"] {
+            std::fs::write(d.join(other), b"another capture's").unwrap();
+        }
         let copied = [Copied { ident: Ident::of(&d.join("DZZ3019999.jpg")).unwrap(), ..Default::default() }];
-        let mut w = Watch::new(Cameras { planned: vec![], baseline: vec![] }, &d.to_string_lossy());
-        for name in ["DZZ3019999.xmp", "DZZ3019999.jpg.xmp", "DZZ3019999.png", "dzz3019999.nef", "DZZ3019999.MOV"] {
-            for listed in [true, false] {
-                let slow = std::time::Duration::from_secs(3600);
-                (w.listing, w.asking, w.listed) = if listed { (None, None, None) } else { (Some(slow), None, Some(std::time::Instant::now())) };
-                assert_eq!(w.arrived(&d, &g, &copied).unwrap(), None);
-                assert_eq!(w.asking.is_some(), !listed);
-                std::fs::write(d.join(name), b"x").unwrap();
-                if !listed {
-                    w.asking = Some(slow * 2);
-                }
-                assert!(w.arrived(&d, &g, &copied).unwrap().is_some_and(|n| n.eq_ignore_ascii_case(name)), "{name}, listed: {listed}");
-                std::fs::remove_file(d.join(name)).unwrap();
-            }
+        let w = Watch::new(Cameras { planned: vec![], baseline: vec![] }, &d.to_string_lossy());
+        for name in ["DZZ3019999.xmp", "DZZ3019999.Xmp", "dZz3019999.jPg.xMp", "DZZ3019999.PnG", "dzz3019999.nEf", "DZZ3019999.mOv", "DZZ3019999"] {
+            assert_eq!(w.arrived(&d, &g, &copied).unwrap(), None, "before {name}");
+            std::fs::write(d.join(name), b"x").unwrap();
+            assert!(w.arrived(&d, &g, &copied).unwrap().is_some_and(|n| n.eq_ignore_ascii_case(name)), "{name}");
+            std::fs::remove_file(d.join(name)).unwrap();
         }
         let _ = std::fs::remove_dir_all(&d);
     }

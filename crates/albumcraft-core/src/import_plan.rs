@@ -960,23 +960,24 @@ pub(crate) struct Taken {
     names: HashSet<String>,
     /// The pictures' names without the extension, as stacks compare them.
     stems: HashSet<String>,
-    /// The same as written, and the pictures' names.
-    written: std::collections::BTreeSet<String>,
-    pictures: Vec<String>,
+    /// How every such name starts, whatever its case (`by`'s quick look): the copies' names
+    /// without the extension. None: not plain ASCII, each name is compared by the rules.
+    starts: Option<Vec<String>>,
 }
 
 impl Taken {
     /// Of the copies' names, each with whether it is a sidecar.
     pub fn of(files: impl Iterator<Item = (String, bool)>) -> Taken {
-        let mut t = Taken { names: HashSet::new(), stems: HashSet::new(), written: Default::default(), pictures: vec![] };
+        let mut t = Taken { names: HashSet::new(), stems: HashSet::new(), starts: Some(vec![]) };
         for (name, sidecar) in files {
+            match &mut t.starts {
+                Some(s) if name.is_ascii() => s.push(rename::split_name(&name).0.to_string()),
+                starts => *starts = None,
+            }
             t.names.insert(rename::fold(&name));
             if !sidecar {
-                let stem = rename::split_name(&name).0;
-                t.stems.insert(crate::stacks::name_key(stem));
-                t.written.insert(stem.to_string());
+                t.stems.insert(crate::stacks::name_key(rename::split_name(&name).0));
                 t.names.insert(rename::fold(&format!("{name}.xmp")));
-                t.pictures.push(name);
             }
         }
         t
@@ -985,26 +986,15 @@ impl Taken {
     /// A file called `name` is one of the names, would be in the capture's stack, or would be
     /// read as its sidecar.
     pub fn by(&self, name: &str) -> bool {
+        // a folder of tens of thousands of names is looked through for each capture: most are
+        // told apart by how they start
+        if let Some(starts) = &self.starts
+            && name.is_ascii()
+            && !starts.iter().any(|s| name.as_bytes().get(..s.len()).is_some_and(|n| n.eq_ignore_ascii_case(s.as_bytes())))
+        {
+            return false;
+        }
         self.names.contains(&rename::fold(name)) || self.stems.contains(&crate::stacks::name_key(rename::split_name(name).0))
-    }
-
-    /// The likely names of such a file, to ask for one by one: every ending the library knows
-    /// and `.xmp`, the names as written, in lower and in upper case.
-    pub fn likely(&self) -> std::collections::BTreeSet<String> {
-        let spellings = |s: &str| [s.to_string(), s.to_lowercase(), s.to_uppercase()];
-        let endings = || crate::library::EXTENSIONS.iter().chain(&crate::raw::RAW_EXTENSIONS).chain(&crate::video::VIDEO_EXTENSIONS).chain(&crate::heif::HEIC_EXTENSIONS).chain(&crate::heif::AVIF_EXTENSIONS).chain(&["xmp"]);
-        let mut out = std::collections::BTreeSet::new();
-        for stem in self.written.iter().flat_map(|s| spellings(s)) {
-            for e in endings() {
-                out.insert(format!("{stem}.{e}"));
-                out.insert(format!("{stem}.{}", e.to_uppercase()));
-            }
-        }
-        for name in self.pictures.iter().flat_map(|n| spellings(n)) {
-            out.insert(format!("{name}.xmp"));
-            out.insert(format!("{name}.XMP"));
-        }
-        out
     }
 }
 

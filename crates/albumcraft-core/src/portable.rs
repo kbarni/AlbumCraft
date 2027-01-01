@@ -182,7 +182,7 @@ mod tests {
         let mut s = Store { roots: vec![text(&old)], ..Default::default() };
         s.meta.insert(b.clone(), noted("b"));
         let ident = Ident::of(Path::new(&b)).unwrap();
-        let elsewhere = Done { from: text(&d.join("Other/x.jpg")), to: text(&d.join("Other/y.jpg")), ident: ident.clone(), sidecar: false };
+        let elsewhere = Done { from: text(&d.join("Other/x.jpg")), to: text(&d.join("Other/y.jpg")), ident, sidecar: false };
         s.rename_log.push(Record { id: "t".into(), moves: vec![Done { from: text(&old.join("a.jpg")), to: b, ident, sidecar: false }], ..Default::default() });
         s.rename_log.push(Record { id: "u".into(), moves: vec![elsewhere.clone()], ..Default::default() });
         s.save_to(&old.join(LIBRARY_FILE)).unwrap();
