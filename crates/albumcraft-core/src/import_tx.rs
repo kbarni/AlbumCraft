@@ -562,21 +562,20 @@ pub(crate) fn last_seen(library: &Path) -> Option<Saved> {
 }
 
 /// Write the library file: under the writer lock, with the import commits the bytes miss
-/// applied first (`reconcile`), so no save can take back a committed import. `saved`: what the
-/// bytes hold.
-pub fn save_library_file(library: &Path, bytes: &[u8], saved: Saved) -> Result<(), String> {
+/// applied first (`reconcile`), so no save can take back a committed import, and with what
+/// others saved since `base` (`saving::save`). `saved`: what the bytes hold.
+pub fn save_library_file(library: &Path, bytes: Vec<u8>, saved: Saved, base: &crate::saving::Base) -> Result<crate::saving::Saved, String> {
     let _held = writer_lock(library)?;
-    if behind(library, &saved.applied) {
-        let mut store: crate::library::Store = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let (bytes, saved) = if behind(library, &saved.applied) {
+        let mut store: crate::library::Store = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         reconcile(&mut store, library);
-        let bytes = store.snapshot()?;
-        crate::library::write_library(library, &bytes)?;
-        note_seen(library, Saved::of(&store));
-        return Ok(());
-    }
-    crate::library::write_library(library, bytes)?;
+        (store.snapshot()?, Saved::of(&store))
+    } else {
+        (bytes, saved)
+    };
+    let done = crate::saving::save(library, bytes, base)?;
     note_seen(library, saved);
-    Ok(())
+    Ok(done)
 }
 
 /// The library file with every committed import applied, written only when it misses some
@@ -585,6 +584,7 @@ pub fn save_library_file(library: &Path, bytes: &[u8], saved: Saved) -> Result<(
 /// A library of a newer format is left as it is.
 pub fn settle(library: &Path) -> Result<(), String> {
     let _held = writer_lock(library)?;
+    let _saving = crate::saving::lock(library)?;
     let bytes = match std::fs::read(library) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2473,7 +2473,7 @@ pub(crate) mod tests {
             for i in 0..40 {
                 s.meta.entry(format!("/notes/{i}.jpg")).or_default().caption = format!("note {i}");
                 let bytes = s.snapshot().unwrap();
-                save_library_file(&library, &bytes, Saved::of(&s)).unwrap();
+                save_library_file(&library, bytes, Saved::of(&s), &s.base).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(3));
             }
             return;

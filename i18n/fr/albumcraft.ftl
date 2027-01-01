@@ -1631,6 +1631,7 @@ print-quality-bad = Mauvaise qualité ({ $ppi } pixels/pouce)
 
 backend-no-data-dir = Aucun dossier pour les données de l'application n'a été trouvé.
 backend-cache-fail = Le cache n'a pas pu être vidé ({ $error })
+backend-save-both = Un autre AlbumCraft avait modifié les mêmes notes. Les vôtres sont enregistrées ; la bibliothèque telle que l'autre l'a laissée est gardée dans { $path }
 fail-export = Exportation impossible : erreur inattendue.
 fail-trash = Impossible de mettre les photos à la corbeille : erreur inattendue.
 fail-email = Impossible de préparer l'e-mail : erreur inattendue.
@@ -1730,6 +1731,7 @@ tag-exists = Le mot-clé { $tag } existe déjà.
 library-folder-unreachable = le dossier de la bibliothèque, { $folder }, est inaccessible
 library-not-a-folder = { $folder } n'est pas un dossier.
 library-none-there = Il n'y a pas de bibliothèque dans { $path }.
+library-changed-unusable = { $path } a été modifié par un autre programme et n'est plus lisible : il n'a pas été écrasé.
 exclude-already = Ce dossier est déjà exclu.
 name-empty = Tapez un nom.
 name-bad-char = Un nom ne peut pas contenir { $char }.
