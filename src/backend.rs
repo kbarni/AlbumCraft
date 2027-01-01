@@ -403,9 +403,18 @@ impl Library for LocalLibrary {
                 let bytes = store.snapshot_for(&path)?;
                 Ok((path, bytes))
             });
+        // with what another AlbumCraft saved meanwhile (`saving`)
+        let (base, send) = (store.base.share(), self.sender());
+        let write = move |path: PathBuf, bytes: Vec<u8>| {
+            let saved = albumcraft_core::saving::save(&path, bytes, &base)?;
+            if let Some(copy) = saved.copy {
+                send(Done::Toast(tr!("backend-save-both", path = copy.display().to_string())));
+            }
+            Ok(())
+        };
         match job {
-            Ok((path, bytes)) if now => self.saved = Some(library::write_library(&path, &bytes)),
-            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || library::write_library(&path, &bytes))),
+            Ok((path, bytes)) if now => self.saved = Some(write(path, bytes)),
+            Ok((path, bytes)) => self.saving = Some(std::thread::spawn(move || write(path, bytes))),
             Err(e) => self.saved = Some(Err(e)),
         }
     }
@@ -413,7 +422,8 @@ impl Library for LocalLibrary {
     fn relocate(&mut self, store: &mut Store, folder: Option<PathBuf>) -> Result<library::Relocated, String> {
         self.finish_saving();
         let path = library::library_file_in(folder.as_deref()).ok_or_else(|| tr!("backend-no-data-dir"))?;
-        library::relocate_library(&store.snapshot_for(&path)?, folder.as_deref())
+        let bytes = store.snapshot_for(&path)?;
+        library::relocate_library(&bytes, &store.base, folder.as_deref())
     }
 
     fn open_library_in(&mut self, folder: Option<PathBuf>) -> Result<Store, String> {

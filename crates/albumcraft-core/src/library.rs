@@ -455,6 +455,9 @@ pub struct Store {
     /// Partial embedded reads already applied in this session.
     #[serde(skip)]
     pub xmp_recovered: HashMap<String, crate::xmp_sync::Stamp>,
+    /// The library file as last read or written, to tell what others changed in it since.
+    #[serde(skip)]
+    pub base: crate::saving::Base,
 }
 
 /// The part of a `Store` that belongs to one library (its pictures' notes, albums, folders),
@@ -707,6 +710,7 @@ impl Default for Store {
             xmp_embedded: true,
             xmp_seen: HashMap::new(),
             xmp_recovered: HashMap::new(),
+            base: Default::default(),
         }
     }
 }
@@ -1024,21 +1028,21 @@ pub enum Relocated {
     Exists(PathBuf),
 }
 
-/// Save the library (`bytes`, a `Store::snapshot`) in `folder` (None: the app's data folder),
-/// make it the place it is saved from now on, and remove the file it was in. Never writes over
+/// Save the library (`bytes`, a `Store::snapshot`, with what others changed since `base`) in
+/// `folder` (None: the app's data folder), make it the place it is saved from now on, and remove the file it was in. Never writes over
 /// a library that is there already: `Relocated::Exists` (see `open_library_in`).
-pub fn relocate_library(bytes: &[u8], folder: Option<&Path>) -> Result<Relocated, String> {
+pub fn relocate_library(bytes: &[u8], base: &crate::saving::Base, folder: Option<&Path>) -> Result<Relocated, String> {
     let old = store_path().ok_or("no folder for application data")?;
     let new = match folder {
         Some(f) => f.join(LIBRARY_FILE),
         None => default_store_path().ok_or("no folder for application data")?,
     };
-    relocate_between(bytes, &old, &new, folder, set_library_folder)
+    relocate_between(bytes, base, &old, &new, folder, set_library_folder)
 }
 
 /// `relocate_library` from `old` to `new` (the library file in `folder`); `remember` writes
 /// where it is.
-fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>, remember: impl FnOnce(Option<&Path>) -> Result<(), String>) -> Result<Relocated, String> {
+fn relocate_between(bytes: &[u8], base: &crate::saving::Base, old: &Path, new: &Path, folder: Option<&Path>, remember: impl FnOnce(Option<&Path>) -> Result<(), String>) -> Result<Relocated, String> {
     let (old, new) = (old.to_path_buf(), new.to_path_buf());
     if same_file(&old, &new) {
         return Ok(Relocated::Moved(new));
@@ -1051,7 +1055,10 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     {
         return Err(crate::msg!("library-not-a-folder", "{folder} is not a folder.", folder = f.display().to_string()).into());
     }
-    write_library(&new, bytes)?;
+    // no other AlbumCraft saves it here while it moves
+    let held = crate::saving::lock(&old)?;
+    let (merged, _) = crate::saving::with_changes(&old, bytes, base)?;
+    write_library(&new, merged.as_deref().unwrap_or(bytes))?;
     if let Err(e) = remember(folder) {
         let _ = std::fs::remove_file(&new);
         return Err(e);
@@ -1060,6 +1067,8 @@ fn relocate_between(bytes: &[u8], old: &Path, new: &Path, folder: Option<&Path>,
     crate::luts::copy_beside(&old, &new);
     // the new file is in place and found from now on: the old one would only mislead
     let _ = std::fs::remove_file(&old);
+    drop(held);
+    base.set(&new, bytes.to_vec());
     Ok(Relocated::Moved(new))
 }
 
@@ -1157,6 +1166,7 @@ impl Store {
             Ok(mut store) => {
                 store.follow_library(path);
                 store.sanitize();
+                store.base.set(path, text.into_bytes());
                 Loaded::Store(Box::new(store))
             }
             Err(e) => {
@@ -1194,9 +1204,10 @@ impl Store {
         poster_changed
     }
 
-    pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
+    /// Save the library in `path`, with what others changed there since it was read (`saving`).
+    pub fn save_to(&mut self, path: &Path) -> Result<crate::saving::Saved, String> {
         let bytes = self.snapshot_for(path)?;
-        write_library(path, &bytes)
+        crate::saving::save(path, bytes, &self.base)
     }
 
     /// `snapshot`, to be written to `path`: the library notes which folder it is in.
@@ -2971,6 +2982,38 @@ mod background_queue_tests {
 mod location_tests {
     use super::*;
 
+    /// What another AlbumCraft saved before the library moved goes with it, and one still
+    /// using the old place does not start a library there again.
+    #[test]
+    fn a_move_takes_along_what_others_saved() {
+        let dir = std::env::temp_dir().join(format!("albumcraft-relocate-others-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = dir.join("b");
+        std::fs::create_dir_all(&b).unwrap();
+        let old = dir.join("library.json");
+        Store::default().save_to(&old).unwrap();
+        let Loaded::Store(mut window) = Store::load_from(&old) else { panic!() };
+        let mut agent = crate::commands::Headless::open(old.clone()).unwrap();
+        agent.store.albums.push(Album::new("Agent", vec![]));
+        agent.save().unwrap();
+        window.albums.push(Album::new("Window", vec![]));
+        let new = b.join(LIBRARY_FILE);
+        let bytes = window.snapshot_for(&new).unwrap();
+        assert_eq!(relocate_between(&bytes, &window.base, &old, &new, Some(&b), |_| Ok(())), Ok(Relocated::Moved(new.clone())));
+        // the agent's session, late
+        agent.store.albums.push(Album::new("Late", vec![]));
+        assert!(agent.save().is_err());
+        assert!(!old.exists());
+        // the window's next save, at the new place
+        window.theme = "dark".into();
+        window.save_to(&new).unwrap();
+        let Loaded::Store(s) = Store::load_from(&new) else { panic!() };
+        let mut names: Vec<&str> = s.albums.iter().map(|a| a.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!((names, s.theme.as_str()), (vec!["Agent", "Window"], "dark"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_library_moves_but_never_over_another() {
         let dir = std::env::temp_dir().join(format!("albumcraft-relocate-{}", std::process::id()));
@@ -2982,7 +3025,7 @@ mod location_tests {
         std::fs::write(&old, b"{}").unwrap();
         let new = b.join(LIBRARY_FILE);
         let remember = |f: Option<&Path>| write_location(&loc, f);
-        assert_eq!(relocate_between(br#"{"x":1}"#, &old, &new, Some(&b), remember), Ok(Relocated::Moved(new.clone())));
+        assert_eq!(relocate_between(br#"{"x":1}"#, &Default::default(), &old, &new, Some(&b), remember), Ok(Relocated::Moved(new.clone())));
         assert!(!old.exists(), "the old file is removed");
         assert_eq!(std::fs::read(&new).unwrap(), br#"{"x":1}"#);
         // read back, not searched in the text: JSON doubles Windows' backslashes
@@ -2990,7 +3033,7 @@ mod location_tests {
         // a library there already is left alone
         std::fs::write(&old, b"{}").unwrap();
         let remember = |f: Option<&Path>| write_location(&loc, f);
-        assert_eq!(relocate_between(b"{}", &old, &new, Some(&b), remember), Ok(Relocated::Exists(new.clone())));
+        assert_eq!(relocate_between(b"{}", &Default::default(), &old, &new, Some(&b), remember), Ok(Relocated::Exists(new.clone())));
         assert_eq!(std::fs::read(&new).unwrap(), br#"{"x":1}"#);
         assert!(old.exists());
         // back to the default: the location file goes

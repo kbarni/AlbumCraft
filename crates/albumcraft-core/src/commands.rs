@@ -2831,7 +2831,13 @@ impl Headless {
 
     pub fn save(&mut self) -> Result<(), String> {
         let path = self.path.clone();
-        self.store.save_to(&path)
+        if crate::saving::is_gone(&path, &self.store.base) {
+            return Err(format!("{} is not there any more: the library was moved or removed meanwhile. Nothing was saved; start the server again to use the library where it is now", path.display()));
+        }
+        if let Some(copy) = self.store.save_to(&path)?.copy {
+            eprintln!("another AlbumCraft had changed the same thing in the library: it is kept as it was left in {}", copy.display());
+        }
+        Ok(())
     }
 
     fn set_library(&mut self, scanned: Vec<library::ScannedFolder>) {

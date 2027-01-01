@@ -45,6 +45,7 @@ mod portable;
 pub mod print;
 pub mod raw;
 pub mod remote;
+pub mod saving;
 pub mod immich;
 pub mod slides;
 pub mod smart_albums;
