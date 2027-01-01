@@ -1122,6 +1122,14 @@ fn opt_str<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args.get(name).and_then(|v| v.as_str())
 }
 
+/// `opt_str`, but something other than a text is an error, not taken for a missing value.
+fn opt_text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| format!("`{name}` must be a text")),
+    }
+}
+
 fn opt_u64(args: &Value, name: &str) -> Result<Option<u64>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
@@ -2387,34 +2395,41 @@ pub fn run(host: &mut dyn Host, name: &str, args: &Value) -> Result<Outcome, Str
             let max = opt_u64(args, "max_size")?.unwrap_or(0).min(20_000) as u32;
             let quality = opt_u64(args, "quality")?.unwrap_or(90).clamp(50, 100) as u8;
             let with_location = opt_bool(args, "include_location")?.unwrap_or(host.store().export_location);
-            let fit = match opt_str(args, "format_mode") {
+            // checked whole before anything is written: a value that can't be used is refused, never
+            // replaced by another
+            let format = match opt_text(args, "format")? {
+                None => None,
+                Some(f) => Some(crate::export::Format::by_id(f).ok_or_else(|| format!("unknown format {f:?}; one of {}", crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>().join(", ")))?),
+            };
+            let (creator, copyright) = (opt_text(args, "creator")?, opt_text(args, "copyright")?);
+            let fit = match opt_text(args, "format_mode")? {
                 None | Some("crop") => false,
                 Some("fit") => true,
                 Some(m) => return Err(format!("unknown format_mode {m:?}; one of crop, fit")),
             };
-            let background = opt_str(args, "background").map(hex_color).transpose()?;
+            let background = opt_text(args, "background")?.map(hex_color).transpose()?;
             let margin = opt_u64(args, "margin")?;
-            if fit && opt_str(args, "format").is_none() {
+            if let Some(m) = margin.filter(|m| *m > 25) {
+                return Err(format!("`margin` must be 0 to 25 (percent), not {m}"));
+            }
+            if fit && format.is_none() {
                 return Err("format_mode fit needs a `format`".into());
             }
             if !fit && (background.is_some() || margin.is_some()) {
                 return Err("`background` and `margin` are for format_mode fit".into());
             }
-            let padding = fit.then(|| crate::framing::Padding { color: background.unwrap_or([255; 3]), margin: margin.unwrap_or(0).min(25) as f32 / 100.0 });
+            let padding = fit.then(|| crate::framing::Padding { color: background.unwrap_or([255; 3]), margin: margin.unwrap_or(0) as f32 / 100.0 });
             let store = host.store();
             let opts = crate::export::Options {
                 max_dim: max,
                 quality,
                 camera_info: opt_bool(args, "include_camera_info")?.unwrap_or(store.export_exif),
-                creator: opt_str(args, "creator").unwrap_or(&store.export_creator).to_string(),
-                copyright: opt_str(args, "copyright").unwrap_or(&store.export_copyright).to_string(),
+                creator: creator.unwrap_or(&store.export_creator).to_string(),
+                copyright: copyright.unwrap_or(&store.export_copyright).to_string(),
                 signature: None,
                 notes: opt_bool(args, "include_notes")?.unwrap_or(store.export_notes),
                 original_colours: opt_bool(args, "keep_colour_space")?.unwrap_or(store.export_original_colours),
-                format: match opt_str(args, "format") {
-                    None => None,
-                    Some(f) => Some(crate::export::Format::by_id(f).ok_or_else(|| format!("unknown format {f:?}; one of {}", crate::export::FORMATS.iter().map(|f| f.id).collect::<Vec<_>>().join(", ")))?),
-                },
+                format,
                 padding,
             };
             let jobs: Vec<ExportJob> = ids.iter().map(|&id| export_job(host, id)).collect();
@@ -3540,6 +3555,36 @@ mod tests {
         crate::faces::add_face(&mut only, [0.1, 0.1, 0.1, 0.1], 5);
         store.meta.insert("q.jpg".into(), only);
         assert_eq!(people_union(&store, None, "q.jpg"), vec!["Anna".to_string()]);
+    }
+
+    /// An option of the wrong kind, or out of its range, is refused before anything is written;
+    /// it was taken for a missing one, or brought into the range.
+    #[test]
+    fn export_refuses_options_it_cant_use() {
+        let (dir, mut h, keys) = fixture("export-options");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        for extra in [
+            json!({ "format_mode": true }),
+            json!({ "background": [1, 2, 3] }),
+            json!({ "margin": 26 }),
+            json!({ "margin": "5" }),
+            json!({ "margin": 2.5 }),
+            json!({ "format": 7 }),
+            json!({ "creator": 7 }),
+            json!({ "copyright": ["x"] }),
+        ] {
+            let mut args = json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "instagram_square", "format_mode": "fit" });
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            assert!(call(&mut h, "export", args).is_err(), "{extra}");
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{extra}");
+        }
+        // null is the same as leaving it out; the widest border is allowed
+        let args = json!({ "keys": [keys[0]], "folder": out.to_string_lossy(), "format": "instagram_square", "format_mode": "fit", "margin": 25, "background": null, "creator": null });
+        assert_eq!(call(&mut h, "export", args).unwrap()["written"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
